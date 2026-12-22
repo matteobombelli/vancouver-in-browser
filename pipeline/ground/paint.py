@@ -54,7 +54,7 @@ def paint(src):
     drive = r['class'].isin(list(HALF)); streets = load('city_public_streets')
     row = union([union(shapely.buffer(streets.geometry.values, 17)), union(shapely.buffer(r.geometry[drive].values, 13))]).difference(parcels)
     half = np.where(w[drive].notna(), w[drive]/2, np.minimum(r['class'][drive].map(HALF), np.where(r.is_link[drive].astype(str).eq('True'), 4.5, 99)))
-    road = union(shapely.buffer(r.geometry[drive].values, half)).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
+    road = union(shapely.buffer(r.geometry[drive].values, np.asarray(half, float))).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
     lanes = union([union(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), union(buf(sub.eq('alley'), LANE_HALF))]).difference(parcels)
     add(row, 'sidewalk'); add(lanes, 'lane'); add(road, 'asphalt')
 

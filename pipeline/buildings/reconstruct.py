@@ -68,7 +68,7 @@ def roofer(s, fp, src):
                         f'{src}_roofer.las', f.name, f'rf_{src}/{k}'], cwd=d, check=True, stdout=subprocess.DEVNULL)
         f.unlink()
     with ThreadPoolExecutor(2) as pool: list(pool.map(run, sorted(q.unique())))
-    out = {k: v for p in rf.rglob('*.city.jsonl') for k, v in parse_roofer(p).items()}; shutil.rmtree(rf); (d/f'{src}_roofer.las').unlink(); return out
+    out = {k: v for p in rf.rglob('*.city.jsonl') for k, v in parse_roofer(p).items()}; shutil.rmtree(rf, ignore_errors=True); (d/f'{src}_roofer.las').unlink(missing_ok=True); return out
 
 def window(s, g):
     """Cells of a polygon's bounding box: (row, col, size, transform)."""

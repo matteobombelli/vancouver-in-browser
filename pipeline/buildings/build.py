@@ -17,6 +17,7 @@ def main(src, refit=False):
     s = load(src); lap('scan'); fp, all_fp = footprints(s); lap(f'footprints {len(fp)}')
     if refit:
         label(s, fp, all_fp); b = {x['bid']: x for x in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb'))}; b = [b[k] for k in fp.bid]; honest(s, fp, all_fp, b)
+    elif not len(fp): label(s, fp, all_fp); b = []           # only sea or forest
     else: b = reconstruct(s, fp, all_fp)
     lap('roofs')
     fp['geometry'] = [x.get('outline', g) for x, g in zip(b, fp.geometry)]                                       # what still stands, for every step after this one

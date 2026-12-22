@@ -29,9 +29,9 @@ def surfaces(load, r):
     drive = r['class'].isin(list(HALF)); streets = load('city_public_streets'); w = pd.to_numeric(r.width, errors='coerce')
     row = U([U(shapely.buffer(streets.geometry.values, 17)), U(shapely.buffer(r.geometry[drive].values, 13))]).difference(parcels)
     half = np.where(w[drive].notna(), w[drive]/2, np.minimum(r['class'][drive].map(HALF), np.where(r.is_link[drive].astype(str).eq('True'), 4.5, 99)))
-    road = U(shapely.buffer(r.geometry[drive].values, half)).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
+    road = U(shapely.buffer(r.geometry[drive].values, np.asarray(half, float))).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
     alley = r.subclass.astype(str).eq('alley')
-    lanes = U([U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.where(w[alley].notna(), w[alley]/2, LANE_HALF)))]).difference(parcels)
+    lanes = U([U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.asarray(np.where(w[alley].notna(), w[alley]/2, LANE_HALF), float)))]).difference(parcels)
     closed = road.buffer(5, quad_segs=4).buffer(-5, quad_segs=4).intersection(row).union(road)
     parks = load('city_parks_polygon_representation')
     walk = closed.buffer(5.5, quad_segs=4).intersection(row).difference(U([closed, lanes, U(parks.geometry)]))
@@ -248,6 +248,7 @@ def drape(G, geom, tol):
                 q = shapely.get_parts(shapely.intersection(C[flat], T)); q = q[(shapely.get_type_id(q) == 3) & (shapely.area(q) > 1e-3)]
                 tris.append(shapely.get_parts(shapely.constrained_delaunay_triangles(q)))
         P = list(C[~flat])
+    if not tris: return np.zeros((0, 3, 2))
     T = shapely.get_coordinates(np.concatenate(tris)).reshape(-1, 4, 2)[:, :3]
     a, b = T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]; area = a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0]; T[area < 0] = T[area < 0][:, ::-1]
     return T[np.abs(area) > 2e-3]
@@ -261,7 +262,7 @@ def kerbs(G, walk):
     for p in polygons(shapely.orient_polygons(walk)):
         for ring in [p.exterior, *p.interiors]:
             c = shapely.get_coordinates(shapely.segmentize(ring, 4.)); a.append(c[:-1]); b.append(c[1:])
-    a, b = np.concatenate(a), np.concatenate(b); d = b-a; L = np.linalg.norm(d, axis=1); a, b, d, L = a[L > .05], b[L > .05], d[L > .05], L[L > .05]
+    a, b = np.concatenate(a or [np.zeros((0, 2))]), np.concatenate(b or [np.zeros((0, 2))]); d = b-a; L = np.linalg.norm(d, axis=1); a, b, d, L = a[L > .05], b[L > .05], d[L > .05], L[L > .05]
     inside = lambda q: (q[:, 0] > G.e0) & (q[:, 0] < G.e0+SRC) & (q[:, 1] > G.n0) & (q[:, 1] < G.n0+SRC)
     k = inside((a+b)/2); a, b, d, L = a[k], b[k], d[k], L[k]; za, zb = G(a), G(b)
     P = np.stack([np.c_[a, za-.02], np.c_[b, zb-.02], np.c_[b, zb+.15], np.c_[a, za+.15]], 1).reshape(-1, 3)
@@ -279,7 +280,7 @@ def pack(src, chunks):
         for name in leaves(src):
             e, n = parse(name); m = (mid[:, 0] >= e) & (mid[:, 0] < e+LEAF) & (mid[:, 1] >= n) & (mid[:, 1] < n+LEAF)
             if not m.any(): continue
-            v = I[m].ravel(); local = np.c_[P[v, 0]-e, P[v, 2], -(P[v, 1]-n)]; nrm = np.c_[Nn[v, 0], Nn[v, 2], -Nn[v, 1]]
+            v = I[m].ravel().astype(int); local = np.c_[P[v, 0]-e, P[v, 2], -(P[v, 1]-n)]; nrm = np.c_[Nn[v, 0], Nn[v, 2], -Nn[v, 1]]
             key = np.c_[np.round(local*1000), np.round(nrm*127), lin[v]].astype('i8'); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
             mesh = {'POSITION': local[first].astype('f4'), 'NORMAL': np.round(nrm[first]*127).astype('i1'), 'COLOR_0': np.c_[lin[v][first], np.full(len(first), 255)].astype('u1'), 'indices': inv.ravel().astype('u4')}
             tiles.glb(out/'0'/f'{name}.glb', [mesh], name); count += int(m.sum()); names.append((name, mesh['POSITION'].min(0)+corner(name), mesh['POSITION'].max(0)+corner(name)))
