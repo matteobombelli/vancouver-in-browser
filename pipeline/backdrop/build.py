@@ -2,10 +2,13 @@
 import numpy as np
 from scipy import ndimage as ndi
 from scipy.spatial import Delaunay
+import geopandas as gpd
+from shapely import contains_xy, union_all
 from pipeline.common.grid import WORK, OUT, world, corner
 from pipeline.common import tiles
 from pipeline.backdrop.fetch import BOX, R, run as fetch
 CITY = (483000, 5449500, 499500, 5463000)   # detailed city (a box for now): backdrop land is dropped 15 m in it
+MAPPED = (482250, 5448100, 499900, 5464050)    # where the vector map covers
 NAME = f'{BOX[0]}_{BOX[1]}'
 
 def en(i, j): return BOX[0]+(j+.5)*R, BOX[3]-(i+.5)*R
@@ -19,6 +22,9 @@ def load():
     # below-sea-level farmland (Serpentine, Nicomekl, Pitt) is not water; the far SW corner is all strait
     w &= ~(((E > 504500) & (N > 5434000) & (N < 5446500)) | ((E > 499000) & (N > 5434000) & (N < 5440500)))
     w |= (E < 480000) & (N < 5434000)
+    # round the city the 30 m heights blur narrow water (False Creek, Coal Harbour): use the mapped shoreline there
+    g = gpd.read_parquet(WORK/'vec/osm_water.parquet'); g = g[g.geom_type.isin(['Polygon', 'MultiPolygon']) & (g.area > 15000)]
+    e0, n0, e1, n1 = MAPPED; k = np.nonzero((E > e0) & (E < e1) & (N > n0) & (N < n1)); w[k] = contains_xy(union_all(g.geometry.buffer(0).values), E[k], N[k])
     return h, w, E, N
 
 def spacing(E, N):
@@ -76,8 +82,13 @@ def colours(h, slope, E, N):
 def run():
     h, w, E, N = load(); n = len(h); s = spacing(E, N)
     city = (E >= CITY[0]) & (E <= CITY[2]) & (N >= CITY[1]) & (N <= CITY[3])
-    z = np.where(w, -10., np.maximum(h, 3.)-15.*city)
+    # sunk so the detailed tiles hide it, yet clear of the water; only at the shore of finished tiles does it go under, or it would stick out into their harbour
+    built = np.zeros_like(city)
+    for t in (OUT/'terrain/0').glob('*.glb'):
+        e0, n0 = map(int, t.stem.split('_')); built |= (E > e0) & (E < e0+500) & (N > n0) & (N < n0+500)
+    built &= ndi.distance_transform_edt(~w)*R < 150; low = np.maximum(h, 3.)-15.*city; z = np.where(w, -10., np.where(built, low, np.maximum(low, 1.5)))
     flat = ndi.maximum_filter(h, 9)-ndi.minimum_filter(h, 9) < 8; s = np.where(flat, np.maximum(s, 160), s)   # deltas need no fine mesh
+    s = np.where(city & (ndi.binary_dilation(w, iterations=2) & ndi.binary_dilation(~w, iterations=2)), 60, s)   # but the city's shoreline does
     P = points(h, w, s)
     for _ in range(3):   # add vertices where the mesh misses the ground most: this is what keeps ridges and gullies
         i, j = np.nonzero(P); T = Delaunay(np.c_[j, i]); err = np.abs(surface(T, z[i, j], n)-z)*(~w & ~city)*(ndi.distance_transform_edt(~P) >= 2)
