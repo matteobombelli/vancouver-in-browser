@@ -17,9 +17,9 @@ def mesh(items, name):
     if not P: return None
     return {'POSITION': np.concatenate(P).astype('f4'), 'NORMAL': (np.concatenate(N)*127).round().astype('i1'), 'TEXCOORD_0': np.concatenate(U).astype('f4'), 'COLOR_0': np.concatenate(C).astype('u1'), '_FACADE': np.concatenate(F).astype('u1'), 'indices': np.concatenate(I).astype('u4').ravel()}
 def span(m, name): o = np.array(corner(name)); return m['POSITION'].min(0)+o, m['POSITION'].max(0)+o
-def run(src, buildings, centres):
+def run(src, buildings, centres, out=OUT/'buildings'):
     """buildings: dicts from reconstruct.py. centres: bid -> footprint centroid, which picks the leaf."""
-    out = OUT/'buildings'; e0, n0 = parse(src); kids = []; L = {n: [] for n in leaves(src)}
+    e0, n0 = parse(src); kids = []; L = {n: [] for n in leaves(src)}
     for x in buildings:
         c = centres[x['bid']]; L[f'{e0+min(int((c.x-e0)//LEAF), 2)*LEAF}_{n0+min(int((c.y-n0)//LEAF), 2)*LEAF}'].append((x, '2.2'))
     tris = 0

@@ -7,6 +7,7 @@ from shapely.geometry.polygon import orient
 from pipeline.common.grid import RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
 R, M = 0.5, 60
+FOOT = ['footway', 'path', 'steps', 'pedestrian', 'cycleway', 'corridor']
 N = int((SRC+2*M)/R)
 
 def raster(geoms, values=None, n=N, tr=None, dtype='int32'):
@@ -119,20 +120,37 @@ def no_overlap(t):
         for n, p in enumerate(parts): rows.append(row._replace(geometry=p, id=row.id if not n or row.id is None else f'{row.id}#{n}'))
     return gpd.GeoDataFrame(pd.DataFrame(rows, columns=t.columns), geometry='geometry', crs=t.crs)
 
+def tall(s, known, box):
+    """Second pass for big high flat things on land that detect() passes over, e.g. a walkway above the rail yard. Ships and road decks are left alone."""
+    r = read('osm_roads', box); r = r[r.is_bridge.fillna(False).astype(bool) & ~r['class'].isin(FOOT)]
+    block = raster(list(r.geometry.buffer(8)), tr=s['tr'], dtype='uint8').astype(bool) | ndi.binary_dilation(s['water'], iterations=20)
+    m = ndi.binary_opening((s['hgt'] > 6) & s['planar'] & ~s['veg'] & ~block & ~(raster([g.buffer(1) for g in known], tr=s['tr'], dtype='uint8') > 0), np.ones((3, 3)))
+    lab, _ = ndi.label(m); found = []
+    for k, sl in enumerate(ndi.find_objects(lab), 1):
+        c = lab[sl] == k
+        if c.sum()*R*R >= 80 and s['mf'][sl][c].mean() < .25: found += [p for p in trace(np.pad(c, 2), s, sl[0].start-2, sl[1].start-2) if p.area >= 80]
+    return found
+
 def footprints(s):
     """All footprints around the tile, then the ones whose centroid is in it. -> (tile's footprints, every footprint)"""
     e0, n0 = parse(s['src']); box = shapely.box(e0-M, n0-M, e0+SRC+M, n0+SRC+M)
     o = read('osm_buildings', box); o = o[~o.is_underground.fillna(False).astype(bool)].explode(index_parts=False)
-    o = gpd.GeoDataFrame(dict(id=o.id, name=o['name'], source='osm', height=o.height, floors=o.num_floors, cls=o['class'].fillna(o.subtype)), geometry=shapely.make_valid(o.geometry.values), crs=o.crs)
+    o = gpd.GeoDataFrame(dict(id=o.id, name=o['name'], source='osm', height=o.height, floors=o.num_floors, cls=o['class'].fillna(o.subtype), base=o.min_height.fillna(o.min_floor*3.2)), geometry=shapely.make_valid(o.geometry.values), crs=o.crs)
     c = read('city_building_footprints_2015', box).explode(index_parts=False)
     cg = shapely.make_valid(c.geometry.values); tree = shapely.STRtree(o.geometry.values); a, b = tree.query(cg, 'intersects')
     over = np.bincount(a, shapely.area(shapely.intersection(cg[a], o.geometry.values[b])), len(cg))
     keep = (over <= .2*shapely.area(cg)) & (evidence(list(cg), s) > .3)
-    c = gpd.GeoDataFrame(dict(id=['city:'+str(i) for i in c.outline_id[keep]], name=None, source='city2015', height=np.nan, floors=np.nan, cls=None), geometry=cg[keep], crs=o.crs)
+    c = gpd.GeoDataFrame(dict(id=['city:'+str(i) for i in c.outline_id[keep]], name=None, source='city2015', height=np.nan, floors=np.nan, cls=None, base=np.nan), geometry=cg[keep], crs=o.crs)
     by_area = lambda t: t.iloc[np.lexsort((t.geometry.centroid.x.values, t.area.values))]
     t = pd.concat([by_area(o), by_area(c)], ignore_index=True)
     found = detect(s, list(t.geometry), box)
-    t = pd.concat([t, gpd.GeoDataFrame(dict(id=None, name=None, source='scan', height=np.nan, floors=np.nan, cls=None), index=range(len(found)), geometry=found, crs=o.crs)], ignore_index=True)
+    extra = lambda g, deck: gpd.GeoDataFrame(dict(id=None, name=None, source='scan', height=np.nan, floors=np.nan, cls=None, base=np.nan, deck=deck), index=range(len(g)), geometry=g, crs=o.crs)
+    t = pd.concat([t.assign(deck=False), extra(found, False)], ignore_index=True)
+    t = pd.concat([t, extra(tall(s, list(t.geometry), box), True)], ignore_index=True)
+    # a mapped roof with nothing but trees in the scan is not a building
+    solid = raster(list(t.geometry), np.arange(1, len(t)+1), tr=s['tr']).ravel()
+    share = lambda m: np.bincount(solid, m.ravel(), len(t)+1)[1:]/np.maximum(np.bincount(solid, minlength=len(t)+1)[1:], 1)
+    t = t[~((t.cls == 'roof') & (share((s['hgt'] > 2.5) & s['planar'] & ~s['veg']) < .1) & (share(s['veg']) > .25))].reset_index(drop=True)
     t = no_overlap(t)
     used, bid = set(), []
     for p in t.geometry.representative_point():                                     # stable: from where the building is
