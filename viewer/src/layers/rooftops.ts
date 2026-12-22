@@ -1,0 +1,121 @@
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, CircleGeometry, ConeGeometry, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Points, PointsMaterial, Vector3 } from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import type { LayerFactory } from '../core/types'
+import { streamTiles } from '../core/tileset'
+import { day, share } from '../core/day'
+// Roof units and parapets from pipeline/rooftops/pack.py. Each 500 m leaf is one mesh: its parapet tile with the leaf's units baked in,
+// ordered parapets, big things, units, small things, so that a far leaf draws only a prefix.
+const BIG = 2500, MID = 900, SMALL = 250, LEAF = 500
+
+const paint = (g: BufferGeometry, hex: number) => {
+  const c = new Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3)
+  for (let i = 0; i < n; i++) c.toArray(a, i * 3)
+  g.deleteAttribute('uv'); g.deleteAttribute('normal'); return g.setAttribute('color', new BufferAttribute(a, 3))
+}
+// models fill x -.5...5, y 0..1, z -.5...5 and are stretched to the measured width, height and depth. Colours multiply the unit's tint.
+const WHITE = 0xffffff, SHADE = 0xbbbbbb, DARK = 0x4a4a4a, BLACK = 0x2a2a2a
+const box = (c: number, w: number, h: number, d: number, x = 0, y = h / 2, z = 0) => paint(new BoxGeometry(w, h, d).translate(x, y, z), c)
+const tube = (c: number, rx: number, rz: number, y0: number, y1: number, sides: number, x = 0) => paint(new CylinderGeometry(1, 1, y1 - y0, sides, 1, true).scale(rx, 1, rz).translate(x, (y0 + y1) / 2, 0), c)
+const disc = (c: number, rx: number, rz: number, y: number, sides: number, x = 0) => paint(new CircleGeometry(1, sides).rotateX(-Math.PI / 2).scale(rx, 1, rz).translate(x, y, 0), c)
+/** A dark slat on the side face `side` (0..3: +z, +x, -z, -x) of a box of half width hw. */
+const slat = (c: number, side: number, y: number, h: number, w = .8, hw = .5) => paint(new PlaneGeometry(w, h).translate(0, y, hw + .006).rotateY(side * Math.PI / 2), c)
+const louvres = (sides: number[], y0: number) => sides.flatMap(s => [0, 1].map(k => slat(DARK, s, y0 + k * .17, .08)))
+const join = (...g: BufferGeometry[]) => mergeGeometries(g)!
+const MODELS: Record<string, () => BufferGeometry> = {
+  vent: () => join(tube(SHADE, .3, .3, 0, .75, 6), paint(new ConeGeometry(.5, .25, 6).translate(0, .87, 0), WHITE), disc(BLACK, .46, .46, .751, 6)),
+  duct: () => join(box(WHITE, 1, .45, .8, 0, .72), box(SHADE, .1, .95, .8, -.45), box(DARK, .05, .5, .6, .05), box(DARK, .05, .5, .6, .4)),
+  ahu: () => join(box(DARK, .94, .12, .94), box(WHITE, 1, .74, 1, 0, .49), ...[-.24, .24].flatMap(x => [tube(SHADE, .19, .36, .86, .99, 6, x), disc(BLACK, .19, .36, .965, 6, x)]), ...louvres([0, 2], .28)),
+  tower: () => join(box(WHITE, 1, .72, 1), tube(SHADE, .42, .42, .72, 1, 10), disc(BLACK, .41, .41, .95, 10), disc(DARK, .08, .08, .96, 6), ...louvres([0, 1, 2, 3], .14)),
+  hut: () => join(box(WHITE, .985, .93, .985), box(0xdddddd, 1, .07, 1, 0, .965), slat(DARK, 0, .36, .72, .16, .4925), slat(SHADE, 2, .55, .22, .4, .4925)),
+  tank: () => join(tube(WHITE, .5, .5, .14, .9, 9), paint(new ConeGeometry(.5, .1, 9, 1, true).translate(0, .95, 0), SHADE), box(DARK, .8, .16, .14, 0, .08, .24), box(DARK, .8, .16, .14, 0, .08, -.24),
+    ...[-.08, .08].map(x => box(DARK, .02, .9, .02, x, .45, .5)), ...[.25, .45, .65, .85].map(y => paint(new PlaneGeometry(.16, .025).translate(0, y, .505), DARK))),
+  mast: () => join(tube(WHITE, .06, .06, 0, 1, 4), box(SHADE, .9, .012, .05, 0, .82), box(SHADE, .6, .012, .05, 0, .93), box(DARK, .3, .03, .3)),
+  skylight: () => join(box(WHITE, 1, .4, 1), paint(new ConeGeometry(Math.SQRT1_2 * .9, .6, 4, 1, true).rotateY(Math.PI / 4).translate(0, .7, 0), 0x56707c)),
+  drain: () => disc(SHADE, .5, .5, 1, 8),
+  hatch: () => join(box(WHITE, 1, .85, 1), box(DARK, .3, .15, .06, 0, .925, .25)),
+}
+
+interface Unit { x: number; y: number; z: number; w: number; d: number; h: number; a: number; kind: string; rgb: Color; fade: number }
+const make: LayerFactory = async ctx => {
+  const head = await (await fetch('/tiles/rooftops/units.json')).json()
+  const bytes = new DataView(await (await fetch('/tiles/rooftops/units.bin')).arrayBuffer())
+  const leaf = (x: number, z: number) => `${Math.floor((x + 491000) / LEAF) * LEAF}_${Math.floor((5456000 - z) / LEAF) * LEAF}`
+  const units = new Map<string, Unit[]>()
+  for (let i = 0; i < head.count; i++) {
+    const o = i * head.stride, p = (k: number) => head.offset[k] + bytes.getUint16(o + 2 * k, true) / head.scale[k], u8 = (k: number) => bytes.getUint8(o + k)
+    const w = u8(6) / 10, d = u8(7) / 10, h = u8(8) / 10, found = head.kinds[u8(10) & 127], kind = found === 'ahu' && w > 2.4 * d ? 'duct' : found   // a long narrow unit is a pipe run: fans would smear
+    const fade = kind === 'hut' || Math.max(w, d) >= 5 || h >= 2.6 && kind !== 'mast' ? BIG : ['vent', 'drain', 'hatch'].includes(kind) || Math.max(w, d, h) < 1.2 ? SMALL : MID
+    const u = { x: p(0), y: p(1), z: p(2), w, d, h, a: u8(9) / 256 * Math.PI * 2, kind, fade, rgb: new Color(`rgb(${u8(11)},${u8(12)},${u8(13)})`) }
+    const key = head.into[leaf(u.x, u.z)] ?? leaf(u.x, u.z); if (!units.has(key)) units.set(key, []); units.get(key)!.push(u)
+  }
+  for (const list of units.values()) list.sort((a, b) => b.fade - a.fade)
+  const models = Object.fromEntries(Object.entries(MODELS).map(([k, f]) => [k, f()]))
+
+  const mat = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: .68, metalness: .12 })
+  mat.onBeforeCompile = s => {   // each unit shrinks into its own foot toward its draw distance
+    s.vertexShader = 'attribute vec4 aFade;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w * .75, aFade.w, distance(cameraPosition, (modelMatrix * vec4(aFade.xyz, 1.)).xyz)));`)
+  }
+  mat.customProgramCacheKey = () => 'rooftops'
+
+  const leaves = new Set<Mesh>(), m = new Matrix4(), v = new Vector3()
+  function bake(mesh: Mesh, name: string) {
+    const [e, n] = name.split('_').map(Number), ox = e - 491000, oz = 5456000 - n
+    mesh.updateWorldMatrix(true, false)
+    const rim = mesh.geometry, list = units.get(name) ?? [], rimV = rim.attributes.position.count
+    let verts = rimV, tris = rim.index!.count
+    for (const u of list) { verts += models[u.kind].attributes.position.count; tris += models[u.kind].index!.count }
+    const pos = new Float32Array(verts * 3), col = new Float32Array(verts * 3), fade = new Float32Array(verts * 4), index = new Uint32Array(tris)
+    const rp = rim.attributes.position, rc = rim.attributes.color, linear = (s: number) => Math.pow(s, 2.2)
+    for (let i = 0; i < rimV; i++) {
+      v.fromBufferAttribute(rp, i).applyMatrix4(mesh.matrixWorld)
+      pos.set([v.x - ox, v.y, v.z - oz], i * 3); col.set([linear(rc.getX(i)), linear(rc.getY(i)), linear(rc.getZ(i))], i * 3)
+    }
+    for (let i = 0; i < rim.index!.count; i++) index[i] = rim.index!.getX(i)
+    let k = rimV, t = rim.index!.count
+    const end = [t, t, t]   // index count after the parapets + big things, + units, + small things
+    for (const u of list) {
+      const g = models[u.kind], p = g.attributes.position.array, c = g.attributes.color.array, ix = g.index!.array
+      const cos = Math.cos(u.a), sin = Math.sin(u.a), x = u.x - ox, z = u.z - oz
+      for (let i = 0; i < ix.length; i++) index[t++] = ix[i] + k
+      for (let i = 0; i < p.length; i += 3, k++) {
+        const a = p[i] * u.w, b = p[i + 2] * u.d
+        pos[k * 3] = x + a * cos + b * sin; pos[k * 3 + 1] = u.y + p[i + 1] * u.h; pos[k * 3 + 2] = z - a * sin + b * cos
+        col[k * 3] = c[i] * u.rgb.r; col[k * 3 + 1] = c[i + 1] * u.rgb.g; col[k * 3 + 2] = c[i + 2] * u.rgb.b
+        fade[k * 4] = x; fade[k * 4 + 1] = u.y; fade[k * 4 + 2] = z; fade[k * 4 + 3] = u.fade
+      }
+      for (let j = u.fade === BIG ? 0 : u.fade === MID ? 1 : 2; j < 3; j++) end[j] = t
+    }
+    const out = new BufferGeometry().setIndex(new BufferAttribute(index, 1))
+    out.setAttribute('position', new BufferAttribute(pos, 3)); out.setAttribute('color', new BufferAttribute(col, 3)); out.setAttribute('aFade', new BufferAttribute(fade, 4))
+    out.computeBoundingBox(); out.computeBoundingSphere()
+    // the mesh now holds world axes about the leaf's corner
+    mesh.parent!.updateWorldMatrix(true, false)
+    m.copy(mesh.parent!.matrixWorld).invert().multiply(new Matrix4().makeTranslation(ox, 0, oz)).decompose(mesh.position, mesh.quaternion, mesh.scale)
+    mesh.geometry = out; mesh.userData = { end, offset: new Vector3(ox, 0, oz) }; leaves.add(mesh)
+  }
+
+  const s = streamTiles(ctx, 'rooftops', (mesh, uri) => { bake(mesh, uri.split('/').pop()!.replace('.glb', '')); return mat })
+  s.tiles.addEventListener('dispose-model', (e: any) => e.scene.traverse((o: any) => { if (leaves.delete(o)) o.geometry.dispose() }))
+
+  // red aircraft-warning lights on the tallest towers: steady, three pixels, night only
+  const red = new PointsMaterial({ color: new Color(1, .01, 0), toneMapped: false, size: 3.5 * ctx.renderer.getPixelRatio(), sizeAttenuation: false, transparent: true })
+  const lights = new Points(new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(head.lights.flat()), 3)), red)
+  lights.visible = false; ctx.scene.add(lights)
+
+  const eye = new Vector3()
+  return {
+    name: 'rooftops',
+    busy: s.busy,
+    update(_dt, camera) {
+      s.update()
+      for (const mesh of leaves) {
+        const { end, offset } = mesh.userData, dist = mesh.geometry.boundingBox!.distanceToPoint(eye.copy(camera.position).sub(offset))
+        mesh.visible = dist < BIG + 300
+        mesh.geometry.setDrawRange(0, dist > MID ? end[0] : dist > SMALL ? end[1] : end[2])
+      }
+      lights.visible = day.u.uDayNight.value > .2; red.opacity = day.u.uDayNight.value
+    },
+  }
+}
+export default make
