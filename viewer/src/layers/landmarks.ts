@@ -12,7 +12,7 @@ const make: LayerFactory = async ctx => {
     if ((wait -= dt) > 0) return; wait = .25
     for (const m of glow) m.emissiveIntensity = .04 + .96 * day.u.uDayNight.value // lights are for the night
     for (const l of list) {
-      const d = Math.hypot(ctx.camera.position.x - l.x, ctx.camera.position.z - l.z), near = d < l.size * 150, s = state.get(l.slug)
+      const d = Math.hypot(ctx.camera.position.x - l.x, ctx.camera.position.z - l.z), near = d < l.size * 70, s = state.get(l.slug)
       if (!s && near) {
         state.set(l.slug, 'loading'); pending++
         loader.loadAsync(`/tiles/landmarks/${l.slug}.glb`).then(g => { g.scene.traverse(o => { const m = o as Mesh; if (m.isMesh) { m.castShadow = m.receiveShadow = true; (m.material as MeshStandardMaterial).vertexColors = !!m.geometry.getAttribute('color'); const mat = share(m.material as MeshStandardMaterial); if (mat.emissive.getHex()) glow.push(mat) } }); ctx.scene.add(g.scene); state.set(l.slug, g.scene as any) }).catch(e => console.error('landmark failed', l.slug, e)).finally(() => pending--)

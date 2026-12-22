@@ -1,8 +1,11 @@
-import { AdditiveBlending, BatchedMesh, Vector4, BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Quaternion, ShapeUtils, Sphere, Vector2, Vector3 } from 'three'
+import { BatchedMesh, Vector4, BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Quaternion, ShapeUtils, Sphere, Vector2, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
-// Vehicles from pipeline/cars/pack.py. Every model stands on y = 0 with its front along -z, wheels at z = -/+ .31 length.
+import { parts, offsets, type Tile } from '../core/parts'
+// Parked vehicles from pipeline/cars/pack.py, streamed per source tile. Every model stands on y = 0 with its front along -z, wheels at z = -/+ .31 length.
 const CLOSE = 45, NEAR = 120, FAR = 900, CELL = 100, SLOTS = 700
+// most drawn at once, whatever the city holds: cells are filled nearest first, so the farthest are the ones left out
+const MOST = 7000, SHADOWS = 4000
 const PAINT = 0, GLASS = 1, TRIM = 2, HEAD = 3, TAIL = 4, PLATE = 5, HUB = 6   // PAINT takes the instance colour, the rest their own
 const HEX = [0xffffff, 0x141c22, 0x101112, 0x6f7c86, 0x5a0907, 0xdadcd6, 0x8d9195]
 const PAINTS = { white: 0xdfe1e2, silver: 0x9da1a6, grey: 0x5c6066, black: 0x16181c, blue: 0x1b3d78, red: 0x981a16, green: 0x1f4a37, beige: 0xa39474 } as Record<string, number>
@@ -313,14 +316,14 @@ function farModel(): BufferGeometry {
 }
 
 const FADE = `transformed *= 1. - smoothstep(${FAR - 150}., ${FAR}., distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz));`
-/** `far`: the one instanced distant shape; otherwise the batch of near models, whose colour alpha says "lights on". */
+/** `far`: the one instanced distant shape; otherwise the batch of near models. Parked: no lamp is lit. */
 function material(far: boolean) {
   const m = new MeshStandardMaterial({ vertexColors: true, roughness: .35, metalness: .15, side: DoubleSide })
   m.onBeforeCompile = s => {
-    s.vertexShader = `attribute float aPart; varying float vPart, vLit; varying vec4 vModel; varying vec3 vDoor;
-${far ? 'attribute float aLit; attribute vec4 aDim, aCab;' : 'attribute vec3 aDoor;'}\n` + s.vertexShader
-      .replace('#include <color_vertex>', far ? '#include <color_vertex>\nif (aPart > .5) vColor.rgb = color; vPart = aPart; vLit = aLit; vModel = vec4(0.); vDoor = vec3(99.);' : `#include <color_vertex>
-{ vec4 c = getBatchingColor(getIndirectIndex(gl_DrawID)); vColor = vec4(aPart > .5 ? color : c.rgb, 1.); vLit = c.a; }
+    s.vertexShader = `attribute float aPart; varying float vPart; varying vec4 vModel; varying vec3 vDoor;
+${far ? 'attribute vec4 aDim, aCab;' : 'attribute vec3 aDoor;'}\n` + s.vertexShader
+      .replace('#include <color_vertex>', far ? '#include <color_vertex>\nif (aPart > .5) vColor.rgb = color; vPart = aPart; vModel = vec4(0.); vDoor = vec3(99.);' : `#include <color_vertex>
+{ vec4 c = getBatchingColor(getIndirectIndex(gl_DrawID)); vColor = vec4(aPart > .5 ? color : c.rgb, 1.); }
 vPart = aPart; vModel = vec4(position, normal.x); vDoor = aDoor;`)
       .replace('#include <begin_vertex>', far ? `#include <begin_vertex>
 { float belt = abs(aDim.z), zi = position.z, L = aDim.w;
@@ -333,7 +336,7 @@ vPart = aPart; vModel = vec4(position, normal.x); vDoor = aDoor;`)
 ${FADE}` : '#include <begin_vertex>')
     // share() only knows instances; the batch has to say where its vertices are
     if (!far) s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvDay = (modelMatrix * (batchingMatrix * vec4(transformed, 1.))).xyz;')
-    s.fragmentShader = 'varying float vPart, vLit; varying vec4 vModel; varying vec3 vDoor;\n' + s.fragmentShader
+    s.fragmentShader = 'varying float vPart; varying vec4 vModel; varying vec3 vDoor;\n' + s.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
 if (vPart < .5 && abs(vModel.w) > .6 && vDoor.x < 50. && vModel.y > .42 && vModel.y < 1.25) {   // door gaps
   float d = min(abs(vModel.z - vDoor.x), min(abs(vModel.z - vDoor.y), abs(vModel.z - vDoor.z))), px = max(fwidth(vModel.z), 1e-4);
@@ -346,10 +349,7 @@ roughnessFactor = isGlass > .5 ? .06 : isPaint > .5 ? .26 : vPart > 5.5 ? .35 : 
 { vec3 wn = inverseTransformDirection(normal, viewMatrix), wv = normalize(vDay - cameraPosition), rv = reflect(wv, wn);
   float fres = pow(1. - clamp(dot(-wv, wn), 0., 1.), 3.);
   // the clear coat: a sharp reflection of the sky and street, brightest at grazing angles
-  totalEmissiveRadiance += mirror(rv, isGlass > .5 ? .05 : .16) * (isGlass * (.14 + .7 * fres) + isPaint * (.07 + .6 * fres) * (.45 + .55 * smoothstep(-.1, .35, rv.y))) * (1. - .85 * uDayNight);
-  float on = step(.5, vLit) * uDayNight;
-  if (vPart > 2.5 && vPart < 3.5) totalEmissiveRadiance += vec3(1., .9, .7) * 4. * on;
-  if (vPart > 3.5 && vPart < 4.5) totalEmissiveRadiance += vec3(1., .04, .02) * 3. * on; }`)
+  totalEmissiveRadiance += mirror(rv, isGlass > .5 ? .05 : .16) * (isGlass * (.14 + .7 * fres) + isPaint * (.07 + .6 * fres) * (.45 + .55 * smoothstep(-.1, .35, rv.y))) * (1. - .85 * uDayNight); }`)
   }
   m.customProgramCacheKey = () => 'cars' + far
   return share(m)
@@ -372,46 +372,50 @@ function shadowMaterial() {
   }
   return m
 }
-function poolMaterial() {
-  const m = new MeshBasicMaterial({ color: 0xffdca8, transparent: true, depthWrite: false, blending: AdditiveBlending })
-  m.onBeforeCompile = s => {
-    s.vertexShader = 'varying vec2 vQ;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvQ = position.xz * 2.;')
-    s.fragmentShader = 'varying vec2 vQ;\n' + s.fragmentShader.replace('#include <opaque_fragment>', `#include <opaque_fragment>
-{ float t = .5 - .5 * vQ.y; gl_FragColor.a = .26 * max(0., 1. - pow(vQ.x / (1. - .55 * t), 2.)) * smoothstep(1., .65, vQ.y) * smoothstep(-1., .7, vQ.y); }`)
-  }
-  return m
-}
-
-interface Car { kind: number; model: number; x: number; y: number; z: number; lit: number; colour: Color; near: Float32Array; far: Float32Array; shadow: Float32Array; pool?: Float32Array; dim: number[]; cab: number[] }
+interface Car { tile: string; kind: number; model: number; x: number; y: number; z: number; colour: Color; near: Float32Array; far: Float32Array; shadow: Float32Array; dim: number[]; cab: number[] }
 
 const make: LayerFactory = async ctx => {
-  const head = await (await fetch('/tiles/cars/cars.json')).json()
-  const d = new DataView(await (await fetch('/tiles/cars/' + head.file)).arrayBuffer())
-  const off: Record<string, number> = Object.fromEntries(head.fields.map((f: [string, string, number]) => [f[0], f[2]]))
-  const u = head.units, kinds: string[] = u.kind
-  const names = [...kinds, 'artic'], rgba = new Vector4(), cells = new Map<string, Car[]>(), m = new Matrix4(), e = new Euler(0, 0, 0, 'YXZ'), q = new Quaternion(), v = new Vector3(), s = new Vector3()
-  for (let i = 0; i < head.count; i++) {
-    const o = i * head.stride, at = (k: string, a: number) => head.origin[a] + head.scale * d.getInt32(o + off[k], true), byte = (k: string) => d.getUint8(o + off[k])
-    const x = at('x', 0), y = at('y', 1), z = at('z', 2), name = kinds[byte('kind')], shape = SHAPE[name]
-    const L = byte('length') * u.length, H = byte('height') * u.height, flags = byte('flags')
-    e.set(d.getInt8(o + off.pitch) * u.tilt, -d.getUint16(o + off.heading, true) / 65536 * 2 * Math.PI, -d.getInt8(o + off.roll) * u.tilt); q.setFromEuler(e)
-    const mat = (sx: number, sy: number, sz: number, fwd = 0, up = 0) => new Float32Array(m.compose(v.set(0, up, -fwd).applyQuaternion(q).add(s.set(x, y, z)), q, new Vector3(sx, sy, sz)).elements)
-    const moving = flags & u.flags.moving ? 1 : 0, moto = name === 'motorcycle'
-    const car: Car = {
-      kind: byte('kind'), x, y, z, lit: moving, colour: new Color(PAINTS[u.colour[byte('colour')]]),
-      model: name === 'bus' && L > 15 ? names.length - 1 : byte('kind'), near: mat(1, H / shape.H, L / (name === 'bus' && L > 15 ? 18 : shape.L)), far: mat(1, 1, 1), shadow: mat(shape.W * (moto ? .8 : 1.3), H, L * 1.2, 0, .045),
-      pool: moving ? mat(3.6, 1, 8, L / 2 + 4.2, .06) : undefined,
-      dim: [shape.W, H, name === 'truck' ? -shape.belt : shape.belt, L], cab: name === 'bus' ? [-.49, -.485, .49, .495] : name === 'truck' ? [-.49, -.47, .49, .5] : shape.cab,
+  const cells = new Map<string, Car[]>(), mine = new Map<string, string[]>()   // cell -> cars, tile -> its cells
+  const m = new Matrix4(), e = new Euler(0, 0, 0, 'YXZ'), q = new Quaternion(), v = new Vector3(), s = new Vector3(), size = new Vector3()
+  const source = await parts('cars', FAR + 300, head => {
+    const off = offsets(head), u = head.units as any, kinds: string[] = u.kind, scale = head.scale as number, yscale = head.yscale as number, pad = head.off as number
+    return {
+      *add(t: Tile, d: DataView) {
+        const keys = new Set<string>()
+        for (let i = 0; i < d.byteLength / head.stride; i++) {
+          const o = i * head.stride
+          const x = t.x + d.getUint16(o + off.x, true) * scale - pad, z = t.z + d.getUint16(o + off.z, true) * scale - pad, y = -10 + d.getUint16(o + off.y, true) * yscale
+          const kc = d.getUint8(o + off.kc), rh = d.getUint8(o + off.rh), kind = kc & 7, name = kinds[kind], shape = SHAPE[name]
+          const L = d.getUint8(o + off.length) * u.length, H = SHAPE[name].H * (u.height[0] + (rh & 15) * u.height[1])
+          e.set(d.getInt8(o + off.pitch) * u.tilt, -(d.getUint16(o + off.hp, true) & 8191) / 8192 * 2 * Math.PI, -((rh << 24) >> 28) * u.roll); q.setFromEuler(e)
+          const mat = (sx: number, sy: number, sz: number, up = 0) => new Float32Array(m.compose(v.set(0, up, 0).applyQuaternion(q).add(s.set(x, y, z)), q, size.set(sx, sy, sz)).elements)
+          const artic = name === 'bus' && L > 15, moto = name === 'motorcycle'
+          const car: Car = {
+            tile: t.name, kind, x, y, z, colour: new Color(PAINTS[u.colour[(kc >> 3) & 7]]),
+            model: artic ? kinds.length : kind, near: mat(1, H / shape.H, L / (artic ? 18 : shape.L)), far: mat(1, 1, 1), shadow: mat(shape.W * (moto ? .8 : 1.3), H, L * 1.2, .045),
+            dim: [shape.W, H, name === 'truck' ? -shape.belt : shape.belt, L], cab: name === 'bus' ? [-.49, -.485, .49, .495] : name === 'truck' ? [-.49, -.47, .49, .5] : shape.cab,
+          }
+          const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`; let list = cells.get(key); if (!list) cells.set(key, list = [])
+          list.push(car); keys.add(key)
+          if (i % 300 === 299) yield
+        }
+        mine.set(t.name, [...keys])
+      },
+      drop(t: Tile) {
+        for (const key of mine.get(t.name) ?? []) {
+          const rest = cells.get(key)?.filter(c => c.tile !== t.name)
+          if (rest?.length) cells.set(key, rest); else cells.delete(key)
+        }
+        mine.delete(t.name)
+      },
     }
-    const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`; let list = cells.get(key); if (!list) cells.set(key, list = [])
-    list.push(car)
-  }
+  })
+  const kinds: string[] = (source.head.units as any).kind, names = [...kinds, 'artic'], rgba = new Vector4()
   const inst = (g: BufferGeometry, mat: MeshStandardMaterial | MeshBasicMaterial, n: number) => {
-    const mesh = new InstancedMesh(g, mat, Math.max(1, n)); mesh.instanceMatrix.setUsage(DynamicDrawUsage)
+    const mesh = new InstancedMesh(g, mat, n); mesh.instanceMatrix.setUsage(DynamicDrawUsage)
     mesh.count = 0; mesh.visible = false; mesh.frustumCulled = false; ctx.scene.add(mesh); return mesh
   }
-  const attr = (g: BufferGeometry, name: string, n: number, size: number) => { const a = new InstancedBufferAttribute(new Float32Array(n * size), size); a.setUsage(DynamicDrawUsage); g.setAttribute(name, a); return a }
-  const all = [...cells.values()].flat()
+  const attr = (g: BufferGeometry, name: string, n: number, k: number) => { const a = new InstancedBufferAttribute(new Float32Array(n * k), k); a.setUsage(DynamicDrawUsage); g.setAttribute(name, a); return a }
   // every near model, close and middle distance, in one batch: one draw call
   const models = names.map(n => [model(n, true), model(n, false)])
   const batch = new BatchedMesh(SLOTS, models.flat().reduce((n, g) => n + g.attributes.position.count, 0), 0, material(false))
@@ -419,26 +423,30 @@ const make: LayerFactory = async ctx => {
   for (let i = 0; i < SLOTS; i++) { batch.addInstance(ids[0][0]); batch.setColorAt(i, rgba); batch.setVisibleAt(i, false) }
   batch.perObjectFrustumCulled = false; batch.sortObjects = false; batch.frustumCulled = false; ctx.scene.add(batch)
   let used = 0
-  const fg = farModel(), far = { lit: attr(fg, 'aLit', all.length, 1), dim: attr(fg, 'aDim', all.length, 4), cab: attr(fg, 'aCab', all.length, 4), mesh: inst(fg, material(true), all.length) }
+  const fg = farModel(), far = { dim: attr(fg, 'aDim', MOST, 4), cab: attr(fg, 'aCab', MOST, 4), mesh: inst(fg, material(true), MOST) }
   far.mesh.setColorAt(0, new Color())
-  const flat = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2)
-  const shadows = inst(flat, shadowMaterial(), all.length), pools = inst(flat, poolMaterial(), all.filter(c => c.pool).length)
-  shadows.renderOrder = 1; pools.renderOrder = 2
+  const shadows = inst(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shadowMaterial(), SHADOWS)
+  shadows.renderOrder = 1
 
+  // cell offsets within reach, nearest first
+  const span = Math.ceil(FAR / CELL), around: [number, number][] = []
+  for (let a = -span; a <= span; a++) for (let b = -span; b <= span; b++) around.push([a, b])
+  around.sort((a, b) => a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1])
   const frustum = new Frustum(), sphere = new Sphere(), vp = new Matrix4(), lastP = new Vector3(1e9, 0, 0), lastQ = new Quaternion()
-  let lastFov = 0, lastNight = false
+  let lastFov = 0
   return {
     name: 'cars',
+    busy: source.busy,
     update(_dt, camera) {
-      const cam = camera as PerspectiveCamera, p = cam.position, night = day.u.uDayNight.value > .3, lens = cam.fov * cam.aspect
-      if (p.distanceTo(lastP) < 3 && Math.abs(cam.quaternion.dot(lastQ)) > .9995 && lens === lastFov && night === lastNight) return   // refill only when the view has moved
-      lastP.copy(p); lastQ.copy(cam.quaternion); lastFov = lens; lastNight = night
+      const cam = camera as PerspectiveCamera, p = cam.position, lens = cam.fov * cam.aspect, changed = source.update(camera)
+      if (!changed && p.distanceTo(lastP) < 3 && Math.abs(cam.quaternion.dot(lastQ)) > .9995 && lens === lastFov) return   // refill only when the view has moved
+      lastP.copy(p); lastQ.copy(cam.quaternion); lastFov = lens
       frustum.setFromProjectionMatrix(vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), cam.coordinateSystem, cam.reversedDepth)
       const before = used; used = 0
-      far.mesh.count = shadows.count = pools.count = 0
-      const span = Math.ceil(FAR / CELL), ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL)
+      far.mesh.count = shadows.count = 0
+      const ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL)
       // 25 m of slack, so turning a little before the next refill shows nothing missing
-      for (let a = -span; a <= span; a++) for (let b = -span; b <= span; b++) {
+      for (const [a, b] of around) {
         const list = cells.get(`${ci + a},${cj + b}`); if (!list) continue
         sphere.center.set((ci + a + .5) * CELL, list[0].y, (cj + b + .5) * CELL); sphere.radius = CELL * .75 + 40
         if (!frustum.intersectsSphere(sphere)) continue
@@ -448,14 +456,13 @@ const make: LayerFactory = async ctx => {
           if (dist < NEAR && used < SLOTS) {
             const i = used++
             batch.setGeometryIdAt(i, ids[c.model][dist < CLOSE ? 0 : 1]); batch.setMatrixAt(i, m.fromArray(c.near)); batch.setVisibleAt(i, true)
-            batch.setColorAt(i, rgba.set(c.colour.r, c.colour.g, c.colour.b, c.lit))
-          } else if (kinds[c.kind] !== 'motorcycle') {
+            batch.setColorAt(i, rgba.set(c.colour.r, c.colour.g, c.colour.b, 1))
+          } else if (kinds[c.kind] !== 'motorcycle' && far.mesh.count < MOST) {
             const i = far.mesh.count++
-            far.mesh.instanceMatrix.array.set(c.far, i * 16); c.colour.toArray(far.mesh.instanceColor!.array, i * 3); far.lit.array[i] = c.lit
+            far.mesh.instanceMatrix.array.set(c.far, i * 16); c.colour.toArray(far.mesh.instanceColor!.array, i * 3)
             far.dim.array.set(c.dim, i * 4); far.cab.array.set(c.cab, i * 4)
           }
-          if (dist < 500) shadows.instanceMatrix.array.set(c.shadow, shadows.count++ * 16)
-          if (night && c.pool && dist < 300) pools.instanceMatrix.array.set(c.pool, pools.count++ * 16)
+          if (dist < 500 && shadows.count < SHADOWS) shadows.instanceMatrix.array.set(c.shadow, shadows.count++ * 16)
         }
       }
       const send = (mesh: InstancedMesh, ...more: InstancedBufferAttribute[]) => {
@@ -464,7 +471,7 @@ const make: LayerFactory = async ctx => {
       }
       for (let i = used; i < before; i++) batch.setVisibleAt(i, false)
       batch.visible = used > 0
-      send(far.mesh, far.lit, far.dim, far.cab); send(shadows); send(pools)
+      send(far.mesh, far.dim, far.cab); send(shadows)
     },
   }
 }

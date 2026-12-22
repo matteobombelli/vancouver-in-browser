@@ -37,6 +37,9 @@ def node(lo, hi, error, uri=None, children=(), refine='REPLACE'):
     if uri: t['content'] = {'uri': uri}
     if children: t['children'] = list(children)
     return t
+def near(n, size=None):
+    """`n`, but only drawn while something `size` metres across (default: its own width) is more than about 18 pixels wide."""
+    c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, (size or 2*float(np.hypot(h[0], h[2])))/3, None, [n], 'ADD')
 def tileset(path, root):
     path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': root}, separators=(',', ':')))
 def publish(layer, src, build):

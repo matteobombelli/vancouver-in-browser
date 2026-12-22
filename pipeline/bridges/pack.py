@@ -175,7 +175,7 @@ def node_of(src, A, B):
         o = np.array(corner(name)); lo = np.min([m['POSITION'].min(0) for m in ms], 0)+o; hi = np.max([m['POSITION'].max(0) for m in ms], 0)+o; boxes.append((lo, hi))
         # decks load at any distance; track only nearby (the viewer turns the 4 m error into a radius)
         ch = [tiles.node(lo, hi, 0, f'r/{name}.glb')] if name in B else []
-        kids.append(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'))
+        kids.append(tiles.near(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'), None if name in A else 12))
     return tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD') if kids else None
 
 def run(src):
