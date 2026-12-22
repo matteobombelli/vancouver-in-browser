@@ -58,3 +58,17 @@ Map metres and degrees; heading 0 = north, clockwise; pitch negative = down. It 
 - Screenshots of the scene only: leave `hud` out with `--only`, or press H.
 - Texture encoder: `isPerceptual` stays off (measured: 30% less colour drift).
 - 491270,5459020 is Hornby at W Georgia. Burrard at W Georgia is about 120 m north-west of it.
+
+## Detail phase (jobs S1...)
+Goal: much more detail at the same smoothness. Real positions first; where nothing is recorded, place things where they would sensibly be, the same way every run (seed from position or id), and say in your report what is real and what is invented.
+
+- **Shared light, `viewer/src/core/day.ts` (read it).** `day.hour` is the clock, `day.u.uDayNight` goes 0 (day) to 1 (night). Pass every standard material through `share(material)` last; `streamTiles` does it for you. That gives your shader `vDay` (world position), `lampLight()`, `mirror()`, `surf()` and light from the street lamps. Name nothing of yours `uDay...`, `vDay`, `uSurf`.
+- **Shared surfaces, `viewer/src/core/surfaces.ts`.** `surf(SURF_BRICK, metres)` returns brightness (average 1), slope x, slope y, roughness. Use it for all close-up texture; add no images. It is a flat placeholder until job S1 lands; write against the interface.
+- **Exposure is always 1.** Linear light levels at night: lit window 0.5-1.2, lamp head or car light 3-5, sign 1-2, ground under a lamp about 0.9 x its colour.
+- **Shadows:** set `castShadow` only if the thing is over 1 m, and do `day.shadows++` when casters appear or leave.
+- **Draw distance:** shrink or fade things out before they get smaller than about 2 pixels. Nothing may pop, shimmer or flicker. Use one InstancedMesh or one merged mesh per kind; copy how `layers/furniture.ts` refills by 250 m cell.
+- **Budget per new layer** in the street view: 0.3 ms, 6 draw calls, 200,000 triangles, 0.7 MB of tiles, 5 ms of one-off work in any frame, unless your job says otherwise.
+- **Measure with** `node viewer/tools/cost.mjs --without yourlayer` (a new layer) or `--base --only backdrop,bridges,buildings,furniture,landmarks,shoreworks,sky,streets,terrain,trees,water` (a changed one, against the frozen version on port 5198). Both take `--at` and `--hour`. Other jobs share the machine: trust `added_ms`, and repeat if it surprises you.
+- **Look at day and night:** `shot.mjs ... --hour 21`. Test pages ignore live reload, but another job may have a file half-saved: use `--only` with the layers you need.
+- **New data in `data/work/vec/`** (already shifted): `city_sewer_manholes`, `city_sewer_catch_basins`, `city_water_control_valves`, `city_street_lighting_junction_boxes`, `city_street_lighting_service_panels`, `city_parking_meters`, `city_motorcycle_parking`, `city_disability_parking`, `city_drinking_fountains`, `city_food_vendors`, `city_wayfinding_map_stands`, `city_public_washrooms`, `city_public_art`, `city_storefronts_inventory` (yearly; latest 2026), `osm_detail` (kind, tags as JSON: trolley_wire lines, power poles and minor lines, bus stops, cabinets).
+- Street surfaces, kerbs and heights: import `Ground`, `surfaces`, `vectors` from `pipeline/streets/pack.py` as `pipeline/furniture/pack.py` does, so things stand on what is drawn.

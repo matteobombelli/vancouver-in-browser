@@ -1,5 +1,6 @@
 // Windows and wall materials in the shader. Every pattern is box-filtered over the pixel footprint and fades to
 // its mean colour before its period gets under ~2 px, so nothing shimmers far away.
+import { ROOF } from './roof'
 import { BufferAttribute, MeshStandardMaterial, type BufferGeometry } from 'three'
 
 /** Per wall face: where it starts along u, its width (0 = too small for windows), its top, and a style 1..7. */
@@ -58,9 +59,7 @@ vec3 base = pow(vColor.rgb, vec3(2.2)); // sRGB bytes
 float glassCov = 0., rough = .88;
 vec2 fw = max(fwidth(vUv) * 1.2, vec2(.004));
 if (vKind.x < .5) {
-  float m = max(fw.x, fw.y);
-  float g = (noise(vUv * 1.6) - .5) * .35 * (1. - smoothstep(.15, .35, m)) + (noise(vUv * .17) - .5) * .3 * (1. - smoothstep(1.5, 3., m));
-  diffuseColor.rgb = base * (1. + g);
+  ${ROOF}
 } else {
   int style = int(vFace.w + .5);
   float seed = vKind.y, r1 = hash(vec3(seed, 3., 7.)), r2 = hash(vec3(seed, 11., 5.));

@@ -3,6 +3,7 @@ import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { Mesh, type Material } from 'three'
 import type { Ctx } from './types'
+import { share } from './day'
 const all: TilesRenderer[] = [], prepared = new Set<string>()
 /** Stream /tiles/<name>/tileset.json. `material` replaces the material of every mesh in it; `uri` ends in <lod>/<tile name>.glb. The tile's own materials are disposed with it, so dispose per-tile textures on 'dispose-model'. Cache and queues are shared by all layers. */
 export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: string) => Material, errorTarget = 6) {
@@ -10,7 +11,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
   t.registerPlugin(new GLTFExtensionsPlugin({ meshoptDecoder: MeshoptDecoder }))
   if (all[0]) { t.lruCache = all[0].lruCache; t.downloadQueue = all[0].downloadQueue; t.parseQueue = all[0].parseQueue }
   all.push(t); t.errorTarget = errorTarget; t.setCamera(ctx.camera); t.setResolutionFromRenderer(ctx.camera, ctx.renderer)
-  t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = material(o, e.tile.content.uri); o.receiveShadow = true; prepare(o) } }))
+  t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = share(material(o, e.tile.content.uri)); o.receiveShadow = true; prepare(o) } }))
   // the first mesh of each kind of material stays hidden until its shader is built in the background; otherwise the flight stalls for 150 ms
   const prepare = (o: Mesh) => {
     const m = o.material as Material, key = `${name}|${m.type}|${m.customProgramCacheKey()}`; if (prepared.has(key)) return

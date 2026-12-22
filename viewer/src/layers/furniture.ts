@@ -1,6 +1,7 @@
 import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, InstancedMesh, Matrix4, MeshStandardMaterial, TorusGeometry, Vector3 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { LayerFactory } from '../core/types'
+import { share } from '../core/day'
 // Street furniture from pipeline/furniture/pack.py. Every model stands at the origin with its front (or arm) along -z.
 const CELL = 250, FAR = 700, NEAR = 250
 const paint = (g: BufferGeometry, hex: number) => {
@@ -82,7 +83,7 @@ const make: LayerFactory = async ctx => {
         `#include <begin_vertex>\ntransformed *= 1. - smoothstep(${R} * .75, ${R}, distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz));`)
     }
     mat.customProgramCacheKey = () => 'furniture' + R
-    const m = meshes[name] = new InstancedMesh(MODELS[name].g(), mat, most[name])
+    const m = meshes[name] = new InstancedMesh(MODELS[name].g(), share(mat), most[name])
     if (name === 'cap') m.setColorAt(0, CAPS[0])
     m.count = 0; m.visible = false; m.frustumCulled = false; ctx.scene.add(m)
   }

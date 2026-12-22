@@ -2,6 +2,7 @@ import { Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry } from 'th
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import type { LayerFactory } from '../core/types'
+import { share } from '../core/day'
 const SIZE = 50000
 const make: LayerFactory = async ctx => {
   const index: { level: number; tiles: string[] } = await (await fetch('/tiles/water/index.json')).json()
@@ -57,7 +58,7 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
   }
   const sea = new Mesh(new PlaneGeometry(SIZE, SIZE, 20, 20).rotateX(-Math.PI / 2), mat)
   sea.position.set(0, index.level, 0); ctx.scene.add(sea)
-  const deck = new MeshStandardMaterial({ color: 0x77736a, roughness: .95 }), loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  const deck = share(new MeshStandardMaterial({ color: 0x77736a, roughness: .95 })), loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
   let pending = index.tiles.length
   for (const t of index.tiles) loader.load(`/tiles/water/${t}.glb`, g => {
     g.scene.traverse((o: any) => { if (o.isMesh) { o.material = deck; o.receiveShadow = true } }); ctx.scene.add(g.scene); pending--

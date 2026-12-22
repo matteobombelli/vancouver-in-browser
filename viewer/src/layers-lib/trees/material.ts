@@ -1,6 +1,8 @@
 // Standard material with the tree read from a texture by instance number, so lights, shadows and fog just work.
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, type IUniform, type Material } from 'three'
 
+import { share } from '../../core/day'
+
 export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3
 /** Cross-fade bands in metres: near -> mid and mid -> far. */
 export const BAND = [[225, 275], [1050, 1300]] as const
@@ -191,5 +193,5 @@ export function treeMaterial(level: number, conifer: boolean, u: Uniforms): Mate
       .replace('#include <normal_fragment_begin>', NORMAL)
       .replace('#include <emissivemap_fragment>', GLOW)
   }
-  return m
+  return share(m)
 }

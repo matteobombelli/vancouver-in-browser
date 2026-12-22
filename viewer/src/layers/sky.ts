@@ -1,5 +1,6 @@
-import { ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DoubleSide, FogExp2, HemisphereLight, Mesh, OrthographicCamera, PCFShadowMap, PMREMGenerator, Scene, ShaderMaterial, SRGBColorSpace, Vector3 } from 'three'
+import { ACESFilmicToneMapping, BoxGeometry, Color, CubeCamera, DirectionalLight, DoubleSide, FogExp2, HemisphereLight, Mesh, OrthographicCamera, PCFShadowMap, PMREMGenerator, Scene, ShaderMaterial, SRGBColorSpace, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
+import { cityCube, day } from '../core/day'
 // Late September, mid-afternoon: azimuth 228 (southwest), 38 degrees up. +z is south.
 const AZ = 228 * Math.PI / 180, EL = 38 * Math.PI / 180, MAP = 4096
 // Colours below are display (sRGB) values: three mixes fog after tone mapping, so the dome must not be tone mapped.
@@ -9,12 +10,14 @@ const make: LayerFactory = ctx => {
   const { scene, renderer, sun } = ctx
   for (const o of scene.children.filter(o => (o as any).isLight)) scene.remove(o)
   sun.set(Math.sin(AZ) * Math.cos(EL), Math.sin(EL), -Math.cos(AZ) * Math.cos(EL))
+  const night = day.hour > 19.3 || day.hour < 6.5 ? 1 : 0, dim = night ? .06 : 1
+  day.u.uDayNight.value = night; day.u.uDaySun.value.copy(sun)
   renderer.toneMapping = ACESFilmicToneMapping; renderer.toneMappingExposure = 1
-  scene.background = new Color(HAZE); scene.fog = new FogExp2(HAZE, 5e-5)
+  scene.background = new Color(HAZE).multiplyScalar(dim); scene.fog = new FogExp2(new Color(HAZE).multiplyScalar(dim * .6), 5e-5)
 
   const dome = new Mesh(new BoxGeometry(20, 20, 20), new ShaderMaterial({
     side: DoubleSide, depthTest: false, depthWrite: false,
-    uniforms: { sun: { value: sun }, haze: { value: srgb(HAZE) }, zenith: { value: srgb(ZENITH) }, ground: { value: srgb(GROUND) }, env: { value: 0 } },
+    uniforms: { sun: { value: sun }, haze: { value: srgb(HAZE).multiplyScalar(dim) }, zenith: { value: srgb(ZENITH).multiplyScalar(dim) }, ground: { value: srgb(GROUND) }, env: { value: 0 } },
     vertexShader: `varying vec3 d; void main() { d = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.); }`,
     fragmentShader: `uniform vec3 sun, haze, zenith, ground; uniform float env; varying vec3 d;
       void main() {
@@ -33,10 +36,11 @@ const make: LayerFactory = ctx => {
   const bake = new Scene(), pmrem = new PMREMGenerator(renderer)
   dome.material.uniforms.env.value = 1; bake.add(dome)
   scene.environment = pmrem.fromScene(bake, 0, 1, 100).texture; scene.environmentIntensity = .65; pmrem.dispose()
+  new CubeCamera(1, 100, cityCube).update(renderer, bake)
   dome.material.uniforms.env.value = 0; scene.add(dome)
 
-  const light = new DirectionalLight(0xffdfae, 4.2), shadow = light.shadow
-  scene.add(light, light.target, new HemisphereLight(0xc6d8f2, 0xa8937a, 1.5))
+  const light = new DirectionalLight(0xffdfae, 4.2 * dim * .4 + (1 - night) * 2.52), shadow = light.shadow
+  scene.add(light, light.target, new HemisphereLight(0xc6d8f2, 0xa8937a, 1.5 * dim))
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = PCFShadowMap; renderer.shadowMap.autoUpdate = false
   light.castShadow = true; shadow.mapSize.set(MAP, MAP); shadow.radius = 1.5
 
@@ -60,7 +64,7 @@ const make: LayerFactory = ctx => {
           if (!watched.has(t) && width) { watched.add(t); t.setCamera(caster); t.setResolution(caster, 1024, 1024) }
           g.traverse((o: any) => { if (o.isMesh) { o.castShadow = true; o.material.shadowSide = DoubleSide; sum += o.id } })
         }
-        changed = sum !== tiles; tiles = sum
+        sum += day.shadows; changed = sum !== tiles; tiles = sum
       }
       // coverage follows height, in 25 % steps so the texel size rarely changes
       const h = Math.max(p.y - ground, 1), w = Math.min(5000, 400 * 1.25 ** Math.ceil(Math.log(Math.max(1, h / 50)) / Math.log(1.25)))

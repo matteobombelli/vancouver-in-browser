@@ -1,13 +1,14 @@
 // Screenshot + cost of one view, in its own headless Chrome. Needs the dev server on 5199.
-// usage: node viewer/tools/shot.mjs OUT.png [--at E,N,height,heading,pitch] [--only terrain,buildings] [--size 1600x900] [--wait 20] [--dpr 2]
+// usage: node viewer/tools/shot.mjs OUT.png [--at E,N,height,heading,pitch] [--only terrain,buildings] [--size 1600x900] [--wait 20] [--dpr 2] [--hour 21]
 import { chromium } from 'playwright-core'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, out = a[0]
 const [w, h] = opt('size', '1600x900').split('x').map(Number), u = new URL('http://localhost:5199/')
-for (const k of ['at', 'only']) if (opt(k)) u.searchParams.set(k, opt(k))
+for (const k of ['at', 'only', 'hour']) if (opt(k)) u.searchParams.set(k, opt(k))
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }) // frame rate stays capped: uncapped, cheap scenes starved the screenshot and every other job on the machine
 const p = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: +opt('dpr', 1) }), errs = []
 p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
 try {
+  await p.routeWebSocket(/./, () => {}) // no live reload when another job saves a file
   await p.goto(u.href.replaceAll('%2C', ',')); await p.waitForFunction('window.van', null, { timeout: 15000 })
   const t0 = Date.now(); let ok = 0
   while (Date.now() - t0 < 1000 * opt('wait', 20) && ok < 4) { ok = await p.evaluate('van.idle()') ? ok + 1 : 0; await p.waitForTimeout(250) }

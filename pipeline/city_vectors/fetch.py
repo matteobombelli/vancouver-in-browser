@@ -38,6 +38,13 @@ KEEP = {  # attribute columns kept (geometry is always kept)
     PERMITS: 'address typeofwork projectvalue issuedate projectdescription',
     TAX: 'pid legal_type land_coordinate zoning_district zoning_classification from_civic_number to_civic_number '
          'street_name year_built current_land_value current_improvement_value report_year',
+    'sewer-catch-basins': 'label', 'sewer-manholes': 'type cover_elevation_m', 'water-control-valves': 'subsystem size',
+    'street-lighting-junction-boxes': 'material', 'street-lighting-service-panels': 'service_panel_number',
+    'parking-meters': 'meter_head service_status', 'motorcycle-parking': 'street block', 'disability-parking': 'type side spaces location',
+    'drinking-fountains': 'name location', 'food-vendors': 'vendor_type status business_name location description',
+    'wayfinding-map-stands': 'orientation installation', 'public-washrooms': 'type location', 'bike-racks': 'street_number street_name street_side number_of_racks',
+    'public-art': 'registryid title_of_work type status primarymaterial locationonsite descriptionofwork',
+    'storefronts-inventory': 'store_id business_name address_above_door unit year_recorded general_business_category',
     'heritage-sites': 'building_name_specifics heritage_classification category status address listing_type municipal_designation',
 }
 
