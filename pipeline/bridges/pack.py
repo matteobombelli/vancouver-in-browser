@@ -1,7 +1,7 @@
 """Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC"""
 import sys, json, time, pickle, numpy as np, shapely
 from scipy.ndimage import binary_closing
-from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
+from pipeline.common.grid import WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.bridges.decks import Scene, decks, frame, FOOT
 
@@ -139,7 +139,7 @@ def track(M, S, lines, raised):
             c = lambda a, b: np.c_[p+t*a+n*b, h]; M.quads(c(-.13, -1.25), c(.13, -1.25), c(.13, 1.25), c(-.13, 1.25), SLEEPER)
         done = done.union(line.buffer(1.2, cap_style='flat'))
 
-def split(M, src, sub):
+def split(M, src, sub, root):
     """One welded mesh per leaf of this source tile (by triangle centre) -> {leaf: mesh}."""
     if not M.Q: return {}
     Q = np.concatenate(M.Q); C = np.concatenate(M.C); V = Q[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3, 3); C = np.repeat(C, 2, axis=0)
@@ -152,20 +152,11 @@ def split(M, src, sub):
         rows = np.c_[P[:, 0], P[:, 2], -P[:, 1], np.round(np.c_[nr[:, 0], nr[:, 2], -nr[:, 1]]*127), np.repeat(np.round(C[k]), 3, 0)]
         u, I = np.unique(rows.round(3), axis=0, return_inverse=True)
         m = {'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4')}
-        tiles.glb(OUT/'bridges'/sub/f'{name}.glb', [m], name); out[name] = m
+        tiles.glb(root/sub/f'{name}.glb', [m], name); out[name] = m
     return out
 
-def run(src):
-    t0 = time.time(); S = Scene(src); D = decks(S); main, near = Mesh(), Mesh()
-    for o in D: build(main, S, o)
-    rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
-    track(near, S, S.track, shapely.union_all(rails) if rails else shapely.Polygon())
-    out = OUT/'bridges'
-    for sub in ('0', 'r'):
-        (out/sub).mkdir(parents=True, exist_ok=True)
-        for f in (out/sub).glob('*.glb'):
-            if f.stem in leaves(src): f.unlink()
-    A, B = split(main, src, '0'), split(near, src, 'r'); kids = []; boxes = []
+def node_of(src, A, B):
+    kids, boxes = [], []
     for name in leaves(src):
         ms = [m for m in (A.get(name), B.get(name)) if m]
         if not ms: continue
@@ -173,10 +164,19 @@ def run(src):
         # decks load at any distance; track only nearby (the viewer turns the 4 m error into a radius)
         ch = [tiles.node(lo, hi, 0, f'r/{name}.glb')] if name in B else []
         kids.append(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'))
-    tiles.tileset(out/'tileset.json', tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD'))
-    tiles.compress(out)
+    return tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD') if kids else None
+
+def run(src):
+    t0 = time.time(); S = Scene(src); D = decks(S); main, near = Mesh(), Mesh()
+    for o in D: build(main, S, o)
+    rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
+    track(near, S, S.track, shapely.union_all(rails) if rails else shapely.Polygon())
+    A = B = {}
+    def write(out):
+        nonlocal A, B
+        A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B)
+    size = tiles.publish('bridges', src, write)
     (WORK/'G9').mkdir(exist_ok=True); pickle.dump(D, open(WORK/'G9'/f'{src}.pkl', 'wb'))
-    size = sum(f.stat().st_size for s in ('0', 'r') for f in (out/s).glob('*.glb') if f.stem in leaves(src))
     print(json.dumps(dict(map=sum(o['marked'] for o in D), scan=sum(not o['marked'] for o in D), deck_tris=sum(len(m['indices']) for m in A.values())//3,
                           track_tris=sum(len(m['indices']) for m in B.values())//3, piers=sum(len(o.get('piers', [])) for o in D), mb=round(size/1e6, 2), s=round(time.time()-t0, 1))))
     for o in sorted(D, key=lambda o: -o['line'].length*o['width']):

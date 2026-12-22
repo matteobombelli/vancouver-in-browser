@@ -3,7 +3,7 @@ usage: python -m pipeline.streets.pack 490500_5458500"""
 import sys, subprocess, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import map_coordinates, median_filter
 from shapely import LineString, Point
-from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, parse, leaves, corner
+from pipeline.common.grid import ROOT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.ground.paint import HALF, SIDEWALK, LANE_HALF          # same carriageway rule as the ground paint
 from pipeline.terrain.pack import dtm
@@ -273,23 +273,22 @@ def pack(src, chunks):
     k = 0; P, Nn, C, I = [], [], [], []
     for p, n, c, i in chunks: P.append(p); Nn.append(n); C.append(c); I.append(i+k); k += len(p)
     P, Nn, C, I = map(np.concatenate, (P, Nn, C, I)); lin = np.round(((C/255+.055)/1.055)**2.4*255)    # glTF colours are linear
-    mid = P[I].mean(1)[:, :2]; e0, n0 = parse(src); kids, count, size = [], 0, 0; out = OUT/'streets'; (out/'0').mkdir(parents=True, exist_ok=True)
-    for f in (out/'0').glob('*.glb'):
-        if f.stem in leaves(src): f.unlink()
-    names = []
-    for name in leaves(src):
-        e, n = parse(name); m = (mid[:, 0] >= e) & (mid[:, 0] < e+LEAF) & (mid[:, 1] >= n) & (mid[:, 1] < n+LEAF)
-        if not m.any(): continue
-        v = I[m].ravel(); local = np.c_[P[v, 0]-e, P[v, 2], -(P[v, 1]-n)]; nrm = np.c_[Nn[v, 0], Nn[v, 2], -Nn[v, 1]]
-        key = np.c_[np.round(local*1000), np.round(nrm*127), lin[v]].astype('i8'); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-        mesh = {'POSITION': local[first].astype('f4'), 'NORMAL': np.round(nrm[first]*127).astype('i1'), 'COLOR_0': np.c_[lin[v][first], np.full(len(first), 255)].astype('u1'), 'indices': inv.ravel().astype('u4')}
-        tiles.glb(out/'0'/f'{name}.glb', [mesh], name); count += int(m.sum()); names.append((name, mesh['POSITION'].min(0)+corner(name), mesh['POSITION'].max(0)+corner(name)))
-    subprocess.run(['node', str(ROOT/'pipeline/streets/compress.mjs'), str(out/'0')], check=True)
-    # an empty parent with error 4 m over each leaf: the viewer turns that into "load within 500 m"
-    kids = [tiles.node(lo, hi, 4, children=[tiles.node(lo, hi, 0, f'0/{name}.glb')]) for name, lo, hi in names]
-    lo, hi = np.min([x[1] for x in names], 0), np.max([x[2] for x in names], 0)
-    tiles.tileset(out/'tileset.json', tiles.node(lo, hi, 1000, children=kids, refine='ADD'))
-    return count, sum((out/'0'/f'{x[0]}.glb').stat().st_size for x in names)
+    mid = P[I].mean(1)[:, :2]; count = 0
+    def write(out):
+        nonlocal count; names = []; (out/'0').mkdir()
+        for name in leaves(src):
+            e, n = parse(name); m = (mid[:, 0] >= e) & (mid[:, 0] < e+LEAF) & (mid[:, 1] >= n) & (mid[:, 1] < n+LEAF)
+            if not m.any(): continue
+            v = I[m].ravel(); local = np.c_[P[v, 0]-e, P[v, 2], -(P[v, 1]-n)]; nrm = np.c_[Nn[v, 0], Nn[v, 2], -Nn[v, 1]]
+            key = np.c_[np.round(local*1000), np.round(nrm*127), lin[v]].astype('i8'); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+            mesh = {'POSITION': local[first].astype('f4'), 'NORMAL': np.round(nrm[first]*127).astype('i1'), 'COLOR_0': np.c_[lin[v][first], np.full(len(first), 255)].astype('u1'), 'indices': inv.ravel().astype('u4')}
+            tiles.glb(out/'0'/f'{name}.glb', [mesh], name); count += int(m.sum()); names.append((name, mesh['POSITION'].min(0)+corner(name), mesh['POSITION'].max(0)+corner(name)))
+        if not names: return None
+        subprocess.run(['node', str(ROOT/'pipeline/streets/compress.mjs'), str(out/'0')], check=True)
+        # an empty parent with error 4 m over each leaf: the viewer turns that into "load within 500 m"
+        kids = [tiles.node(lo, hi, 4, children=[tiles.node(lo, hi, 0, f'0/{name}.glb')]) for name, lo, hi in names]
+        return tiles.node(np.min([x[1] for x in names], 0), np.max([x[2] for x in names], 0), 1000, children=kids, refine='ADD')
+    size = tiles.publish('streets', src, write); return count, size
 
 def run(src):
     t = time.time(); load, r = vectors(src); G = Ground(src); road, closed, walk = surfaces(load, r); marks, stats = paint(load, r, road, closed)

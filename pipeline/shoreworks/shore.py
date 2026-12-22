@@ -1,12 +1,13 @@
 """What stands at the water's edge, as 2D shapes in source-tile metres (x east, y north of the SW corner):
 fixed decks on piles, floating docks, seawall lines. Used by terrain/pack.py (to take decks out of the land) and shoreworks/pack.py."""
-import re, numpy as np, laspy, geopandas as gpd, shapely
+import re, numpy as np, geopandas as gpd, shapely
 from functools import lru_cache
 from scipy import ndimage as nd
 from skimage.measure import find_contours
 from rasterio.features import shapes, rasterize
 from rasterio.transform import Affine
 from shapely.affinity import translate
+from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import ROOT, RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
 # buildings on piles whose walkways the scan calls ground
@@ -46,7 +47,7 @@ def openwater(src):
 
 @lru_cache
 def scan(src):
-    e0, n0 = parse(src); f = laspy.read(RAW/'slice_las'/f'{src}.las')
+    e0, n0 = parse(src); f = scan_read(src)
     return np.asarray(f.x)-e0, np.asarray(f.y)-n0, np.asarray(f.z), np.asarray(f.classification)
 
 @lru_cache

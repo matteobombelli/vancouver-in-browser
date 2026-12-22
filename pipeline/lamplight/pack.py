@@ -4,6 +4,7 @@ SRC.bin (float32 x, y, z, warmth of every lamp head, world space) and SRC.json (
 Needs furniture.bin (pipeline/furniture/pack.py): the lamps are the ones the viewer draws."""
 import sys, json, time, zlib, numpy as np, geopandas as gpd, shapely
 from PIL import Image
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, SLICE, ORIGIN, parse
 from pipeline.furniture.pack import REC, KINDS, ORIGIN as F0, SCALE, toward
 from pipeline.streets.pack import Ground, vectors
@@ -50,7 +51,7 @@ def run(src):
     start = time.time(); e0, n0 = parse(src); load, _ = vectors(src); G = Ground(src); L = lamps(src)
     g = warmth(L, load)
     # buildings, less the rim, on a 1 m grid
-    fp = gpd.read_file(WORK/'slice/fp.gpkg') if src == SLICE else load('city_building_footprints_2015')
+    fp = outlines(src)
     side = SRC+2*MARGIN; x0, y0 = e0-MARGIN, n0-MARGIN
     X, Y = np.meshgrid(x0+np.arange(side)+.5, y0+np.arange(side)+.5)
     inner = shapely.union_all(shapely.buffer(fp.geometry.values, 0.01)).buffer(-RIM)

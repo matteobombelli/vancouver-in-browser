@@ -1,9 +1,10 @@
 """Balconies of the residential towers. usage: python -m pipeline.balconies.pack 490500_5458500
 Where the laser scan sees slab edges repeating up a wall the balconies are MEASURED (position, depth); elsewhere they are
 INVENTED, seeded by building. Slabs always sit on the floor lines the wall shader draws."""
-import sys, json, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy, rasterio.features as rf
+import sys, json, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from shapely.ops import unary_union
+from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, OUT, SRC, parse, world
 from pipeline.common.landmarks import outline
 from pipeline.buildings.build import landmark_bids
@@ -140,7 +141,7 @@ def main(src):
     b, _ = assign.buildings(src); b = b.reset_index(drop=True); o = assign.osm(b); par = assign.parcels(b)
     info = pd.DataFrame(dict(bid=b.bid, cls=b.cls, ocls=o['class'], sub=o.subtype, zone=par.zone, year=par.year)).set_index('bid')
     gone = landmark_bids(fp); site = Site(src, built, fp)
-    f = laspy.read(WORK/'slice/labelled.laz'); c = np.asarray(f.classification); k = np.isin(c, (1, 5, 6))
+    f = scan_read(src); c = f.label; k = np.isin(c, (1, 5, 6))
     P = np.c_[np.asarray(f.x)[k], np.asarray(f.y)[k], np.asarray(f.z)[k]]; P = P[np.argsort(P[:, 0])]
     recs, rows, placed, stats = [], [], [], dict(residential=0, buildings=0, measured=0, invented=0)
     for x in built:

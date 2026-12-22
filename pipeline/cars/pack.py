@@ -1,10 +1,12 @@
 """Vehicles: python -m pipeline.cars.pack [SRC ...]
 Real ones are fitted to the LiDAR returns 0.3-4 m above streets, lanes, surface car parks and driveways; a few are
 invented at parking meters and motorcycle bays (flagged). Cars on car-park roofs come from decks.py. Each tile becomes data/work/S8/parts/SRC.npy, merged into cars.bin."""
-import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
+import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from pipeline.common.scan import read as scan_read
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import RAW, WORK, OUT, SRC, SLICE, parse, world
 from pipeline.streets import pack as streets
 from pipeline.streets.pack import HALF, U, Ground, vectors, surfaces, polygons, centre_lines, junctions, zones, cross_sections
@@ -54,7 +56,7 @@ class Tile:
         ow = r[(r.oneway != 0) & r['class'].isin(list(HALF))]
         s.ow = [g if o > 0 else g.reverse() for g, o in zip(ow.geometry, ow.oneway)]; s.owt = shapely.STRtree(s.ow)
         alley = r[r['class'].eq('service')]; s.alleys = alley.geometry.values; s.at = shapely.STRtree(s.alleys)
-        fp = gpd.read_file(WORK/'slice/fp.gpkg') if src == SLICE else load('city_building_footprints_2015')
+        fp = outlines(src)
         s.fp = fp.geometry.values; s.fpt = shapely.STRtree(s.fp)
         s.region = U([closed.buffer(.4), s.lanes, s.drive, s.lots]).difference(U(shapely.buffer(s.fp, .5, quad_segs=2)))
         for g in (s.closed, s.walk, s.cross, s.lots, s.lanes, s.region): shapely.prepare(g)
@@ -127,7 +129,7 @@ def split(uv, h, idx, lot, out, depth=0):
 
 def detect(t):
     """Fitted vehicles from the returns: list of dicts."""
-    f = laspy.read(RAW/'slice_las'/f'{t.src}.las')
+    f = scan_read(t.src)
     x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification); inten = np.asarray(f.intensity)
     low = np.flatnonzero(c == 0); P = np.c_[x[low], y[low]]; h = z[low]-t.G(P)
     ok = (h > .35) & (h < 12) & (P[:, 0] >= t.e0) & (P[:, 0] < t.e0+SRC) & (P[:, 1] >= t.n0) & (P[:, 1] < t.n0+SRC)

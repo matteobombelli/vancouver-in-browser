@@ -1,11 +1,12 @@
 """Vectors + LiDAR intensity -> one RGB ground image per source tile (0.25 m, north up) in data/work/G3/paint/.
 usage: python -m pipeline.ground.paint 490500_5458500"""
-import sys, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
+import sys, numpy as np, pandas as pd, geopandas as gpd, shapely
 from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy.ndimage import distance_transform_edt, gaussian_filter, zoom
-from pipeline.common.grid import RAW, WORK, SRC, parse
+from pipeline.common.scan import read as scan_read
+from pipeline.common.grid import WORK, SRC, parse
 RES, SS, FT = .25, 2, .3048
 NAMES = 'lot asphalt lane sidewalk yard grass wood plaza sand ballast pier sea pond dirt deck'.split()
 C = {n: i for i, n in enumerate(NAMES)}
@@ -68,7 +69,7 @@ def paint(src):
     N = int(SRC/RES); lab = rasterize(layers, (N*SS, N*SS), fill=C['lot'], transform=from_origin(e0, n0+SRC, RES/SS, RES/SS), dtype='uint8')
 
     # LiDAR ground intensity at 1 m, north up
-    f = laspy.read(RAW/'slice_las'/f'{src}.las'); m = np.asarray(f.classification) == 2; M = SRC
+    f = scan_read(src, only=(2,)); m = np.asarray(f.classification) == 2; M = SRC
     i = np.clip((n0+SRC-np.asarray(f.y)[m]).astype(int), 0, M-1); j = np.clip((np.asarray(f.x)[m]-e0).astype(int), 0, M-1); ix = i*M+j
     k = np.bincount(ix, minlength=M*M).reshape(M, M); s = np.bincount(ix, np.asarray(f.intensity)[m].astype('f8'), M*M).reshape(M, M)
     hole = k == 0; I = s/np.maximum(k, 1)

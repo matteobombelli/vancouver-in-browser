@@ -1,8 +1,10 @@
 """Find every tree in a source tile from the scan. Run through pipeline.trees.build."""
-import numpy as np, laspy, geopandas as gpd, pandas as pd, rasterio.features as rf
+import numpy as np, geopandas as gpd, pandas as pd, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
 from skimage.segmentation import watershed
+from pipeline.common.scan import read as scan_read
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, SRC, parse
 
 R, N = 0.5, int(SRC/0.5)
@@ -10,8 +12,8 @@ R, N = 0.5, int(SRC/0.5)
 def chm_of(name):
     """Ground, canopy height model (class 5) and the other rasters, row 0 = north."""
     e0, n0 = parse(name); y1 = n0+SRC
-    f = laspy.read(WORK/'slice/labelled.laz')   # ponytail: slice only; point at the per-tile labelled file when there is one
-    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
+    f = scan_read(name)
+    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = f.label
     i = ((y1-y)/R).astype(int); j = ((x-e0)/R).astype(int); ok = (i >= 0) & (i < N) & (j >= 0) & (j < N)
     cell = np.where(ok, i*N+j, 0)
     def grid(m, val):   # highest value per cell
@@ -24,7 +26,7 @@ def chm_of(name):
     water = dw < dg[0]
     ship = (dg[0]*R > 6) & (dw*R < 40)                      # moored hulls and decks: no ground seen for metres, water close
     gnd = gnd[tuple(dg[1])]
-    fp = gpd.read_file(WORK/'slice/fp.gpkg')
+    fp = outlines(name)
     bld = rf.rasterize(fp.geometry, out_shape=(N, N), transform=from_origin(e0, y1, R, R), dtype='uint8') > 0
     hag = z - gnd.ravel()[cell]
     veg = (c == 5) & ok & (hag < 60)

@@ -1,7 +1,9 @@
 """Street furniture: python -m pipeline.furniture.pack [SRC ...]
 Each source tile named becomes a part (data/work/G14b/parts/SRC.npy); all parts are then merged into furniture.bin."""
-import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
+import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
+from pipeline.common.scan import read as scan_read
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import RAW, WORK, OUT, SRC, SLICE, parse, world
 from pipeline.streets.pack import HALF, Ground, vectors, surfaces, polygons, U
 from pipeline.furniture import extras
@@ -108,8 +110,8 @@ def defaults(d, t):
 def lidar(d, t):
     """Measured lamp heights, and which things stand on a bridge or plaza deck (d.deck = its height, else NaN)."""
     if not hasattr(t, 'las'):                                        # read and indexed once per tile
-        f = laspy.read(WORK/'slice/labelled.laz' if t.src == SLICE else RAW/'slice_las'/f'{t.src}.las')
-        x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
+        f = scan_read(t.src)
+        x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = f.label
         live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; two = c == 2
         t.las = pts, z[live], c[live], cKDTree(pts), cKDTree(np.c_[x, y][two]), z[two]
     pts, pz, pc, kd, k2, z2 = t.las
@@ -144,7 +146,7 @@ def outward(xy, area):
     seg = shapely.linestrings(np.concatenate(seg)); return toward(xy, seg, shapely.STRtree(seg))[1]
 
 def footprints(t):
-    fp = gpd.read_file(WORK/'slice/fp.gpkg') if t.src == SLICE else t.load('city_building_footprints_2015')
+    fp = outlines(t.src)
     return fp.geometry.values
 
 def clear(d, t):

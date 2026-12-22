@@ -15,7 +15,7 @@ from pipeline.common.grid import CRS, ORIGIN, SHIFT, SLICE, SRC, WORK, parse
 
 API = 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/'
 CACHE, VEC = WORK/'D3', WORK/'vec'
-TAX, PERMITS = 'property-tax-report', 'issued-building-permits'
+TAX, PERMITS, LICENCES = 'property-tax-report', 'issued-building-permits', 'business-licences'
 KEEP = {  # attribute columns kept (geometry is always kept)
     'public-trees': 'asset_id common_name genus_name species_name cultivar_name height_m diameter_cm',
     'street-lighting-poles': 'block_number node_number',
@@ -45,6 +45,9 @@ KEEP = {  # attribute columns kept (geometry is always kept)
     'wayfinding-map-stands': 'orientation installation', 'public-washrooms': 'type location', 'bike-racks': 'street_number street_name street_side number_of_racks',
     'public-art': 'registryid title_of_work type status primarymaterial locationonsite descriptionofwork',
     'storefronts-inventory': 'store_id business_name address_above_door unit year_recorded general_business_category',
+    'property-addresses': 'civic_number std_street site_id', LICENCES: 'businesstradename businesstype businesssubtype unit house street',
+    'zoning-districts-and-labels': 'zoning_district zoning_category', 'schools': 'school_name school_category address', 'community-centres': 'name address', 'libraries': 'name address',
+    'electric-vehicle-charging-stations': 'lot_operator address', 'cultural-spaces': 'cultural_space_name type address', 'fire-halls': 'name address',
     'heritage-sites': 'building_name_specifics heritage_classification category status address listing_type municipal_designation',
 }
 
@@ -58,9 +61,10 @@ def download(ds):
     if ds == TAX:
         years = json.loads(get(ds+'/records', select='count(*)', group_by='report_year'))['results']
         q['where'] = f'report_year="{max(r["report_year"] for r in years)}"'
+    if ds == LICENCES: q['where'] = 'folderyear="26" and status="Issued" and geom is not null and businesstradename is not null'      # trade names only: the other field holds people's names
     total = json.loads(get(ds+'/records', limit=1, **q))['total_count']
-    if ds in (TAX, PERMITS):
-        q['select'] = ','.join(KEEP[ds].split() + (['geom'] if ds == PERMITS else []))
+    if ds in (TAX, PERMITS, LICENCES):
+        q['select'] = ','.join(KEEP[ds].split() + (['geom'] if ds != TAX else []))
     tmp = raw.with_suffix('.part')
     tmp.write_bytes(get(ds+'/exports/geojson', **q))
     tmp.rename(raw)

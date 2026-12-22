@@ -1,7 +1,8 @@
 """What is drawn: the generic buildings' roofs as a 0.25 m raster, and the scan's points above them. Used by pack.py and check.py."""
-import pickle, numpy as np, pandas as pd, geopandas as gpd, laspy, shapely, rasterio.features as rf
+import pickle, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
+from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import RAW, WORK, SRC, parse
 from pipeline.buildings.build import landmark_bids
 R, PAD = .25, 30
@@ -34,7 +35,7 @@ class Scene:
 
     def points(s):
         """Scan points 0.4-5 m above the drawn roof and inside its edge, plus all roof-building points for the parapets."""
-        f = laspy.read(RAW/'slice_las'/f'{s.src}.las'); k = ~np.isin(f.classification, (2, 7, 8, 9))
+        f = scan_read(s.src); k = ~np.isin(f.classification, (2, 7, 8, 9))
         x, y, z = (np.asarray(v)[k] for v in (f.x, f.y, f.z)); multi = np.asarray(f.number_of_returns)[k] > 1
         i, j = s.cells(x, y); k = s.id[i, j] > 0; x, y, z, multi, i, j = (v[k] for v in (x, y, z, multi, i, j))
         post = s.fp.post2022.reindex(s.id[i, j]).to_numpy()

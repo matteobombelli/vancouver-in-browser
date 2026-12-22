@@ -16,3 +16,7 @@ def world(e, n, h): return e-ORIGIN[0], h, -(n-ORIGIN[1])
 def corner(name):
     """World position of a tile's SW corner at height 0: the translation of that tile."""
     e, n = parse(name); return world(e, n, 0)
+def lock(name):
+    """An open, locked file: keep the result in a variable for as long as only one process may go on."""
+    import fcntl
+    (WORK/'tmp').mkdir(parents=True, exist_ok=True); f = open(WORK/'tmp'/f'{name}.lock', 'w'); fcntl.flock(f, fcntl.LOCK_EX); return f

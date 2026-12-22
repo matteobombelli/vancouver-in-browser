@@ -1,8 +1,10 @@
 """Where the raised decks are and how high: mapped bridges plus road-wide flat surfaces the map does not mark, fitted to the scan.
 All coordinates are metres from the source tile's SW corner."""
-import numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
+import numpy as np, pandas as pd, geopandas as gpd, shapely
 from shapely import LineString, Point
 from scipy.ndimage import map_coordinates
+from pipeline.common.scan import read as scan_read
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import RAW, WORK, SRC, parse
 from pipeline.terrain.pack import dtm
 from pipeline.ground.paint import HALF
@@ -14,15 +16,8 @@ MARGIN, STEP = 150, 2.     # scan borrowed from neighbour tiles; profile node sp
 
 class Scene:
     def __init__(s, src):
-        s.src = src; s.e0, s.n0 = parse(src); P = []
-        for i in (-1, 0, 1):
-            for j in (-1, 0, 1):
-                f = RAW/'slice_las'/f'{s.e0+i*SRC}_{s.n0+j*SRC}.las'
-                if not f.exists(): continue
-                a = laspy.read(f); x = np.asarray(a.x)-s.e0; y = np.asarray(a.y)-s.n0; c = np.asarray(a.classification)
-                k = (np.asarray(a.number_of_returns) <= 1) & ((c == 0) | (c == 2)) & (x > -MARGIN) & (x < SRC+MARGIN) & (y > -MARGIN) & (y < SRC+MARGIN)
-                P.append(np.c_[x[k], y[k], np.asarray(a.z)[k]])
-        s.P = np.concatenate(P); s.tree = shapely.STRtree(shapely.points(s.P[:, :2]))
+        s.src = src; s.e0, s.n0 = parse(src); a = scan_read(src, MARGIN, only=(0, 2)); k = a.number_of_returns <= 1
+        s.P = np.c_[a.x-s.e0, a.y-s.n0, a.z][k]; s.tree = shapely.STRtree(shapely.points(s.P[:, :2]))
         # the terrain mesh's own surface: 2.5 m grid, split SW-NE, never below 0.45
         a = np.arange(601)*2.5; X, Y = np.meshgrid(a, a); s.H = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45)
         s.water = masks(src)[0]
@@ -38,7 +33,7 @@ class Scene:
         s.marked = r[r.is_bridge.astype(str).eq('True') | (r.lv > 0)]; s.ground = r[~r.index.isin(s.marked.index) | (r.lv == 0) & ~r.is_bridge.astype(str).eq('True')]
         g = s.ground[~s.ground['class'].isin(FOOT)]
         s.below = shapely.union_all(shapely.buffer(g.geometry.values, g['class'].map(WIDTH).values/2))          # carriageways and tracks a pier must avoid
-        fp = gpd.read_file(WORK/'slice/fp.gpkg'); fp = fp[fp.intersects(box)]
+        fp = outlines(src); fp = fp[fp.intersects(box)]
         s.fp = shapely.union_all(shapely.transform(fp.geometry.values, lambda p: p-[s.e0, s.n0])); shapely.prepare(s.fp)
         inf = load('osm_infrastructure'); inf = inf[inf['class'].isin(['bridge', 'viaduct'])]; tag = inf.source_tags.fillna('').astype(str)
         s.indoor = shapely.union_all(inf.geometry[tag.str.contains('"indoor": "yes"|"min_height"')].values).buffer(4)

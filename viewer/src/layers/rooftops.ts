@@ -37,18 +37,18 @@ const MODELS: Record<string, () => BufferGeometry> = {
 
 interface Unit { x: number; y: number; z: number; w: number; d: number; h: number; a: number; kind: string; rgb: Color; fade: number }
 const make: LayerFactory = async ctx => {
-  const head = await (await fetch('/tiles/rooftops/units.json')).json()
-  const bytes = new DataView(await (await fetch('/tiles/rooftops/units.bin')).arrayBuffer())
-  const leaf = (x: number, z: number) => `${Math.floor((x + 491000) / LEAF) * LEAF}_${Math.floor((5456000 - z) / LEAF) * LEAF}`
-  const units = new Map<string, Unit[]>()
-  for (let i = 0; i < head.count; i++) {
-    const o = i * head.stride, p = (k: number) => head.offset[k] + bytes.getUint16(o + 2 * k, true) / head.scale[k], u8 = (k: number) => bytes.getUint8(o + k)
-    const w = u8(6) / 10, d = u8(7) / 10, h = u8(8) / 10, found = head.kinds[u8(10) & 127], kind = found === 'ahu' && w > 2.4 * d ? 'duct' : found   // a long narrow unit is a pipe run: fans would smear
-    const fade = kind === 'hut' || Math.max(w, d) >= 5 || h >= 2.6 && kind !== 'mast' ? BIG : ['vent', 'drain', 'hatch'].includes(kind) || Math.max(w, d, h) < 1.2 ? SMALL : MID
-    const u = { x: p(0), y: p(1), z: p(2), w, d, h, a: u8(9) / 256 * Math.PI * 2, kind, fade, rgb: new Color(`rgb(${u8(11)},${u8(12)},${u8(13)})`) }
-    const key = head.into[leaf(u.x, u.z)] ?? leaf(u.x, u.z); if (!units.has(key)) units.set(key, []); units.get(key)!.push(u)
+  const head = await (await fetch('/tiles/rooftops/index.json')).json()
+  // each leaf's file carries its own units (mesh.userData): 14 bytes each, see pipeline/rooftops/scene.py
+  function read({ units, offset }: { units: string; offset: number[] }) {
+    const raw = atob(units), bytes = new DataView(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer), list: Unit[] = []
+    for (let o = 0; o < bytes.byteLength; o += head.stride) {
+      const p = (k: number) => offset[k] + bytes.getUint16(o + 2 * k, true) / head.scale[k], u8 = (k: number) => bytes.getUint8(o + k)
+      const w = u8(6) / 10, d = u8(7) / 10, h = u8(8) / 10, found = head.kinds[u8(10) & 127], kind = found === 'ahu' && w > 2.4 * d ? 'duct' : found   // a long narrow unit is a pipe run: fans would smear
+      const fade = kind === 'hut' || Math.max(w, d) >= 5 || h >= 2.6 && kind !== 'mast' ? BIG : ['vent', 'drain', 'hatch'].includes(kind) || Math.max(w, d, h) < 1.2 ? SMALL : MID
+      list.push({ x: p(0), y: p(1), z: p(2), w, d, h, a: u8(9) / 256 * Math.PI * 2, kind, fade, rgb: new Color(`rgb(${u8(11)},${u8(12)},${u8(13)})`) })
+    }
+    return list.sort((a, b) => b.fade - a.fade)
   }
-  for (const list of units.values()) list.sort((a, b) => b.fade - a.fade)
   const models = Object.fromEntries(Object.entries(MODELS).map(([k, f]) => [k, f()]))
 
   const mat = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: .68, metalness: .12 })
@@ -62,7 +62,7 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
   function bake(mesh: Mesh, name: string) {
     const [e, n] = name.split('_').map(Number), ox = e - 491000, oz = 5456000 - n
     mesh.updateWorldMatrix(true, false)
-    const rim = mesh.geometry, list = units.get(name) ?? [], rimV = rim.attributes.position.count
+    const rim = mesh.geometry, list = read(mesh.userData.units ? mesh.userData as any : mesh.parent!.userData as any), rimV = rim.attributes.position.count
     let verts = rimV, tris = rim.index!.count
     for (const u of list) { verts += models[u.kind].attributes.position.count; tris += models[u.kind].index!.count }
     const pos = new Float32Array(verts * 3), col = new Float32Array(verts * 3), fade = new Float32Array(verts * 4), index = new Uint32Array(tris)
@@ -100,7 +100,7 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
 
   // red aircraft-warning lights on the tallest towers: steady, three pixels, night only
   const red = new PointsMaterial({ color: new Color(1, .01, 0), toneMapped: false, size: 3.5 * ctx.renderer.getPixelRatio(), sizeAttenuation: false, transparent: true })
-  const lights = new Points(new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(head.lights.flat()), 3)), red)
+  const lights = new Points(new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(Object.values<any>(head.tiles).flatMap(t => t.lights.flat())), 3)), red)
   lights.visible = false; ctx.scene.add(lights)
 
   const eye = new Vector3()

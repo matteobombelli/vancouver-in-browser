@@ -1,6 +1,7 @@
 """Docks, decks on piles, seawalls and moored boats -> one GLB per 500 m leaf. usage: python -m pipeline.shoreworks.pack SRC"""
 import sys, json, pickle, numpy as np, shapely, geopandas as gpd
 from scipy import ndimage as nd
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.terrain.pack import dtm, shore
@@ -90,7 +91,7 @@ def boats(src, docks):
     """Tall blobs on the water beside a dock. -> [(centre, unit axis, length)]"""
     x, y, z, c = scan(src); water, _, _, level = masks(src); e0, n0 = parse(src)
     k = (c == 0) & (z > 1.15) & (z < 7); a = np.zeros((SRC+1, SRC+1), bool); a[y[k].round().astype(int).clip(0, SRC), x[k].round().astype(int).clip(0, SRC)] = True
-    fp = gpd.read_file(WORK/'slice/fp.gpkg'); fp = fp[fp.intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))]
+    fp = outlines(src); fp = fp[fp.intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))]
     fp = [shapely.affinity.translate(g, -e0, -n0) for g in fp.geometry]
     big = [g for g in fp if g.area > 150]                                       # small "buildings" on the water are boats
     a &= water & (nd.distance_transform_edt(water) > 1.5) & ~raster(big, 1) & ~raster([p for p, _ in decks(src)], 3)
@@ -146,15 +147,19 @@ def run(src):
             leaf(M, Q[k]).quad((*face[k], -1.5), (*back[k], -1.5), (*back[k], bz[k]), (*face[k], top[k]+.05), (*d, 0), WALL)
     B = boats(src, [p for p, _ in F]); rng = np.random.default_rng(1)
     for p, u, length in B: hull(leaf(M, p), p, u, length, rng)
-    out = OUT/'shoreworks'; kids = []; tris = 0
-    for name in leaves(src):
-        e, n = np.subtract(parse(name), parse(src))//LEAF; m = M[e, n]
-        if not m.P: continue
-        p = m.prim(name, src); tiles.glb(out/'0'/f'{name}.glb', [p], name); o = np.array(corner(name)); tris += len(p['indices'])//3
-        kids.append(tiles.node(p['POSITION'].min(0)+o, p['POSITION'].max(0)+o, 0, f'0/{name}.glb'))
-    lo = np.min([np.subtract(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
-    hi = np.max([np.add(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
-    tiles.tileset(out/'tileset.json', tiles.node(lo, hi, 1000, None, kids)); tiles.compress(out)
+    tris = 0
+    def write(out):
+        nonlocal tris; kids = []
+        for name in leaves(src):
+            e, n = np.subtract(parse(name), parse(src))//LEAF; m = M[e, n]
+            if not m.P: continue
+            p = m.prim(name, src); tiles.glb(out/'0'/f'{name}.glb', [p], name); o = np.array(corner(name)); tris += len(p['indices'])//3
+            kids.append(tiles.node(p['POSITION'].min(0)+o, p['POSITION'].max(0)+o, 0, f'0/{name}.glb'))
+        if not kids: return None
+        lo = np.min([np.subtract(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
+        hi = np.max([np.add(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
+        return tiles.node(lo, hi, 1000, None, kids, 'ADD')
+    tiles.publish('shoreworks', src, write)
     print(json.dumps(dict(tris=tris, decks=[(round(p.area), z if z is None else round(z, 2)) for p, z in D], floats=len(F), float_m2=round(sum(p.area for p, _ in F)),
                           **stats, piles=piles, wall_m=round(float(wall_m)), wall_smooth_err=round(err, 2), boats=len(B))))
 if __name__ == '__main__': run(sys.argv[1])

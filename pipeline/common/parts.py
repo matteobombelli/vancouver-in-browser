@@ -1,0 +1,27 @@
+"""Point layers (cars, poles, covers ...): one <SRC>.bin of fixed-size records per source tile, one index.json that says how to read them.
+The viewer half is viewer/src/core/parts.ts, which fetches the tiles near the camera only."""
+import json, os, numpy as np
+from .grid import OUT, WORK, parse, lock, ORIGIN, SRC
+def publish(layer, src, rec, head, tile=None):
+    """rec: structured array (or bytes). head: the same for every tile (units, scale, kinds ...). tile: what only this tile needs (small JSON), e.g. sign names."""
+    out = OUT/layer; out.mkdir(parents=True, exist_ok=True); meta = WORK/'parts'/layer; meta.mkdir(parents=True, exist_ok=True)
+    if rec is None: (meta/f'{src}.json').write_text(json.dumps(tile)); (meta/'head').write_text(json.dumps(head)); return join(layer)      # notes only, no records
+    b = rec if isinstance(rec, bytes) else rec.tobytes()
+    if hasattr(rec, 'dtype') and rec.dtype.names: head = {'stride': rec.itemsize, 'fields': [[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names], **head}
+    if b: t = out/f'.{src}.{os.getpid()}'; t.write_bytes(b); os.replace(t, out/f'{src}.bin')
+    else: (out/f'{src}.bin').unlink(missing_ok=True)
+    m = meta/f'{src}.json'
+    if b: m.write_text(json.dumps(tile or {}))
+    else: m.unlink(missing_ok=True)
+    (meta/'head').write_text(json.dumps(head)); join(layer); return len(b)
+def join(layer):
+    held = lock(f'join_{layer}'); meta = WORK/'parts'/layer; t = OUT/layer/f'.index.{os.getpid()}'
+    t.write_text(json.dumps({**json.loads((meta/'head').read_text()), 'tiles': {f.stem: json.loads(f.read_text()) for f in sorted(meta.glob('*.json'))}}, separators=(',', ':'))); os.replace(t, OUT/layer/'index.json')
+def corner(src):
+    """Where a tile's own coordinates start in the world: x of its west edge, height -10, z of its NORTH edge. Store offsets from here in few bytes."""
+    e, n = parse(src); return e-ORIGIN[0], -10, ORIGIN[1]-n-SRC
+def read(layer, src):
+    """-> (records, index.json), for checks and for steps that build on another layer."""
+    h = json.loads((OUT/layer/'index.json').read_text()); f = OUT/layer/f'{src}.bin'
+    dt = np.dtype({'names': [a[0] for a in h['fields']], 'formats': [a[1] for a in h['fields']], 'offsets': [a[2] for a in h['fields']], 'itemsize': h['stride']})
+    return np.fromfile(f, dt) if f.exists() else np.zeros(0, dt), h

@@ -5,6 +5,7 @@ import sys, json, time, numpy as np, geopandas as gpd, shapely
 from scipy.ndimage import median_filter, uniform_filter1d
 from scipy.spatial import cKDTree
 from shapely import LineString, Point
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, SLICE, ORIGIN, parse, world
 from pipeline.streets.pack import Ground, vectors, surfaces, parts, U
 from pipeline.furniture.pack import outward
@@ -20,7 +21,7 @@ rnd = lambda xy, m: int(xy[0]*7.3+xy[1]*13.7) % m          # the same choice eve
 class Tile:
     def __init__(s, src):
         s.e0, s.n0 = parse(src); s.load, r = vectors(src); _, s.closed, s.walk = surfaces(s.load, r); s.G = Ground(src)
-        fp = gpd.read_file(WORK/'slice/fp.gpkg') if src == SLICE else s.load('city_building_footprints_2015')
+        fp = outlines(src)
         s.fp = fp.geometry.values; s.fpt = shapely.STRtree(s.fp); s.core = shapely.buffer(s.fp, -.15); s.coret = shapely.STRtree(s.core)
         shapely.prepare(s.closed); shapely.prepare(s.walk)
         s.strips, s.poles, s.stats = [], [], {}

@@ -2,6 +2,7 @@
 usage: python -m pipeline.covers.pack 490500_5458500 [...]   Each tile becomes data/work/S6/parts/SRC.npy; all are merged into covers.bin."""
 import sys, json, time, numpy as np, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, SLICE, parse, world
 from pipeline.streets.pack import Ground, vectors, surfaces, polygons, parts, drape, MAIN, HALF, U
 
@@ -51,7 +52,7 @@ class Tile:
         s.seg = seg; s.kerbs = shapely.linestrings(seg); s.kerbtree = shapely.STRtree(s.kerbs)
         s.edge = U([p.boundary for p in polygons(s.walk)]); s.edgetree = shapely.STRtree([shapely.LineString(c[k:k+2]) for c in map(shapely.get_coordinates, parts(s.edge)) for k in range(len(c)-1)])
         shapely.prepare(s.walk); shapely.prepare(s.closed); shapely.prepare(s.deck)
-        fp = gpd.read_file(WORK/'slice/fp.gpkg') if src == SLICE else s.load('city_building_footprints_2015')
+        fp = outlines(src)
         water = s.load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
         s.solid = shapely.STRtree([*polygons(fp.geometry.values), *polygons(water.geometry.values)])
     def mine(s, xy): return (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC)

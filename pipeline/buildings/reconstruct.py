@@ -59,16 +59,16 @@ def parse_roofer(path):
 
 def roofer(s, fp, src):
     """Four quarters of the tile, two at a time on one thread each."""
-    d = WORK/'G5'; d.mkdir(parents=True, exist_ok=True); shutil.rmtree(d/'rf', ignore_errors=True)
+    d = WORK/'G5'; d.mkdir(parents=True, exist_ok=True); rf = d/f'rf_{src}'; shutil.rmtree(rf, ignore_errors=True)
     write_las(s, d/f'{src}_roofer.las.tmp.las'); os.replace(d/f'{src}_roofer.las.tmp.las', d/f'{src}_roofer.las')
     c = fp.geometry.centroid; q = 2*(c.x > c.x.median())+(c.y > c.y.median())
     def run(k):
         f = d/f'{src}_fp{k}.gpkg'; f.unlink(missing_ok=True); fp[q == k][['bid', 'geometry']].to_file(f, driver='GPKG')
         subprocess.run([str(ROOT/'tools/bin/roofer/bin/roofer'), '--jobs', '1', '--lod12', '--lod22', '--srs', 'EPSG:26910', '--id-attribute', 'bid', '--complexity-factor', '0.6', '--lod11-fallback-time', '15000',
-                        f'{src}_roofer.las', f.name, f'rf/{k}'], cwd=d, check=True, stdout=subprocess.DEVNULL)
+                        f'{src}_roofer.las', f.name, f'rf_{src}/{k}'], cwd=d, check=True, stdout=subprocess.DEVNULL)
         f.unlink()
     with ThreadPoolExecutor(2) as pool: list(pool.map(run, sorted(q.unique())))
-    return {k: v for p in (d/'rf').rglob('*.city.jsonl') for k, v in parse_roofer(p).items()}
+    out = {k: v for p in rf.rglob('*.city.jsonl') for k, v in parse_roofer(p).items()}; shutil.rmtree(rf); (d/f'{src}_roofer.las').unlink(); return out
 
 def window(s, g):
     """Cells of a polygon's bounding box: (row, col, size, transform)."""

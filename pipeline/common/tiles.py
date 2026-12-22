@@ -2,8 +2,8 @@
 import json, struct, subprocess, numpy as np
 from .grid import ROOT, corner
 CT = {'f4': 5126, 'u4': 5125, 'u2': 5123, 'u1': 5121, 'i1': 5120, 'i2': 5122}
-def glb(path, prims, name, material_names=None):
-    """name: tile whose SW corner is the local origin. prims: list of dicts {attr: array, 'indices': array, 'material': int}. Integer colour/normal attributes are normalised."""
+def glb(path, prims, name, material_names=None, extras=None):
+    """name: tile whose SW corner is the local origin. prims: list of dicts {attr: array, 'indices': array, 'material': int}. Integer colour/normal attributes are normalised. extras: small JSON the viewer finds in mesh.userData."""
     buf, views, acc, out = bytearray(), [], [], []
     def add(a, target, norm=False, mm=False):
         a = np.ascontiguousarray(a); w = 1 if a.ndim == 1 else a.shape[1]; pad = -(a.itemsize*w) % 4 if target == 34962 else 0
@@ -21,7 +21,7 @@ def glb(path, prims, name, material_names=None):
         at = {k: add(v, 34962, norm=k in ('NORMAL', 'COLOR_0') and v.dtype.kind in 'iu', mm=k == 'POSITION') for k, v in p.items() if k not in ('indices', 'material')}
         m = p.get('material', 0); nm = max(nm, m+1); out.append({'attributes': at, 'indices': add(p['indices'], 34963), 'material': m})
     names = material_names or [f'm{i}' for i in range(nm)]
-    j = {'asset': {'version': '2.0', 'generator': 'vancouver'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0, 'translation': list(corner(name))}], 'meshes': [{'primitives': out}],
+    j = {'asset': {'version': '2.0', 'generator': 'vancouver'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0, 'translation': list(corner(name)), **({'extras': extras} if extras else {})}], 'meshes': [{'primitives': out}],
          'materials': [{'name': n, 'pbrMetallicRoughness': {'metallicFactor': 0, 'roughnessFactor': 1}} for n in names], 'buffers': [{'byteLength': len(buf)}], 'bufferViews': views, 'accessors': acc}
     js = json.dumps(j, separators=(',', ':')).encode(); js += b' '*(-len(js) % 4); buf.extend(b'\0'*(-len(buf) % 4))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,3 +39,30 @@ def node(lo, hi, error, uri=None, children=(), refine='REPLACE'):
     return t
 def tileset(path, root):
     path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': root}, separators=(',', ':')))
+def publish(layer, src, build):
+    """build(tmp) writes this source tile's GLBs under tmp (same sub-folders as before: 0/E_N.glb ...) and returns its node, or None if there is nothing.
+    They are compressed aside, moved into place, files of this tile that no longer exist are removed, and the layer's tileset.json is joined again."""
+    import os, shutil
+    from .grid import OUT, WORK, leaves
+    tmp = WORK/'tmp'/f'{layer}_{src}_{os.getpid()}'; shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True); out = OUT/layer; out.mkdir(parents=True, exist_ok=True)
+    n = build(tmp); files = [f.relative_to(tmp) for f in tmp.rglob('*.*')]
+    if any(f.suffix == '.glb' for f in files): compress(tmp)
+    for d in {f.parent for f in out.rglob('*.glb')}:
+        for f in d.glob('*.glb'):
+            if (f.stem == src or f.stem in leaves(src)) and f.relative_to(out) not in files: f.unlink()
+    for f in files: (out/f).parent.mkdir(parents=True, exist_ok=True); os.replace(tmp/f, out/f)
+    shutil.rmtree(tmp); d = WORK/'nodes'/layer; d.mkdir(parents=True, exist_ok=True); p = d/f'{src}.json'
+    if n is None: p.unlink(missing_ok=True)
+    else: q = p.with_suffix(f'.{os.getpid()}'); q.write_text(json.dumps(n)); os.replace(q, p)
+    join(layer); return sum((out/f).stat().st_size for f in files)
+def join(layer, group=6000):
+    """All of a layer's nodes -> one tileset.json, grouped by 6 km squares so the viewer skips far ones quickly."""
+    import os
+    from .grid import OUT, WORK, parse, lock
+    held = lock(f'join_{layer}')      # noqa: kept until return, so two tiles finishing together both get in
+    G = {}
+    for p in sorted((WORK/'nodes'/layer).glob('*.json')): e, n = parse(p.stem); G.setdefault((e//group, n//group), []).append(json.loads(p.read_text()))
+    if not G: return
+    def over(ns): b = np.array([n['boundingVolume']['box'] for n in ns]); c, h = b[:, :3], b[:, [3, 7, 11]]; return (c-h).min(0), (c+h).max(0)
+    groups = [node(*over(ns), 1000, None, ns, 'ADD') for ns in G.values()]; root = node(*over(groups), 1000, None, groups, 'ADD'); t = OUT/layer/f'.tileset.{os.getpid()}'
+    tileset(t, root); os.replace(t, OUT/layer/'tileset.json')

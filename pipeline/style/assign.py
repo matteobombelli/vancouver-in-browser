@@ -1,7 +1,8 @@
 """Walls and roof of every building, from evidence. usage: python -m pipeline.style.assign 490500_5458500"""
-import sys, json, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy, rasterio.features as rf
+import sys, json, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from PIL import Image, ImageDraw
+from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.style.palettes import ERAS, ROOF, wall
 from pipeline.style.known import KNOWN
@@ -57,7 +58,7 @@ def roofs_intensity(b, src):
     """Per building: percentile (0..1) of its median roof-point intensity among the tile's roof points."""
     e0, n0 = parse(src); R = .5; n = int((SRC+120)/R)
     lab = rf.rasterize(zip(b.geometry, range(1, len(b)+1)), out_shape=(n, n), transform=from_origin(e0-60, n0+SRC+60, R, R), dtype='int32')
-    f = laspy.read(WORK/'slice/labelled.laz'); k = np.asarray(f.classification) == 6
+    f = scan_read(src); k = f.label == 6
     x, y, v = np.asarray(f.x)[k], np.asarray(f.y)[k], np.asarray(f.intensity)[k]
     r = ((n0+SRC+60-y)/R).astype(int); c = ((x-e0+60)/R).astype(int); ok = (r >= 0) & (r < n) & (c >= 0) & (c < n)
     who = lab[r[ok], c[ok]]; med = pd.Series(v[ok]).groupby(who).median()

@@ -20,10 +20,7 @@ Read this whole page before writing code. If your job seems to need a change her
 ## Files
 | Path | What |
 |---|---|
-| `data/raw/slice_las/E_N.las` | LiDAR of the slice. Classes: 2 ground, 9 water, 0 = everything else (NOT separated into buildings and trees), 7/8 ignore. About 5 points/m² |
-| `data/work/slice/labelled.laz` | Same, relabelled: 6 building, 5 other things over 2 m (mostly trees), 1 low clutter |
-| `data/work/slice/fp.gpkg` | Building footprints, already shifted, with `bid` |
-| `data/work/slice/rf_lo/*.city.jsonl` | Rebuilt roofs from roofer, keyed by `bid` |
+| `data/work/scan/E_N.npy` | The laser scan, one file per 500 m leaf; read it with `pipeline/common/scan.py`, never directly |
 | `data/work/vec/<dataset>.parquet` | City and OSM vectors, EPSG:26910, ALREADY shifted (jobs D3, D4) |
 | `viewer/public/tiles/<layer>/` | What the viewer loads. One folder per layer |
 
@@ -72,3 +69,19 @@ Goal: much more detail at the same smoothness. Real positions first; where nothi
 - **Look at day and night:** `shot.mjs ... --hour 21`. Test pages ignore live reload, but another job may have a file half-saved: use `--only` with the layers you need.
 - **New data in `data/work/vec/`** (already shifted): `city_sewer_manholes`, `city_sewer_catch_basins`, `city_water_control_valves`, `city_street_lighting_junction_boxes`, `city_street_lighting_service_panels`, `city_parking_meters`, `city_motorcycle_parking`, `city_disability_parking`, `city_drinking_fountains`, `city_food_vendors`, `city_wayfinding_map_stands`, `city_public_washrooms`, `city_public_art`, `city_storefronts_inventory` (yearly; latest 2026), `osm_detail` (kind, tags as JSON: trolley_wire lines, power poles and minor lines, bus stops, cabinets).
 - Street surfaces, kerbs and heights: import `Ground`, `surfaces`, `vectors` from `pipeline/streets/pack.py` as `pipeline/furniture/pack.py` does, so things stand on what is drawn.
+
+## City phase (jobs C1...): this replaces anything above that disagrees
+Goal: the same quality on all 84 tiles of Vancouver, and a design that would still work for all of Metro Vancouver (about 20 times as big). So: **nothing may be loaded, listed or looped over for the whole city at once**, in the pipeline or in the viewer, except tiny index files.
+
+- **Every pack is `python -m pipeline.<layer>.pack SRC`**, works on any tile (only houses, only park, only sea, partly outside the city, nothing at all), and may run for 4 tiles at the same moment. It never reads another tile's output, except through `margin`/neighbour helpers named here. Run on many tiles with `python -m pipeline.city <layer>.pack SRC SRC ... -j 3`.
+- **Test tiles:** `490500_5458500` downtown, `492000_5455500` Mount Pleasant, `489000_5457000` Kitsilano, `490500_5457000` False Creek and Granville Island, `492000_5457000` Olympic Village and Strathcona. Make your layer work on all five. The other 79 are built later by the lead; don't build them.
+- **The scan:** `from pipeline.common.scan import read`; `p = read(src, margin=0, only=None)` gives `.x .y .z .classification .label ...` in map metres. `slice_las`, `labelled.laz` and `slice/fp.gpkg` no longer exist.
+- **Buildings:** `from pipeline.common.footprints import footprints`: `bid`, `geometry`, `mine` (False = a neighbour tile's). Heights and more: `data/work/G5/SRC_buildings.parquet`.
+- **Ground:** `from pipeline.common.ground import dtm, height`; `height(src)(x, y)` works up to 64 m outside the tile. Street surfaces: `Ground(src)`, `vectors(src)`, `surfaces(load, r)` in `pipeline/streets/pack.py`.
+- **Whose thing is it?** A thing belongs to the tile that holds its anchor point: `e0 <= x < e0+1500`. Read inputs with a margin so that both sides of an edge agree, then keep only your own.
+- **Meshes:** `tiles.publish(layer, SRC, build)`. **Points:** `parts.publish(layer, SRC, records, head, own)` writes `tiles/<layer>/SRC.bin` and joins `index.json`; positions are small integers from `parts.corner(SRC)`. In the viewer use `parts()` from `viewer/src/core/parts.ts`: it fetches tiles near the camera, spreads the work over frames and forgets far ones. Things drawn within R metres need `reach` = R + 300. Size instance buffers for a fixed maximum and drop the farthest when full; never scan the whole city to find the busiest place. Memory must stay flat on a flight across the city.
+- **Trees that stand near things:** `from pipeline.trees.read import standing`; `standing(src)` -> array of x, y (map metres), crown radius, height. (Job C2 writes it; until it lands, read the old `trees.bin` yourself.)
+- **The street belongs to traffic.** Nothing that stands (trees, poles, signs, meters, racks, parked cars in a travel lane) may be on the carriageway: test against `surfaces()`. The user noticed trees in roads and cars standing in traffic lanes; that is what this phase must fix.
+- **Real names and places** (all already shifted): `city_storefronts_inventory`, `city_business_licences` (current trade names, address, type), `city_property_addresses` (99,705 house numbers), `osm_names` (24,644 named shops, offices, buildings, artworks and mapped doors: `kind`, `name`, `tags`), `city_zoning_districts_and_labels`, `city_schools`, `city_community_centres`, `city_libraries`, `city_fire_halls`, `city_cultural_spaces`, `city_electric_vehicle_charging_stations`, `city_bike_racks`. Never use Google Maps. Never show a private person's name.
+- **Look at eye height**, 1.7 m above the pavement, as well as from the air: that is where the user finds mistakes.
+- Port 5198 no longer runs; measure with `cost.mjs --without yourlayer`.

@@ -1,9 +1,10 @@
 """The scan as rasters, and the complete footprint set of a source tile: OSM, then City 2015, then found in the scan."""
-import numpy as np, laspy, geopandas as gpd, pandas as pd, shapely, rasterio.features as rf
+import numpy as np, geopandas as gpd, pandas as pd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
 from shapely.geometry import Polygon, shape
 from shapely.geometry.polygon import orient
+from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
 R, M = 0.5, 60
@@ -16,15 +17,8 @@ def raster(geoms, values=None, n=N, tr=None, dtype='int32'):
 
 def load(src):
     """Points of the tile plus a 60 m margin where the neighbouring LiDAR exists, and per-cell rasters (row 0 = north)."""
-    e0, n0 = parse(src); s = dict(src=src, x0=e0-M, y1=n0+SRC+M, tr=from_origin(e0-M, n0+SRC+M, R, R)); parts = []
-    for de in (-SRC, 0, SRC):
-        for dn in (-SRC, 0, SRC):
-            p = RAW/'slice_las'/f'{e0+de}_{n0+dn}.las'
-            if not p.exists(): continue
-            f = laspy.read(p); x, y = np.asarray(f.x), np.asarray(f.y)
-            k = (x >= e0-M) & (x < e0+SRC+M) & (y > n0-M) & (y <= n0+SRC+M) & ~np.isin(f.classification, (7, 8))
-            parts.append((x[k], y[k], np.asarray(f.z)[k], np.asarray(f.classification)[k], np.asarray(f.return_number)[k], np.asarray(f.number_of_returns)[k]))
-    x, y, z, c, rn, nr = (np.concatenate(a) for a in zip(*parts))
+    e0, n0 = parse(src); s = dict(src=src, x0=e0-M, y1=n0+SRC+M, tr=from_origin(e0-M, n0+SRC+M, R, R))
+    f = scan_read(src, M); x, y, z, c, rn, nr = f.x, f.y, f.z, f.classification, f.return_number, f.number_of_returns
     cell = np.clip(((s['y1']-y)/R).astype(int), 0, N-1)*N+np.clip(((x-s['x0'])/R).astype(int), 0, N-1)
     g = np.full(N*N, np.inf, 'f4'); np.minimum.at(g, cell[c == 2], z[c == 2]); g = g.reshape(N, N)
     ix = ndi.distance_transform_edt(~np.isfinite(g), return_distances=False, return_indices=True); g = g[tuple(ix)]

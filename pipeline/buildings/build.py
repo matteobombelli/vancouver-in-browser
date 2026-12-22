@@ -1,7 +1,7 @@
 """Everything for one source tile: footprints -> roofs -> tiles. usage: python -m pipeline.buildings.build 490500_5458500 [--pack | --refit]   (--pack: reuse the saved roofs, seconds instead of minutes; --refit: reuse them but redo honest())"""
-import os, sys, time, shutil, pickle, subprocess, numpy as np, pandas as pd, geopandas as gpd
-from pipeline.common.grid import ROOT, WORK, OUT
-from pipeline.common import tiles
+import os, sys, time, pickle, subprocess, numpy as np, pandas as pd, geopandas as gpd
+from pipeline.common.grid import ROOT, WORK
+from pipeline.common import tiles, labels
 from pipeline.common.landmarks import replaced, outline
 from pipeline.buildings.footprints import load, footprints
 from pipeline.buildings.reconstruct import reconstruct, label, honest
@@ -34,7 +34,7 @@ def main(src, refit=False):
     whole(f'{src}_around.parquet', all_fp[['bid', 'geometry']].to_parquet)
     whole(f'{src}_scan.npz', lambda t: np.savez_compressed(open(t, 'wb'), roof=s['roof'], hgt=s['hgt'], planar=s['planar'], veg=s['veg'], mf=s['mf'].astype('f2'), water=s['water'], g=s['g'], x0=s['x0'], y1=s['y1']))
     whole(f'{src}_roofs.pkl', lambda t: dump({x['bid']: r for x, r in zip(b, roofs)}, t))
-    whole(f'{src}_buildings.parquet', table.to_parquet); whole(f'{src}_built.pkl', lambda t: dump(b, t)); finish(src, lap)
+    whole(f'{src}_buildings.parquet', table.to_parquet); whole(f'{src}_built.pkl', lambda t: dump(b, t)); labels.run(src); lap('labels'); finish(src, lap)
 
 def finish(src, lap):
     d = WORK/'G5'; b = pickle.load(open(d/f'{src}_built.pkl', 'rb')); fp = gpd.read_parquet(d/f'{src}_buildings.parquet')
@@ -44,12 +44,7 @@ def finish(src, lap):
     gone = landmark_bids(fp); print('left to landmarks:', [n if isinstance(n, str) else i for i, n in zip(fp.bid, fp['name']) if i in gone]) if gone else None
     b = [x for x in b if x['bid'] not in gone]
     print('buildings with no style row:', sum(x['style'] is None for x in b))
-    # written aside, then renamed into place: the viewer and other packs never see half a file
-    out, tmp = OUT/'buildings', WORK/'G5b/tmp'/f'tiles_{os.getpid()}'; tmp.mkdir(parents=True)
-    tiles.tileset(tmp/'tileset.json', pack.run(src, b, dict(zip(fp.bid, fp.geometry.centroid)), tmp)); tiles.compress(tmp)
-    for f in sorted(tmp.rglob('*.*'), key=lambda f: f.suffix == '.json'):
-        (out/f.relative_to(tmp)).parent.mkdir(parents=True, exist_ok=True); os.replace(f, out/f.relative_to(tmp))
-    shutil.rmtree(tmp); lap('done')
+    tiles.publish('buildings', src, lambda tmp: pack.run(src, b, dict(zip(fp.bid, fp.geometry.centroid)), tmp) if b else None); lap('done')
 
 if __name__ == '__main__':
     if '--pack' in sys.argv: t0 = time.time(); finish(sys.argv[1], lambda n: print(f'{n} {time.time()-t0:.0f}s', flush=True))

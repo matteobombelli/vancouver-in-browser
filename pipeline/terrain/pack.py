@@ -1,18 +1,14 @@
 """Ground points -> terrain GLBs (LOD0: 500 m leaves at 2.5 m spacing, LOD1: source tile at 12.5 m). usage: python -m pipeline.terrain.pack SRC"""
-import sys, numpy as np, laspy
+import sys, numpy as np
 from shapely.geometry import LineString
 from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
 from scipy.spatial import cKDTree
 import shapely
-from pipeline.common.grid import RAW, OUT, SRC, LEAF, parse, leaves, corner
+from pipeline.common.ground import dtm
+from pipeline.common.grid import SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.water.mask import masks
 from pipeline.shoreworks.shore import decks, floats, walls, raster, openwater, wet, terrace
-def dtm(src, r=1.0):
-    e0, n0 = parse(src); N = int(SRC/r)+1; f = laspy.read(RAW/'slice_las'/f'{src}.las'); c = np.asarray(f.classification); m = c == 2
-    i = np.clip(((np.asarray(f.y)[m]-n0)/r).round().astype(int), 0, N-1); j = np.clip(((np.asarray(f.x)[m]-e0)/r).round().astype(int), 0, N-1); z = np.asarray(f.z)[m]
-    s = np.zeros((N, N)); k = np.zeros((N, N)); np.add.at(s, (i, j), z); np.add.at(k, (i, j), 1); g = np.where(k > 0, s/np.maximum(k, 1), np.nan)
-    ix = distance_transform_edt(np.isnan(g), return_distances=False, return_indices=True); hole = np.isnan(g); g = g[tuple(ix)]; return np.where(hole, gaussian_filter(g, 4), g)
 def shore(src):
     """Signed distance to the coast (+ in the sea), its gradient, and the distance to land."""
     w = masks(src)[0]
@@ -59,9 +55,9 @@ def wallzone(G, src):
     i, j = np.nonzero(zone); top[i, j] = h[cKDTree(V).query(np.c_[j, i], workers=2)[1]]
     deck = raster([p.buffer(-.3) for p, _ in decks(src)]).astype('f4'); roof = np.where(raster([T[0]]), T[1]-.1, 1e4)
     return zone.astype('f4'), sd, np.gradient(sd), top, np.where(water, -1., np.maximum(G, .45)), raster(lines, 10).astype('f4'), deck, roof
-def run(src):
-    G = dtm(src); S = shore(src); out = OUT/'terrain'; kids = []; Z = wallzone(G, src)
+def run(src, out):
+    G = dtm(src); S = shore(src); kids = []; Z = wallzone(G, src)
     for n in leaves(src):
         m = grid(G, S, n, src, 2.5, LEAF, 5, Z); tiles.glb(out/'0'/f'{n}.glb', [m], n); o = np.array(corner(n)); kids.append(tiles.node(m['POSITION'].min(0)+o, m['POSITION'].max(0)+o, 0, f'0/{n}.glb'))
     m = grid(G, S, src, src, 12.5, SRC, 20, Z); tiles.glb(out/'1'/f'{src}.glb', [m], src); o = np.array(corner(src)); return tiles.node(m['POSITION'].min(0)+o-[0, 5, 0], m['POSITION'].max(0)+o, 3, f'1/{src}.glb', kids)
-if __name__ == '__main__': tiles.tileset(OUT/'terrain/tileset.json', run(sys.argv[1])); tiles.compress(OUT/'terrain')
+if __name__ == '__main__': tiles.publish('terrain', sys.argv[1], lambda tmp: run(sys.argv[1], tmp))

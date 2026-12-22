@@ -1,0 +1,55 @@
+"""The laser scan in small pieces: data/work/scan/E_N.npy, one per 500 m leaf, 12 bytes a point. Everything reads the scan through read().
+usage: python -m pipeline.common.scan [SRC ...]   (splits the named source tiles, or every city tile not done yet, straight from the zip)"""
+import sys, io, os, re, time, zipfile, numpy as np, laspy, shapely
+from types import SimpleNamespace
+from .grid import RAW, WORK, SRC, LEAF, parse, leaves
+DIR, ZIP = WORK/'scan', RAW/'lidar2022/lidar2022.zip'
+REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('i', '<u2'), ('c', 'u1'), ('lab', 'u1'), ('rn', 'u1'), ('nr', 'u1')])   # cm from the leaf corner and from -50 m
+FIELD = dict(classification='c', label='lab', intensity='i', return_number='rn', number_of_returns='nr')
+
+def city():
+    """Every source tile that touches the city, the ones the scan covers."""
+    import geopandas as gpd
+    b = gpd.read_parquet(WORK/'vec/city_city_boundary.parquet').union_all().buffer(100); shapely.prepare(b)
+    have = sorted(set(re.findall(r'\d{6}_\d{7}', ' '.join(zipfile.ZipFile(ZIP).namelist()))))
+    return [t for t in have if b.intersects(shapely.box(*parse(t), parse(t)[0]+SRC, parse(t)[1]+SRC))]
+
+def split(src):
+    if all((DIR/f'{l}.npy').exists() for l in leaves(src)): return 0
+    t = time.time(); DIR.mkdir(parents=True, exist_ok=True); tmp = DIR/f'{src}.{os.getpid()}.las'; z = zipfile.ZipFile(ZIP); total = 0
+    with z.open(next(n for n in z.namelist() if n.endswith(f'{src}.las'))) as a, open(tmp, 'wb') as b:
+        while chunk := a.read(1 << 24): b.write(chunk)
+    e0, n0 = parse(src); got = {l: [] for l in leaves(src)}
+    with laspy.open(tmp) as f:
+        for p in f.chunk_iterator(6_000_000):
+            x, y = np.asarray(p.x)-e0, np.asarray(p.y)-n0; i, j = np.clip(x//LEAF, 0, 2).astype(int), np.clip(y//LEAF, 0, 2).astype(int); c = np.asarray(p.classification)
+            for a in range(3):
+                for b in range(3):
+                    k = (i == a) & (j == b) & ~np.isin(c, (7, 8)); r = np.zeros(k.sum(), REC)
+                    for name, v in (('x', x[k]-a*LEAF), ('y', y[k]-b*LEAF), ('z', np.asarray(p.z)[k]+50)): r[name] = np.clip(np.round(v*100), 0, 65535)
+                    r['i'], r['c'], r['rn'], r['nr'] = np.asarray(p.intensity)[k], c[k], np.asarray(p.return_number)[k], np.asarray(p.number_of_returns)[k]
+                    got[f'{e0+a*LEAF}_{n0+b*LEAF}'].append(r)
+    for l, r in got.items():
+        r = np.concatenate(r) if r else np.zeros(0, REC); total += len(r); np.save(DIR/f'.{l}.tmp.npy', r); os.replace(DIR/f'.{l}.tmp.npy', DIR/f'{l}.npy')
+    tmp.unlink(); print(src, f'{total/1e6:.1f} M points, {time.time()-t:.0f}s', flush=True); return total
+
+def read(src, margin=0, only=None):
+    """Points of a source tile (or of the box (e0, n0, e1, n1)) with `margin` metres around it, where the scan exists: .x .y .z .classification .label
+    .intensity .return_number .number_of_returns. label: 6 building, 5 other things over 2 m, 1 low, 2 ground, 9 water (0 until pipeline.common.labels has run).
+    only: classes to keep (saves memory)."""
+    e0, n0, e1, n1 = src if not isinstance(src, str) else (*parse(src), parse(src)[0]+SRC, parse(src)[1]+SRC)
+    e0, n0, e1, n1 = e0-margin, n0-margin, e1+margin, n1+margin; out = []
+    for a in range(int(e0//LEAF)*LEAF, int(np.ceil(e1)), LEAF):
+        for b in range(int(n0//LEAF)*LEAF, int(np.ceil(n1)), LEAF):
+            p = DIR/f'{a}_{b}.npy'
+            if not p.exists(): continue
+            r = np.load(p, mmap_mode='r'); k = np.ones(len(r), bool) if only is None else np.isin(r['c'], only)
+            if a < e0 or a+LEAF > e1 or b < n0 or b+LEAF > n1: x, y = r['x']/100+a, r['y']/100+b; k &= (x >= e0) & (x < e1) & (y >= n0) & (y < n1)
+            r = np.asarray(r[k]); out.append((r, r['x']/100+a, r['y']/100+b))
+    r = np.concatenate([o[0] for o in out]) if out else np.zeros(0, REC); cat = lambda i: np.concatenate([o[i] for o in out]) if out else np.zeros(0)
+    return SimpleNamespace(x=cat(1), y=cat(2), z=r['z']/100-50, **{k: r[v] for k, v in FIELD.items()})
+
+if __name__ == '__main__':
+    from concurrent.futures import ProcessPoolExecutor
+    todo = sys.argv[1:] or city()
+    with ProcessPoolExecutor(3) as pool: print(len(todo), 'tiles', f'{sum(pool.map(split, todo))/1e6:.0f} M points')

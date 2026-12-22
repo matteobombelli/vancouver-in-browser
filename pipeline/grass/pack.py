@@ -7,6 +7,7 @@ from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter, maximum_filter
+from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import ORIGIN, WORK, OUT, SRC, parse
 from pipeline.streets.pack import vectors, surfaces, U
 Image.MAX_IMAGE_PIXELS = None
@@ -23,7 +24,7 @@ def forbidden(src):
     foot = r[r['class'].isin(['footway', 'path', 'steps', 'pedestrian', 'cycleway', 'service'])]
     half = np.where(foot['class'].eq('service'), 2.4, np.where(foot['class'].eq('cycleway'), 1.6, 1.3))
     water = load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
-    e0, n0 = parse(src); fp = gpd.read_file(WORK/'slice/fp.gpkg', bbox=(e0-60, n0-60, e0+SRC+60, n0+SRC+60))
+    e0, n0 = parse(src); fp = outlines(src)
     return [road, closed, walk, *shapely.buffer(foot.geometry.values, half), *water.geometry, *fp.geometry.make_valid()]
 
 def pack(src):
@@ -54,7 +55,7 @@ def pack(src):
     level[areas('osm_land_use', ['meadow'])] = 2
     level[areas('osm_land_use', ['garden', 'flowerbed']) | areas('osm_land', ['shrub', 'scrub'])] = 3
     # longer along walls and fences of buildings, and round trunks; under crowns the fallen leaves
-    fp = gpd.read_file(WORK/'slice/fp.gpkg', bbox=(e0, n0, e0+SRC, n0+SRC))
+    fp = outlines(src)
     edge = raster(shapely.buffer(fp.geometry.make_valid().values, .9), e0, n0)
     head = json.loads((OUT/'trees/trees.json').read_text()); at = {f[0]: f for f in head['fields']}
     T = np.frombuffer((OUT/'trees'/head['file']).read_bytes(), np.dtype({'names': list(at), 'formats': [f[1] for f in at.values()], 'offsets': [f[2] for f in at.values()], 'itemsize': head['stride']}))
