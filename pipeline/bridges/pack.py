@@ -1,0 +1,186 @@
+"""Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC"""
+import sys, json, time, pickle, numpy as np, shapely
+from scipy.ndimage import binary_closing
+from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
+from pipeline.common import tiles
+from pipeline.bridges.decks import Scene, decks, frame, FOOT
+
+def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
+ASPHALT, CONCRETE, PARAPET, FASCIA, UNDER, PIER = rgb(108, 108, 108), rgb(172, 169, 160), rgb(184, 181, 172), rgb(146, 142, 132), rgb(100, 97, 90), rgb(150, 146, 136)
+WHITE, YELLOW, GLASS, ROOF, RAIL, SLEEPER = rgb(222, 222, 216), rgb(214, 170, 44), rgb(62, 82, 96), rgb(160, 160, 156), rgb(92, 80, 72), rgb(78, 66, 54)
+
+class Mesh:
+    def __init__(s): s.Q, s.C = [], []
+    def quads(s, a, b, c, d, col):
+        """(n, 3) corners as (x, y, height), counter-clockwise seen from the visible side."""
+        if len(a): s.Q.append(np.stack([a, b, c, d], 1)); s.C.append(np.tile(col, (len(a), 1)))
+    def band(s, A, B, col, keep=None):
+        """Strip between two polylines; faces up when A is to the right of B."""
+        k = np.ones(len(A)-1, bool) if keep is None else keep
+        s.quads(A[:-1][k], A[1:][k], B[1:][k], B[:-1][k], col)
+    def box(s, c, t, n, hu, hv, z0, z1, col, top=True):
+        Q = [c+t*a*hu+n*b*hv for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]; at = lambda q, z: np.array([[*q, z]])
+        for p, q in zip(Q, Q[1:]+Q[:1]): s.quads(at(p, z0), at(q, z0), at(q, z1), at(p, z1), col)
+        if top: s.quads(*[at(q, z1) for q in Q], col)
+
+def build(M, S, o):
+    """One deck: surface, kerbs, parapets, sides, underside, supports."""
+    p, t, n, z, gz, d = o['p'], o['t'], o['n'], o['z'], o['gz'], o['d']; hw = o['width']/2; cls = o['cls']; foot = cls in FOOT
+    at = lambda off, h: np.c_[p+n*off, h]
+    drop_of = lambda off: z-S.terrain(p+n*off)
+    drop = np.maximum(drop_of(0), np.maximum(drop_of(-hw), drop_of(hw)))
+    if o['enclosed']: return enclosed(M, S, o)
+    # surface follows the terrain across the width where it meets the ground
+    near = np.zeros(len(d))
+    for k, e in enumerate(o['ends']):
+        if e == 'ground': near = np.maximum(near, np.clip(1-np.abs(d-d[-k])/8, 0, 1))
+    Zs = lambda off: z+near*(S.terrain(p+n*off)+.03-z) if near.any() else z
+    xs = np.linspace(-hw, hw, int(np.ceil(2*hw/3))+1); E = [at(x, Zs(x)) for x in xs]
+    top = CONCRETE if foot else ASPHALT
+    for a, b in zip(E[:-1], E[1:]): M.band(a, b, top if cls != 'rail' else CONCRETE)
+    mid = lambda a: (a[1:]+a[:-1])/2
+    close = lambda a: a | binary_closing(np.pad(a, 12), iterations=8)[12:-12]      # no 30 m hole in a parapet where the ground humps up
+    raised = close(mid(drop) > 1.0); solid = close(mid(drop) > .25)
+    road = not foot and cls != 'rail'; walk = 1.8 if road and hw > 4.5 else 0
+    if road:
+        for side in (-1, 1):
+            if walk:      # sidewalk edge: a kerb face and a slab 0.15 m up
+                i, e = side*(hw-.3-walk), side*(hw-.3); A, B, K = at(i, Zs(i)+.15), at(e, Zs(e)+.15), at(i, Zs(i))
+                if side > 0: M.band(A, B, CONCRETE, raised); M.band(K, A, PARAPET, raised)
+                else: M.band(B, A, CONCRETE, raised); M.band(A, K, PARAPET, raised)
+            x = side*(hw-.55-walk); M.band(at(x-.07, Zs(x)+.02), at(x+.07, Zs(x)+.02), WHITE)
+        if hw > 3.5:
+            for x in (-.12, .12): M.band(at(x-.06, z+.02), at(x+.06, z+.02), YELLOW)
+    thick = 1.4 if cls == 'rail' else .7 if foot else float(np.clip(hw*.22, 1.0, 1.5))
+    low = z-np.minimum(thick, np.maximum(drop, 0)+.3)
+    for side in (-1, 1):
+        e = side*hw; A, B = at(e, low), at(e, Zs(e))
+        if side > 0: M.band(B, A, FASCIA, solid)          # faces out to the left
+        else: M.band(A, B, FASCIA, solid)
+        h = .25 if cls == 'rail' else 1.0; wall = .2 if foot else .3
+        o1, i1 = at(e, z+h), at(e-side*wall, z+h); o0, i0 = at(e, z), at(e-side*wall, z)
+        if side > 0: M.band(o1, o0, PARAPET, raised); M.band(i0, i1, PARAPET, raised); M.band(i1, o1, PARAPET, raised)
+        else: M.band(o0, o1, PARAPET, raised); M.band(i1, i0, PARAPET, raised); M.band(o1, i1, PARAPET, raised)
+    M.band(at(hw, low), at(-hw, low), UNDER, solid)
+    caps(M, o, at, low, z, hw, np.r_[raised[:1], raised[-1:]], solid)
+    if cls == 'rail':
+        for side in (-.72, .72): rail(M, at(side, z+.02))
+    supports(M, S, o, low, hw)
+    if foot: towers(M, S, o, hw)
+
+def towers(M, S, o, hw):
+    """A footbridge that stops in the air goes down by stairs or a lift: a plain tower under its end."""
+    for k, end in ((0, o['ends'][0]), (-1, o['ends'][1])):
+        q = o['p'][k]; g = float(S.terrain(q[None])[0])
+        if end != 'open' or o['z'][k]-g < 2.5 or S.below.distance(shapely.Point(q)) < 2: continue
+        M.box(q, o['t'][k], o['n'][k], 1.6, max(hw, 1.6), g-(7 if S.wet(q[None])[0] else .6), o['z'][k]-.02, FASCIA)
+
+def caps(M, o, at, low, z, hw, raised, solid):
+    """Close the cut ends of a deck that stops in the air."""
+    for k, sgn, end in ((0, -1, o['ends'][0]), (-1, 1, o['ends'][1])):
+        if end == 'ground' or not solid[k]: continue
+        a, b = at(-hw, low)[[k]], at(hw, low)[[k]]; c, d = at(hw, z)[[k]], at(-hw, z)[[k]]
+        if sgn > 0: M.quads(a, b, c, d, FASCIA)
+        else: M.quads(b, a, d, c, FASCIA)
+
+def supports(M, S, o, low, hw):
+    """Columns every ~28 m, slid along the deck until they stand clear of roads, tracks and buildings."""
+    d, p, t, n = o['d'], o['p'], o['t'], o['n']; L = d[-1]; o['piers'] = []; r = .35 if o['cls'] in FOOT else .7
+    clear = lambda g: np.interp(g, d, low)-np.interp(g, d, S.terrain(p)) > 2.0
+    last = 0.
+    while L-last > 25:
+        g = None
+        for want in sorted(np.arange(last+12, min(last+45, L-4), 1.), key=lambda g: abs(g-last-28)):
+            c = np.array([np.interp(want, d, p[:, 0]), np.interp(want, d, p[:, 1])]); k = min(np.searchsorted(d, want), len(d)-1)
+            off = [0.] if hw < 6 else [-hw*.5, hw*.5]
+            spots = [c+n[k]*x for x in off]
+            if not clear(want): continue
+            if all(S.below.distance(shapely.Point(q)) > r+.5 and not shapely.contains_xy(S.fp, *q) for q in spots): g = want; break
+        if g is None: last += 6; continue
+        for q in spots:
+            z0 = float(S.terrain(q[None])[0])-(7 if S.wet(q[None])[0] else .6); M.box(q, t[k], n[k], r, r, z0, float(np.interp(g, d, low))+.05, PIER, False); o['piers'].append((q, r))
+        M.box(c, t[k], n[k], r*1.1, hw*.9, float(np.interp(g, d, low))-.6, float(np.interp(g, d, low))+.02, PIER)         # cross head
+        M.quads(*[np.array([[*(c+t[k]*a*r*1.1+n[k]*b*hw*.9), np.interp(g, d, low)-.6]]) for a, b in ((-1, -1), (-1, 1), (1, 1), (1, -1))], UNDER)
+        last = g
+
+def enclosed(M, S, o):
+    """A roofed walkway: the scan sees its roof; floor 4 m under it, glazed walls."""
+    p, n, z = o['p'], o['n'], o['z']; hw = o['width']/2; at = lambda off, h: np.c_[p+n*off, h]
+    floor = np.maximum(z-4., S.terrain(p)+.1)
+    M.band(at(-hw-.3, z), at(hw+.3, z), ROOF)
+    for side in (-1, 1):
+        for a, b, col, w in ((-.55, 0, FASCIA, hw+.3), (-1.3, -.55, GLASS, hw), (-2.9, -1.3, GLASS, hw), (-4., -2.9, CONCRETE, hw)):
+            A, B = at(side*w, np.maximum(z+a, floor)), at(side*w, np.maximum(z+b, floor))
+            if side > 0: M.band(B, A, col)
+            else: M.band(A, B, col)
+        for k in range(1, len(p)-1, 2):      # mullions
+            M.box(p[k]+n[k]*side*hw, o['t'][k], n[k], .09, .08, max(z[k]-2.9, floor[k]), z[k]-.55, PARAPET, False)
+    M.band(at(hw, floor), at(-hw, floor), UNDER)
+    for k, sgn in ((0, -1), (-1, 1)):
+        a, b = at(-hw, floor)[[k]], at(hw, floor)[[k]]; c, d = at(hw, z)[[k]], at(-hw, z)[[k]]
+        M.quads(*((a, b, c, d) if sgn > 0 else (b, a, d, c)), FASCIA)
+    supports(M, S, o, floor, hw)
+    towers(M, S, o, hw)
+
+def rail(M, A):
+    """A thin rail along a polyline of (x, y, railhead foot): head and two sides."""
+    t = np.gradient(A[:, :2], axis=0); t /= np.maximum(np.linalg.norm(t, axis=1), 1e-9)[:, None]; n = np.c_[-t[:, 1], t[:, 0], np.zeros(len(A))]*.04; up = np.array([0, 0, .17])
+    M.band(A-n+up, A+n+up, RAIL); M.band(A-n, A-n+up, RAIL); M.band(A+n+up, A+n, RAIL)
+
+def track(M, S, lines, raised):
+    """Ballast is already in the ground paint: two rails and sleepers on the terrain."""
+    done = shapely.Polygon()
+    for line in sorted(lines, key=lambda g: -g.length):
+        for part in shapely.get_parts(line.difference(done.union(raised))):
+            if part.geom_type != 'LineString' or part.length < 2: continue
+            _, p, _, n = frame(part.simplify(.05), 5.); z = lambda q: S.terrain(q)+.04
+            for side in (-.75, .75): q = p+n*side; rail(M, np.c_[q, z(q)])
+            _, p, t, n = frame(part, .65); h = z(p)+.03
+            c = lambda a, b: np.c_[p+t*a+n*b, h]; M.quads(c(-.13, -1.25), c(.13, -1.25), c(.13, 1.25), c(-.13, 1.25), SLEEPER)
+        done = done.union(line.buffer(1.2, cap_style='flat'))
+
+def split(M, src, sub):
+    """One welded mesh per leaf of this source tile (by triangle centre) -> {leaf: mesh}."""
+    if not M.Q: return {}
+    Q = np.concatenate(M.Q); C = np.concatenate(M.C); V = Q[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3, 3); C = np.repeat(C, 2, axis=0)
+    N = np.cross(V[:, 1]-V[:, 0], V[:, 2]-V[:, 0]); L = np.linalg.norm(N, axis=1); keep = L > 1e-4; V, C, N = V[keep], C[keep], N[keep]/L[keep, None]
+    mid = V.mean(1)[:, :2]; e0, n0 = parse(src); out = {}
+    for name in leaves(src):
+        o = np.subtract(parse(name), (e0, n0)); k = ((mid >= o) & (mid < o+LEAF)).all(1)
+        if not k.any(): continue
+        P = V[k].reshape(-1, 3)-[*o, 0]; nr = np.repeat(N[k], 3, 0)
+        rows = np.c_[P[:, 0], P[:, 2], -P[:, 1], np.round(np.c_[nr[:, 0], nr[:, 2], -nr[:, 1]]*127), np.repeat(np.round(C[k]), 3, 0)]
+        u, I = np.unique(rows.round(3), axis=0, return_inverse=True)
+        m = {'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4')}
+        tiles.glb(OUT/'bridges'/sub/f'{name}.glb', [m], name); out[name] = m
+    return out
+
+def run(src):
+    t0 = time.time(); S = Scene(src); D = decks(S); main, near = Mesh(), Mesh()
+    for o in D: build(main, S, o)
+    rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
+    track(near, S, S.track, shapely.union_all(rails) if rails else shapely.Polygon())
+    out = OUT/'bridges'
+    for sub in ('0', 'r'):
+        (out/sub).mkdir(parents=True, exist_ok=True)
+        for f in (out/sub).glob('*.glb'):
+            if f.stem in leaves(src): f.unlink()
+    A, B = split(main, src, '0'), split(near, src, 'r'); kids = []; boxes = []
+    for name in leaves(src):
+        ms = [m for m in (A.get(name), B.get(name)) if m]
+        if not ms: continue
+        o = np.array(corner(name)); lo = np.min([m['POSITION'].min(0) for m in ms], 0)+o; hi = np.max([m['POSITION'].max(0) for m in ms], 0)+o; boxes.append((lo, hi))
+        # decks load at any distance; track only nearby (the viewer turns the 4 m error into a radius)
+        ch = [tiles.node(lo, hi, 0, f'r/{name}.glb')] if name in B else []
+        kids.append(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'))
+    tiles.tileset(out/'tileset.json', tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD'))
+    tiles.compress(out)
+    (WORK/'G9').mkdir(exist_ok=True); pickle.dump(D, open(WORK/'G9'/f'{src}.pkl', 'wb'))
+    size = sum(f.stat().st_size for s in ('0', 'r') for f in (out/s).glob('*.glb') if f.stem in leaves(src))
+    print(json.dumps(dict(map=sum(o['marked'] for o in D), scan=sum(not o['marked'] for o in D), deck_tris=sum(len(m['indices']) for m in A.values())//3,
+                          track_tris=sum(len(m['indices']) for m in B.values())//3, piers=sum(len(o.get('piers', [])) for o in D), mb=round(size/1e6, 2), s=round(time.time()-t0, 1))))
+    for o in sorted(D, key=lambda o: -o['line'].length*o['width']):
+        c = o['line'].centroid
+        print(o['cls'], 'map' if o['marked'] else 'SCAN', f"L={o['d'][-1]:.0f} w={o['width']:.1f} at E{S.e0+c.x:.0f} N{S.n0+c.y:.0f} z {o['z'].min():.1f}..{o['z'].max():.1f} over {(o['z']-o['gz']).max():.1f} seen {o['seen'].mean():.2f} {o['ends']} piers {len(o.get('piers', []))}{' enclosed' if o['enclosed'] else ''}")
+
+if __name__ == '__main__': run(sys.argv[1])
