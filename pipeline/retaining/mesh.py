@@ -3,10 +3,10 @@ All grids are (8 m + 1) nodes a side. Cell (i, j) is split SW-NE when i+j is eve
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view as windows
 TOP = 8
-def plane(H, u, v, i, j):
-    """Height inside cell (i, j) at u, v (0..1, east and north) from its four corners."""
+def plane(H, u, v, i, j, same=False):
+    """Height inside cell (i, j) at u, v (0..1, east and north) from its four corners. same: all cells split SW-NE, as in tiles that have no level file yet."""
     a, b, c, d = H[i, j], H[i, j+1], H[i+1, j+1], H[i+1, j]
-    return np.where((i+j) % 2 == 0, np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v), np.where(u+v <= 1, a+(b-a)*u+(d-a)*v, c+(d-c)*(1-u)+(b-c)*(1-v)))
+    return np.where(same | ((i+j) % 2 == 0), np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v), np.where(u+v <= 1, a+(b-a)*u+(d-a)*v, c+(d-c)*(1-u)+(b-c)*(1-v)))
 def blocks(A, s): return windows(A, (s+1, s+1))[::s, ::s]
 def active(H, tol, must):
     """Which nodes the mesh needs. must: nodes that have to be in it."""

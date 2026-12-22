@@ -23,7 +23,10 @@ export async function parts(layer: string, reach: number, setup: (head: Index) =
         } else if (s.state === 'here' && d > reach + 1000) { s.state = 'away'; drop(s.t); changed = true }
       }
       const t0 = performance.now()
-      while (queue.length && performance.now() - t0 < 2) if (queue[0].work.next().done) { queue.shift()!.s.state = 'here'; pending--; changed = true }
+      while (queue.length && performance.now() - t0 < 2) {
+        let done: boolean | undefined = true; try { done = queue[0].work.next().done } catch (e) { console.error('tile broken', layer, queue[0].s.t.name, String(e)) } // its other records stay
+        if (done) { queue.shift()!.s.state = 'here'; pending--; changed = true }
+      }
       return changed
     },
   }

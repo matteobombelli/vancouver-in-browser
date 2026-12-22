@@ -68,6 +68,7 @@ def measured(L, S, abut, e0, n0):
     return told
 def build(src):
     from pipeline.streets.ways import clear, of
+    if not (WORK/'ways'/f'{src}_levels.parquet').exists(): raise SystemExit(f'{src}: no way heights; run python -m pipeline.streets.level {src} first')          # shoreworks would quietly put the seawall elsewhere
     e0, n0 = parse(src); g0, over = fixed(src); g0, below, abut, lid = under.dig(src, g0.astype('f8')); dug = mask(shapely.transform(below.buffer(6), lambda c: c+[e0, n0]), src); over = over | lid; W = of(src); walk = W.walk; road, pave, low = mask(W.closed, src), mask(walk, src), mask(shapely.buffer(W.low, 1.6, quad_segs=2), src); drive = road | mask(shapely.geometrycollections([W.lanes, W.service, W.apron, W.drive]), src); f = find.OUT/f'{src}.parquet'
     if not f.exists() or f.stat().st_mtime < max((WORK/'ways'/f'{src}.parquet').stat().st_mtime, os.path.getmtime(find.__file__)): find.main(src)
     L = gpd.read_parquet(f); g, slab = pavement(calm(g0), road, pave, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge].values, 1.3)), src), dug)

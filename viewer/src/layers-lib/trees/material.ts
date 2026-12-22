@@ -10,7 +10,7 @@ import { BARK, BARKS, FORMS, FORM_OF, KINDS, type Form } from './species'
 /** Levels: full tree (CLOSE: the twigs that replace its big sprays close up), simple tree, card, then two that only cast shadows (leaves, a solid with holes), then the photographer. */
 export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3, SOLID = 4, BAKE = 5, CLOSE = 6
 /** The nearest few broadleaf trees have twigs of the true size instead of big sprays: metres from the edge of the crown between which one gives way to the other. */
-export const TWIG = [9, 13] as const
+export const TWIG = [14, 20] as const
 /** Cross-fade bands in metres: full tree -> simple tree -> card; then cards -> groves, and groves -> nothing (the ground picture has trees painted in from there). */
 export const BAND = [[38, 50], [130, 165]] as const
 export const CARD_END = [1900, 2300] as const, CLUMP_END = [6500, 8000] as const
@@ -101,13 +101,13 @@ void treeVertex(out vec3 P, out vec3 N) {
 #if LEVEL == 0
   there = 1. - f1; gone = gone || f1 >= 1.;
 #ifdef TWIGGY
-  if (aTag.z > .5) { there = min(there, f0); gone = gone || f0 <= 0.; }
+  if (aTag.z > .5) { there = min(there, 2. * f0); gone = gone || f0 <= 0.; } // the one is there before the other goes
 #endif
 #elif LEVEL == 6
   // as many twigs as cover the crown; if there are not enough, longer ones
-  float twig = texelFetch(uKinds, ivec2(4, kind), 0).x, high = (1. - cb) * h * .5, need = 1.7 * 12.57 * r * (r + 2. * high) / 3. / (twig * twig * .45) / ${f(TWIGS)};
-  if (need > 1.) twig *= min(sqrt(need), 1.6);
-  there = min(need, 1.) * (1. - f0); gone = gone || f0 >= 1.;
+  float twig = texelFetch(uKinds, ivec2(4, kind), 0).x, high = (1. - cb) * h * .5, need = 2.6 * 12.57 * r * (r + 2. * high) / 3. / (twig * twig * .45) / ${f(TWIGS)};
+  twig *= clamp(sqrt(need * .65), 1., 1.5);
+  there = min(need, 1.) * min(1., 2. - 2. * f0); gone = gone || f0 >= 1.;
 #elif LEVEL == 1
   there = min(f1, 2. - 2. * f2); gone = gone || there <= 0. || (aTag.z < .5 && f1 < .5);
 #endif
@@ -125,6 +125,9 @@ void treeVertex(out vec3 P, out vec3 N) {
   vec3 wide = vec3(squash, 1., 1. / squash), q = vec3(position.x * r, y < 0. ? (1. + y) * cb * h : (cb + (1. - cb) * y) * h, position.z * r) * wide, o = aOff * thin * there * (leaf ? wide : vec3(1.));
 #if LEVEL == 6
   if (leaf) o = aOff * twig * there;
+#endif
+#if LEVEL == 0 || LEVEL == 6
+  if (leaf) o *= smoothstep(.7, 1.6, distance(uEye, base + vec3(turn * q.xz, q.y).xzy)); // nothing right before one's eyes
 #endif
  
   if (leaf && conifer > .5) o.y *= clamp((1. - cb) * h / r / 5., 1., 1.8); // a narrow crown has steeper boughs, or one would see through it

@@ -196,8 +196,8 @@ def silos(m, polys, col=(202, 200, 192), roofcol=(170, 172, 170), mat='cast', rm
             if band: m.quad(X(a, 1.015, zc-.5), X(b, 1.015, zc-.5), X(b, 1.015, zc), X(a, 1.015, zc), roofcol, rmat, w)
         out.append((c.x, c.y, r, z))
     return out
-def footbridge(m, pts, w=1.35, high=1.25, plank=(134, 104, 74), wire=(150, 154, 156), step=1.5, wood='wood', metal='metal', wires=5, cable=.045, hang=.12):
-    """A walkway along (e, n, deck height) points: planks, cross beams, hand-rail cables and wire sides. The points are followed as they are, so give the sag in them."""
+def footbridge(m, pts, w=1.35, high=1.25, plank=(134, 104, 74), wire=(150, 154, 156), step=1.5, wood='wood', metal='metal', wires=5, cable=.045, hang=.12, mesh=0.):
+    """A walkway along (e, n, deck height) points: planks, cross beams, hand-rail cables and wire sides. The points are followed as they are, so give the sag in them. mesh: spacing of the uprights of a wire net along the sides."""
     P = np.asarray(pts, float); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]; T = np.linspace(0, s[-1], max(2, round(s[-1]/step)+1)); Q = np.stack([np.interp(T, s, P[:, i]) for i in range(3)], -1)
     D = np.gradient(Q[:, :2], axis=0); D /= np.hypot(*D.T)[:, None]; N = np.c_[D[:, 1], -D[:, 0]]; at = lambda i, o, z: (*(Q[i, :2]+N[i]*o), Q[i, 2]+z); up = (0, 0, 1)
     for i in range(len(Q)-1):
@@ -205,6 +205,11 @@ def footbridge(m, pts, w=1.35, high=1.25, plank=(134, 104, 74), wire=(150, 154, 
         for o in (-1, 1):
             m.quad(at(i, o*w/2, -hang), at(i+1, o*w/2, -hang), at(i+1, o*w/2, 0), at(i, o*w/2, 0), c, wood, (*(N[i]*o), 0)); m.tube(at(i, o*(w/2+.12), high), at(i+1, o*(w/2+.12), high), cable, cable, wire, metal, 4)
             for j in range(wires): h = high*(j+.5)/wires; m.tube(at(i, o*(w/2+.12*h/high), h), at(i+1, o*(w/2+.12*h/high), h), .008, .008, wire, metal, 3)
+    for i in range(len(Q)-1 if mesh else 0):
+        k = max(1, round(step/mesh))
+        for j in range(1, k):
+            for o in (-1, 1):
+                a, b = (np.array(at(i, o*x, y))*(1-j/k)+np.array(at(i+1, o*x, y))*j/k for x, y in ((w/2, 0), (w/2+.12, high))); d = np.array((*D[i], 0))*.007; [m.quad(a-d, a+d, b+d, b-d, wire, metal, (*(N[i]*q), 0)) for q in (-1, 1)]
     for i in range(len(Q)):
         for o in (-1, 1): m.tube(at(i, o*w/2, -hang-.05), at(i, o*(w/2+.12), high), .02, .02, wire, metal, 3)
         if i % 2 == 0: m.tube(at(i, -w/2-.1, -hang-.05), at(i, w/2+.1, -hang-.05), .05, .05, tuple(int(x*.6) for x in plank), wood, 4)
@@ -220,7 +225,7 @@ def heap(m, box, col, mat, cell=5., low=1.2, high=30., keep=None, seed=1):
     for i in range(H):
         for j in range(W):
             e, n = e0+j*cell, n0+i*cell; g[i, j] = ground(e, n); q = p.z[(abs(p.x-e) < cell*.55) & (abs(p.y-n) < cell*.55) & (p.z < g[i, j]+high)]-g[i, j]; h[i, j] = max(np.percentile(q, 45), 0) if len(q) > 12 and (keep is None or shapely.contains_xy(keep, e, n)) else 0
-    h = nd.gaussian_filter(h, .55); X = lambda i, j: (e0+j*cell, n0+i*cell, g[i, j]+(h[i, j] if h[i, j] > low else -.5))
+    h = nd.gaussian_filter(h, .55); h[0] = h[-1] = 0; h[:, 0] = h[:, -1] = 0; X = lambda i, j: (e0+j*cell, n0+i*cell, g[i, j]+(h[i, j] if h[i, j] > low else -.5))
     for i in range(H-1):
         for j in range(W-1):
             if h[i:i+2, j:j+2].max() <= low: continue
@@ -251,3 +256,64 @@ def smooth(m, angle=50., mats=None, roofs=False):
             s = near@(n*w[g, None]); out[g] = s/np.maximum(np.linalg.norm(s, axis=1, keepdims=True), 1e-9)
         out = out.reshape(-1, 3, 3); m.T[i] = [(t[0], t[1], t[2], out[j], *t[4:]) for j, t in enumerate(T)]
     return m
+def called(m, **new):
+    """Just before write: materials under another name, so that they get the close-up surface of that kind (core/surfaces.ts): called(m, metal='steel', sheet='metal')."""
+    m.mat = [(new.get(x[0], x[0]), *x[1:]) for x in m.mat]; return m
+def grime(m, mats, count=200, rust=.6, low=.84, seed=3, long=9., wide=.55):
+    """Weather and rust on upright faces of the named materials: a little darker towards the foot, and `count` streaks that start rusty and fade into the wall below. Before smooth()."""
+    rng = np.random.default_rng(seed); R = np.array((104, 62, 40.))
+    for i, T in enumerate(m.T):
+        if m.mat[i][0] not in mats: continue
+        W = []
+        for j, t in enumerate(T):
+            z = np.array([p[2] for p in t[:3]]); h = z.max()-z.min()
+            if np.ndim(t[3]) > 1 or abs(t[3][2]) > .2 or h < 2.5: continue
+            c = np.asarray(t[4], float); T[j] = (*t[:4], c*(low+(1-low)*((z-z.min())/h)[:, None])); W.append((t, np.linalg.norm(np.cross(t[1]-t[0], t[2]-t[0]))/2, c))
+        if not W: continue
+        w = np.array([x[1] for x in W])
+        for k in rng.choice(len(W), count, p=w/w.sum()):
+            t, _, c = W[k]; a, b = sorted(rng.random(2)); p = t[0]*a+t[1]*(b-a)+t[2]*(1-b); d = np.array((-t[3][1], t[3][0], 0.)); d /= np.linalg.norm(d); x = [q@d for q in t[:3]]; s = min(rng.uniform(.12, wide), p@d-min(x), max(x)-p@d); L = min(rng.uniform(1.5, long), p[2]-min(q[2] for q in t[:3])); n = np.asarray(t[3])
+            if s < .05 or L < .8: continue
+            o = p+n*.03; q = [o-d*s, o-d*s*.5-(0, 0, L), o+d*s*.5-(0, 0, L), o+d*s]; hi = c*(1-rust*rng.uniform(.3, 1))+R*rust*rng.uniform(.5, 1)*(c.mean()/170+.2); f = np.clip([hi, c*.93, c*.93, hi], 0, 255)
+            for u in ((0, 1, 2), (0, 2, 3)):
+                v = [q[y] for y in u]; g = np.cross(v[1]-v[0], v[2]-v[0]); u = u if g@n > 0 else u[::-1]; T.append((q[u[0]], q[u[1]], q[u[2]], n, f[list(u)]))
+    return m
+def plan(m, least=40.):
+    """The model's own outline seen from above, as lists of map points for card(covers=...): what stands in for things that no map lists (cargo heaps, ships, conveyor towers) and that the building step would otherwise find in the scan."""
+    T = np.array([t[:3] for L in m.T for t in L]); k = abs(np.cross(T[:, 1]-T[:, 0], T[:, 2]-T[:, 0])[:, 2]) > .01; P = shapely.polygons(T[k][:, :, :2]); u = shapely.union_all(P[shapely.is_valid(P)], grid_size=.1).buffer(1.2).buffer(-1).simplify(.8)
+    out, todo = [], [q for q in shapely.get_parts(u) if q.area > least]
+    while todo:                                                                                   # rings have no holes: what goes round something is cut in two through it, so that what stands inside keeps its place
+        q = todo.pop(); hole = max(q.interiors, key=lambda r: shapely.Polygon(r).area, default=None)
+        if hole is None or shapely.Polygon(hole).area < 12: out.append([[round(float(x), 1), round(float(y), 1)] for x, y in q.exterior.coords[:-1]]); continue
+        x0, y0, x1, y1 = q.bounds; c = shapely.Polygon(hole).representative_point().x; todo += [r for b in (shapely.box(x0-1, y0-1, c, y1+1), shapely.box(c, y0-1, x1+1, y1+1)) for r in shapely.get_parts(q.intersection(b)) if r.geom_type == 'Polygon' and r.area > 1]
+    return out
+
+# ---- for YVR and Richmond (K2)
+def surf(m, P, nu, nv, thick=.3, top=(206, 208, 207), under=(200, 160, 108), edge=(120, 126, 130), mats=('membrane', 'oak', 'steel')):
+    """A curved roof: P(u, v) -> (e, n, z) for u, v in 0..1; skin on top, lining `thick` below, a band round the edge. Call smooth(m, roofs=True) before write."""
+    Q = [[np.array(P(i/nu, j/nv), float) for j in range(nv+1)] for i in range(nu+1)]; dn = np.array([0, 0, -thick])
+    for i in range(nu):
+        for j in range(nv): a, b, c, d = Q[i][j], Q[i+1][j], Q[i+1][j+1], Q[i][j+1]; m.quad(a, b, c, d, top, mats[0], (0, 0, 1)); m.quad(a+dn, b+dn, c+dn, d+dn, under, mats[1], (0, 0, -1))
+    mid = Q[nu//2][nv//2]; ring = [Q[i][0] for i in range(nu)]+[Q[nu][j] for j in range(nv)]+[Q[i][nv] for i in range(nu, 0, -1)]+[Q[0][j] for j in range(nv, 0, -1)]
+    A = sum(p[0]*q[1]-p[1]*q[0] for p, q in zip(np.array(ring)-mid, np.roll(np.array(ring)-mid, -1, 0)))
+    for p, q in zip(ring, ring[1:]+ring[:1]): e = (q-p)*(1 if A > 0 else -1); np.hypot(*e[:2]) > .01 and m.quad(p+dn, q+dn, q, p, edge, mats[2], (e[1], -e[0], 0))
+def block(m, poly, z0, z1, bands=(), wall=(190, 188, 182), glass=(60, 78, 86), bay=0., pier=.5, para=.9, roof=(168, 170, 168), mat='cast', rmat='membrane', gmat='glass', deep=.12, slab=None):
+    """A flat-roofed body on a map polygon: walls with strips of glass at the heights `bands` = [(low, high), ...], wall-coloured piers `pier` wide every `bay` metres across them, a parapet and a roof."""
+    for p in shapely.get_parts(poly):
+        if p.geom_type != 'Polygon': continue
+        p = shapely.geometry.polygon.orient(p); top_ = z1-para; m.cap(p, top_, roof, rmat)
+        for ring in (p.exterior, *p.interiors):
+            C = np.array(ring.coords)
+            for a, b in zip(C[:-1], C[1:]):
+                d = b-a; L = np.hypot(*d)
+                if L < .05: continue
+                d /= L; n = np.array([d[1], -d[0]]); q = lambda t0, t1, u, v, col, k, o=0., s=1: m.quad((*(a+d*t0+n*o), u), (*(a+d*t1+n*o), u), (*(a+d*t1+n*o), v), (*(a+d*t0+n*o), v), col, k, (*(n*s), 0))
+                z = z0
+                for u, v in bands if L > 1.2 else (): z < u and q(0, L, z, u, wall, mat); q(0, L, u, v, glass, gmat, -deep); m.quad((*a, u), (*b, u), (*(b-n*deep), u), (*(a-n*deep), u), slab or wall, mat, (0, 0, 1)); z = v
+                q(0, L, z, z1, wall, mat); para > .05 and q(0, L, top_, z1, wall, mat, -.3, -1); para > .05 and m.quad((*a, z1), (*b, z1), (*(b-n*.3), z1), (*(a-n*.3), z1), slab or wall, mat, (0, 0, 1))
+                if bay and bands and L > 1.2:
+                    k = max(1, round(L/bay))
+                    for t in np.linspace(0, L, k+1): t = min(max(t, pier/2), L-pier/2); q(t-pier/2, t+pier/2, bands[0][0], bands[-1][1], wall, mat, .02)
+def along(a, b):
+    """-> (L, A): A(t, v, z) = map point t metres from a towards b and v to the right of it."""
+    a, b = np.asarray(a, float), np.asarray(b, float); L = float(np.hypot(*(b-a))); d = (b-a)/L; n = np.array([d[1], -d[0]]); return L, lambda t, v=0., z=None: (*(a+d*t+n*v),) if z is None else (*(a+d*t+n*v), z)

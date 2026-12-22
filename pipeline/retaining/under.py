@@ -6,6 +6,7 @@ from scipy.ndimage import distance_transform_edt, map_coordinates
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import PAD
 HALF = {'motorway': 6.5, 'trunk': 7.5, 'primary': 7.5, 'secondary': 6.5, 'tertiary': 5.5, 'residential': 5, 'unclassified': 5, 'living_street': 4, 'service': 3.5, 'track': 2.5, 'cycleway': 2, 'standard_gauge': 3.2, 'unknown': 3.2, 'subway': 3.2, 'river': 5, 'stream': 1.8, 'ditch': 1.2, 'drain': 1.2, 'canal': 4}
+LONG = 110
 FOOT, REACH, GAP = 1.8, 42, 3.          # half width of all other ways; how far the open ground may be; corridors closer than this become one opening
 no = lambda t, c: ~t[c].astype(str).eq('True') if c in t else np.ones(len(t), bool)
 def ways(src, pad=PAD):
@@ -46,9 +47,22 @@ def follow(line, lines, tree):
             c = np.r_[c, best[1][1:]]; used += shapely.LineString(best[1]).length
         c = c[::-1]
     return shapely.LineString(c)
+AWAY = LONG+REACH          # an opening may reach this far into the tile from outside
+def everywhere(src, g):
+    """Bare ground at any point near the tile, each from the tile it lies in, so that both tiles along an edge see the same openings."""
+    from pipeline.common.ground import fixed
+    from pipeline.common.scan import city
+    e0, n0 = parse(src); T = set(city())
+    def at(p):
+        c = np.floor(p/SRC).astype(int); out = map_coordinates(g, [p[:, 1]+PAD, p[:, 0]+PAD], order=1, mode='nearest')
+        for j, i in np.unique(c[(c != 0).any(1)], axis=0):
+            s = f'{e0+j*SRC}_{n0+i*SRC}'; k = (c == (j, i)).all(1)
+            if s in T: out[k] = map_coordinates(fixed(s)[0].astype(float), [p[k, 1]-i*SRC+PAD, p[k, 0]-j*SRC+PAD], order=1, mode='nearest')
+        return out
+    return at
 def find(src, g):
     """g: bare ground with its margin -> list of (line along the opening, half width, height at both ends, needs a lid, depth)."""
-    low, high, short = ways(src); out = []; at = lambda p: map_coordinates(g, [p[:, 1]+PAD, p[:, 0]+PAD], order=1, mode='nearest')
+    low, high, short = ways(src, 2*AWAY); out = []; at = everywhere(src, g)
     if not high and not short: return out
     lines = np.array([l for l, *_ in low]+[l for l, _ in short], object); half = np.array([w for _, w, _ in low]+[w for _, w in short]); wet = np.array([v for *_, v in low]+[False]*len(short), bool); tree = shapely.STRtree(lines); jobs = []
     if high:
@@ -59,7 +73,7 @@ def find(src, g):
     jobs += [(len(low)+k, l, True) for k, (l, _) in enumerate(short)]
     for k, q, lid in jobs:
         m = shapely.get_coordinates(q.interpolate(.5, normalized=True))[0]
-        if not ((m > -20) & (m < SRC+20)).all(): continue
+        if not ((m > -AWAY) & (m < SRC+AWAY)).all(): continue
         L = follow(lines[k], lines, tree); a, b = sorted(L.project(shapely.Point(c)) for c in shapely.get_coordinates(q)[[0, -1]]); d = np.arange(max(a-REACH, 0), min(b+REACH, L.length), 1.); p = shapely.get_coordinates(shapely.line_interpolate_point(L, d)); z = at(p)
         if len(d) < 14: continue
         steep = np.abs(np.gradient(z)) > .2; quiet = np.convolve(steep, np.ones(5), 'same') == 0; e = [np.flatnonzero(quiet & (d < a)), np.flatnonzero(quiet & (d > b))]
@@ -69,7 +83,7 @@ def find(src, g):
         A = e[0][z[e[0]] < top-1.2]; B = e[1][z[e[1]] < top-1.2]
         if not len(A) or not len(B): continue
         i, j = A[-1], B[0]; za, zb = np.median(z[max(i-3, 0):i+1]), np.median(z[j:j+4]); depth = top-(za+zb)/2
-        if abs(za-zb) > .2*(d[j]-d[i])+.5 or depth < (1.2 if wet[k] else 2.): continue
+        if abs(za-zb) > (.2 if wet[k] else .1)*(d[j]-d[i])+.5 or d[j]-d[i] > LONG or depth < (1.2 if wet[k] else 2.): continue          # steeper is a ramp up beside the bridge, longer a culvert
         out.append((shapely.line_interpolate_point(L, d[i:j+1]), half[k]+(1. if half[k] > 3 else .5), float(za), float(zb), lid, float(depth)))
     return out
 def plaza(src, i, j, z, top):

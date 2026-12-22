@@ -129,9 +129,9 @@ export function coffee(m: Maker, r: Rng, wood: number) { F.table(m, .9, .5, 1, w
 export { STEEL }
 /** Side walls that would stay bare get what such rooms have: pictures, a radiator, notices, coat hooks, a clock, an air grille. Flat, so that a way along the wall stays free. */
 export function dress(p: Plan) {
-  const { m, r, l, H, words } = p, k = p.rec.kind, food = 'cafe bakery restaurant noodle bar fastfood'.includes(k), work = 'office offices hall clinic travel bank library'.includes(k)
-  for (const side of ['L', 'R'] as Side[]) for (let i = 0, last = -1; i < 7; i++) {
-    const [a, b] = p.stretch(side, .06), room = b - a; if (room < 1.3) break; let pickd = Math.floor(r() * 5); if (pickd === last) pickd = (pickd + 1) % 5; last = pickd
+  const { m, r, l, H, words } = p, k = p.rec.kind, food = 'cafe bakery restaurant noodle bar fastfood'.includes(k), work = 'office offices hall clinic travel bank library'.includes(k), plain = 'offices flats hotel hall bank library'.includes(k) // no coats and radiators in a lobby
+  let noted = false; for (const side of ['L', 'R'] as Side[]) for (let i = 0, last = -1; i < 7; i++) {
+    const [a, b] = p.stretch(side, .06), room = b - a; if (room < 1.3) break; let pickd = Math.floor(r() * 5); if (plain && pickd % 2) pickd = 0; if (pickd === last) pickd = plain ? (pickd + 2) % 6 : (pickd + 1) % 5; if (pickd === 2 && noted) pickd = last ? 0 : 4; noted ||= pickd === 2; last = pickd
     const w = [Math.min(room - .4, 1.1 + r() * .5), 1.1, .75, 1.15, .7][pickd], at = a + (i % 2 ? room - w / 2 - .25 : w / 2 + .25)
     p.hang(side, at, () => {
       if (pickd === 0 || pickd === 4) F.picture(m, r, w, pickd ? w * 1.35 : w * .66, pickd ? 1.05 : 1.25)

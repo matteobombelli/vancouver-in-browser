@@ -3,8 +3,8 @@ usage: python landmarks/cargill-grain-terminal/build.py      (silos from the map
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, top, bar, gallery, mapped, card
-m = Mesh(('cast', .9, 0, None), ('sheet', .6, .1, None), ('lamp', .5, 0, (1.0, .84, .56)), ('metal', .45, .4, None), ('glass', .08, .4, None))
+from kit import plan, smooth, called, grime, ground, top, bar, gallery, mapped, card
+m = Mesh(('hull', .6, .1, None), ('sheet', .6, .1, None), ('lamp', .5, 0, (1.0, .84, .56)), ('cast', .9, 0, None), ('metal', .45, .4, None), ('glass', .08, .4, None))
 CONC, CONC2, WHITE, GREY, ROOF, STEEL, GLASS = (216, 212, 200), (198, 194, 183), (222, 221, 214), (170, 174, 174), (178, 180, 178), (128, 136, 142), (92, 112, 122)
 C = (495760., 5461490.); HD = 77.3; F = Frame(m, *C, HD)                                         # u runs east along the row, v to the water
 at = lambda x, y: (lambda q: ((q-C)@F.u, (q-C)@F.v))(np.array((495520+x/2.5, 5461600-y/2.5)))
@@ -42,4 +42,4 @@ for x, y in ((440, 610), (497, 572), (572, 556), (630, 545)):
     e, k = X(x, y); u = (np.array((e, k))-(A+B)/2)@d; m.tube(S.at(u, 0, 9), S.at(u, 0, 21), 1.1, .9, (224, 200, 120), 'metal', 10); S.box(u-1.6, u+1.6, -1.6, 1.6, 19, 22.6, (224, 200, 120), 'metal', bottom=True)
     for o in (-.8, .8): bar(m, S.at(u+o, -1, 21), S.at(u+o*.4-2, -23, 25), .22, (224, 200, 120), 'metal')
     m.tube(S.at(u-2, -23, 25), S.at(u-2, -23, 13), .05, .05, (60, 60, 62), 'metal', 3)
-rep = {i: q for i, q in mapped(inside=shapely.Polygon([F.xy(*x) for x in ((a0-12, -20), (e1+12, -20), (e1+12, 40), (a0-12, 40))])).items()}; card('cargill-grain-terminal', 'Cargill Grain Terminal', 495800, 5461470, 520, rep); smooth(m); m.write('cargill-grain-terminal', '495500_5461000')
+rep = {i: q for i, q in mapped(inside=shapely.Polygon([F.xy(*x) for x in ((a0-12, -20), (e1+12, -20), (e1+12, 40), (a0-12, 40))])).items()} | q; card('cargill-grain-terminal', 'Cargill Grain Terminal', 495800, 5461470, 520, rep, covers=plan(m)); grime(m, ('cast',), 320, .6, .8, long=16); grime(m, ('sheet',), 80, .6); grime(m, ('hull',), 40, .7, .92); smooth(m); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand', cast='weathered'); m.write('cargill-grain-terminal', '495500_5461000')

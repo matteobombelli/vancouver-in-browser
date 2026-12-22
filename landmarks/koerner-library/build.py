@@ -4,7 +4,7 @@ import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
 from kit import smooth, ground, curtain, parapet, outlines, card
-m = Mesh(('granite', .85, 0, None), ('glass', .08, .45, None), ('metal', .4, .5, None), ('membrane', .9, 0, None), ('grass', .95, 0, None), ('warm', .6, 0, (.9, .72, .45)))
+m = Mesh(('granite', .85, 0, None), ('glass', .08, .45, None), ('metal', .4, .5, None), ('membrane', .9, 0, None), ('grass', .95, 0, None), ('warm', .6, 0, (.9, .72, .45)), ('hall', .08, .45, (.34, .36, .27)))
 C, HEAD = (481440.5, 5457129.6), 332; F = Frame(m, *C, HEAD)                       # u along the front (north-north-west), v out to the plaza
 GLASS, TEAL, MULL, STONE, STONE2, STEEL, ROOF = (62, 128, 140), (96, 168, 164), (168, 200, 196), (142, 142, 140), (122, 123, 124), (112, 118, 122), (150, 150, 146)
 G = lambda u, v: ground(*F.xy(u, v)); g = G(0, 13)
@@ -13,7 +13,7 @@ def edge(u0, v0, u1, v1):
     a, b = np.array(F.xy(u0, v0)), np.array(F.xy(u1, v1)); d = b-a; L = np.linalg.norm(d); d /= L; n = np.array([d[1], -d[0]])
     return (a, d, n, L) if n@((a+b)/2-np.array(C)) > 0 else (b, -d, -n, L)
 def glazed(u0, v0, u1, v1, z0, z1, bay, floors, fins=True):
-    a, d, n, L = edge(u0, v0, u1, v1); k = max(1, round(L/bay)); curtain(m, a, d, n, 0, L, z0, z1, GLASS, MULL, bay/3, [z0+(z1-z0)*(i+q)/floors for i in range(floors) for q in (.0, .28)], wide=.06, deep=.07)
+    a, d, n, L = edge(u0, v0, u1, v1); k = max(1, round(L/bay)); curtain(m, a, d, n, 0, L, z0, z1, GLASS, MULL, bay/3, [z0+(z1-z0)*(i+q)/floors for i in range(floors) for q in (.0, .28)], wide=.06, deep=.07, mat='hall')
     for i in range(floors): block(m, a, d, n, 0, L, z0+(z1-z0)*i/floors-.22, z0+(z1-z0)*i/floors+.22, .12, (92, 130, 134), 'metal')
     if fins:
         for t in np.linspace(.2, L-.2, k+1):                                          # steel masts in front of the glass, a glass blade on each
@@ -39,13 +39,13 @@ for s in (-1, 1):
     # the ends: ribbed grey metal with a rounded corner, a strip of glass in the middle
     for v0, v1, col in ((V0, -4.6, STEEL), (-4.6, .8, None), (.8, V1, STEEL)):
         a, d, n, L = edge(e, v0, e, v1)
-        if col is None: curtain(m, a, d, n, 0, L, Z1-3, Z2, GLASS, MULL, 1.8, list(np.arange(Z1-1, Z2, 2.1)))
+        if col is None: curtain(m, a, d, n, 0, L, Z1-3, Z2, GLASS, MULL, 1.8, list(np.arange(Z1-1, Z2, 2.1)), mat='hall')
         else:
             panel(m, a, d, n, 0, L, Z1-4, Z2, col, 'metal')
             for t in np.arange(.2, L, .45): block(m, a, d, n, t, t+.16, Z1-4, Z2, .08, (136, 142, 146), 'metal')
     r = [F.xy(u, v) for u, v in ((u0, V0), (u1, V0), (u1, V1+.5), (u0, V1+.5))]; prism(m, r, Z2, Z2+.45, (150, 158, 160), 'metal', topcol=ROOF, topmat='membrane'); m.quad(*[(*q, Z2) for q in r], (130, 138, 140), 'metal', (0, 0, -1))
-    t0, t1 = (8, 26.6) if s > 0 else (-25.4, -7); a, d, n, L = edge(t1, 3.2, t0, 3.2); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2]); a, d, n, L = edge(t0, V0+.6, t1, V0+.6); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2])
-    e = t1 if s > 0 else t0; a, d, n, L = edge(e, 3.2, e, V0+.6); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2])
+    t0, t1 = (8, 26.6) if s > 0 else (-25.4, -7); a, d, n, L = edge(t1, 3.2, t0, 3.2); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2], mat='hall'); a, d, n, L = edge(t0, V0+.6, t1, V0+.6); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2], mat='hall')
+    e = t1 if s > 0 else t0; a, d, n, L = edge(e, 3.2, e, V0+.6); curtain(m, a, d, n, 0, L, Z2, Z3-.5, GLASS, MULL, 1.6, [Z2+2.2], mat='hall')
     r = [F.xy(u, v) for u, v in ((t0-(1.6 if s < 0 else 0), V0), (t1+(1.6 if s > 0 else 0), V0), (t1+(1.6 if s > 0 else 0), 5.3), (t0-(1.6 if s < 0 else 0), 5.3))]
     prism(m, r, Z3-.45, Z3, STEEL, 'metal', topcol=ROOF, topmat='membrane'); m.quad(*[(*q, Z3-.45) for q in r], (120, 126, 128), 'metal', (0, 0, -1))
     F.box(*sorted((s*9.0, s*6.6)), V0-2, V1+1.3, g-1, Z3+.3, (104, 108, 112), 'metal', topcol=ROOF)            # solid piers beside the atrium
@@ -55,7 +55,7 @@ for s in (-1, 1):
 RAD, ZC = 9.6, 104.6; ang = np.linspace(-np.arcsin(6.9/RAD), np.arcsin(6.9/RAD), 13); arc = [(RAD*np.sin(t), ZC+RAD*np.cos(t)) for t in ang]
 for v, s in ((V1+.9, 1), (V0-2.6, -1)):
     for (u0, z0), (u1, z1) in zip(arc, arc[1:]):
-        m.quad(F.at(u0, v, Z1-(0 if s > 0 else 4)), F.at(u1, v, Z1-(0 if s > 0 else 4)), F.at(u1, v, z1), F.at(u0, v, z0), (88, 150, 156), 'glass', (*(F.v*s), 0))
+        m.quad(F.at(u0, v, Z1-(0 if s > 0 else 4)), F.at(u1, v, Z1-(0 if s > 0 else 4)), F.at(u1, v, z1), F.at(u0, v, z0), (88, 150, 156), 'hall', (*(F.v*s), 0))
         F.box(u0-.05, u0+.05, *sorted((v, v+s*.18)), Z1-(0 if s > 0 else 4), z0, MULL, 'metal', top=False)
     for z in np.arange(Z1+1.5, ZC+7, 1.55):
         w = min(6.9, np.sqrt(max(0, RAD**2-(z-ZC)**2)) if z > ZC else 6.9)

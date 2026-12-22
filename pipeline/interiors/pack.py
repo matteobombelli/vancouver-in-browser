@@ -77,7 +77,7 @@ def room(poly, others, run, c):
     """The largest rectangle behind the front l..r that stays in the building and out of the other rooms, and holds the door. -> (left, right, depth) or None. A door too near a corner loses up to 0.4 m on that side."""
     if not c['door']: return fit(poly, others, run, c, (c['q']-.6, c['q']+.6))
     a, b = c['door']; w = min(.4, (b-a-.85)/2)
-    return next((got for u, v in ((0, 0), (w, 0), (0, w), (w, w)) if (u+v < b-a-.8) and (got := fit(poly, others, run, c, (a+u, b-v)))), None)
+    return next((got for u, v in ((0, 0), (w, 0), (0, w), (w, w))[:1 if c['kind'] == 'house' else 4] if (u+v < b-a-.8) and (got := fit(poly, others, run, c, (a+u, b-v)))), None)
 def fit(poly, others, run, c, need):
     deep = SIZE[c['kind']][1]; l, r = min(c['l']+WALL+.02, need[0]-.05), max(c['r']-WALL-.02, need[1]+.05)
     q = np.append(np.arange(l, r-.1, STEP), r); d = np.arange(.2, deep+WALL, STEP); n = len(q)
@@ -87,12 +87,14 @@ def fit(poly, others, run, c, need):
         v = P-o; a, b = v@u, -(v@nn); free &= ~((a > l-WALL) & (a < r+WALL) & (b > -.1) & (b < dd+2*WALL))
     reach = np.where(free.all(1), len(d), (~free).argmax(1))*STEP; best = None
     i0, i1 = max(np.searchsorted(q, need[0], 'right')-1, 0), min(np.searchsorted(q, need[1]), n-1)   # the last place left of the door, the first right of it
+    glass = [(x0, x1) for f in run['faces'] if (win := run['win'].get(id(f))) for x0, x1, ok in zip(win['x']+win['lo']*win['B'], win['x']+win['hi']*win['B'], win['ok']) if ok]
+    cuts = np.array([any(x0+.1 < v < x1-.1 for x0, x1 in glass) for v in q])                          # a party wall that would meet a window
     left = np.minimum.accumulate(reach[:i1+1][::-1])[::-1]; right = np.minimum.accumulate(reach[i0:])
     for i in range(i0+1):
         for j in range(i1, n):
             dep = min(left[i], right[j-i0]); wide = q[j]-q[i]
             if dep < 2.2 or wide < 1.8: continue
-            s = wide*min(dep, deep*.6)+.15*wide*dep
+            s = (wide*min(dep, deep*.6)+.15*wide*dep)*(1-.3*cuts[i]-.3*cuts[j])
             if best is None or s > best[0]: best = (s, i, j, dep)
     if best is None: return None
     _, i, j, dep = best; rng = np.random.default_rng(c['seed']); dep = min(dep-.05, deep*rng.uniform(.75, 1.), max(rng.uniform(2.2, 2.6)*(q[j]-q[i]), 6.))   # deeper than that is a tunnel: the rest is back of house
@@ -193,10 +195,11 @@ def run(src):
         else: why['no way in'] = why.get('no way in', 0)+1; left.append((c['rank'], c['name'], c['kind'], 'no way in', c['b']-c['a'], r['b']-r['a'], False, *(r['o']+r['u']*c['q']))); continue
         if len(ks): ks = ks[(w['head'][ks] > floor+1.2) & (w['sill'][ks] < floor+2.4)]
         if len(ks): ks = np.arange(ks.min(), ks.max()+1)
+        if len(ks) and c['kind'] == 'house' and w['head'][ks].max()-floor > min(3.6, face['top']-floor-.1): ks = ks[:0]           # windows of the floor above the hall stay painted
         if not len(ks) and not d: continue
         top = face['top']; H = (float(np.median(w['top'][ks]))-.35 if len(ks) else min(top-.3, floor+3.2))-floor
         if len(ks): H = max(H, float(w['head'][ks].max())-floor+.06)
-        H = float(np.clip(min(H, top-floor-.08), 2.3, 7.)) if c['kind'] != 'house' else float(np.clip(min(H, top-floor-.05), 2.25, 2.9))
+        H = float(np.clip(min(H, top-floor-.08), 2.3, 7.)) if c['kind'] != 'house' else float(np.clip(min(H, top-floor-.05), 2.25, max(2.9, float(w['head'][ks].max())-floor+.06) if len(ks) else 2.9))
         if d and d['h'] > H: H = d['h']+.05
         rec = np.zeros((), REC); p = r['o']+r['u']*l; x, _, z = world(p[0], p[1], 0.); yaw = np.arctan2(r['n'][0], -r['n'][1])
         put = dict(x=(x-cx+PAD)*1000, z=(z-cz+PAD)*1000, y=(floor+10)*100, yaw=yaw/(2*np.pi)*65536 % 65536, w=W*100, d=deep*100, h=H/.03, kind=KINDS.index(c['kind']), seed=c['seed'], wall=rgb565(face['wall']), num=c['num'] if 0 < c['num'] < 65536 else 0)
@@ -214,8 +217,13 @@ def run(src):
             if w is None: continue
             xa, xb = w['x']+w['lo']*w['B'], w['x']+w['hi']*w['B']
             for key, at, side, near in (('sl', l, -1, l-row[i-1][1] if i else 9), ('sr', rr, 1, row[i+1][0]-rr if i+1 < len(row) else 9)):
-                cut = [(at-a if side < 0 else b-at) for a, b, ok in zip(xa, xb, w['ok']) if ok and a+.02 < at < b-.02]
-                if cut: out[k][key] = int(np.clip(round(100*(min(cut[0], near/2+.01) if near < 1.6 else min(cut[0], .3))), 0, 255))
+                cut = [(at-a, b-at)[::-side] for a, b, ok in zip(xa, xb, w['ok']) if ok and a+.02 < at < b-.02]     # how much of it lies outside, inside
+                if not cut: continue
+                beyond, within = cut[0]; q = out[k]; s = min(beyond, near/2+.01) if near < 1.6 else min(beyond, .3); q[key] = int(np.clip(round(100*s), 0, 255))
+                clear = not q['dkind'] or (q['dx']/100-q['dw']*.01 > within if side < 0 else q['dx']/100+q['dw']*.01 < rr-l-within)
+                if clear and within < .9 and within+s < 1 and q['n'] > 1 and (q['px']/100+q['lo']/250*q['pitch']/100 < .02 if side < 0 else q['px']/100+(q['n']-1+q['hi']/250)*q['pitch']/100 > rr-l-.02):   # a mere slit of glass inside: the pier takes that too
+                    q['n'] -= 1
+                    if side < 0: q['px'] += q['pitch']; q['y0'] += q['s0']; q['y1'] += q['s1']
     rec = np.array(out, REC) if out else np.zeros(0, REC); names_ = b''.join(blob)
     head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], pad=PAD, kinds=KINDS)
     size = parts.publish('interiors', src, rec.tobytes()+names_ if len(rec) else b'', head, dict(n=len(rec)))

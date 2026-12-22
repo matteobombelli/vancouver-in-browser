@@ -3,8 +3,8 @@ usage: python landmarks/neptune-terminals/build.py      (sheds from the map; rid
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, top, bar, gallery, heap, mapped, card
-m = Mesh(('sheet', .6, .1, None), ('coal', .95, 0, None), ('lamp', .5, 0, (1.0, .8, .5)), ('metal', .45, .4, None), ('cast', .9, 0, None), ('glass', .08, .4, None))
+from kit import plan, smooth, called, grime, ground, top, bar, gallery, heap, mapped, card
+m = Mesh(('hull', .6, .1, None), ('coal', .95, 0, None), ('lamp', .5, 0, (1.0, .8, .5)), ('sheet', .6, .1, None), ('metal', .45, .4, None), ('cast', .9, 0, None), ('glass', .08, .4, None))
 WHITE, GREY, ROOF, BLUE, YEL, COAL, CONC = (212, 212, 206), (166, 172, 174), (188, 190, 186), (58, 92, 134), (214, 172, 52), (38, 38, 40), (190, 187, 178)
 M = lambda x, y: (495960+x/2, 5461620-y/2)                      # places read off the half-metre height map
 # ---- the sheds: steep roofs nearly to the ground on low concrete walls, the feed conveyor house along the ridge
@@ -41,8 +41,8 @@ def tower(x, y, r, head=55.):
     if z-13 > g: [bar(m, T.at(u, v, g-.5), T.at(u, v, z-13), .3, BLUE, 'metal') for u in (-r+.4, r-.4) for v in (-r+.4, r-.4)]
 for t in ((30, 548, 4), (163, 604, 6, 30), (145, 638, 3.4), (760, 572, 7), (610, 724, 5.5), (482, 780, 3), (645, 856, 3.4), (778, 936, 5), (862, 700, 5), (1350, 66, 4.6), (1218, 422, 4.4), (1352, 480, 4.4), (1290, 562, 3)): tower(*t)
 for q in mapped((496231, 5461272), (496696, 5461430), (496625, 5461333)).values(): z = top(*q.centroid.coords[0], 6, 60) or 10; prism(m, np.asarray(q.exterior.coords)[:-1], ground(*q.centroid.coords[0])-1, z, WHITE, 'sheet', topcol=ROOF)
-for x, y in ((1203, 636), (1245, 606), (1226, 668), (1252, 656), (1270, 642), (1235, 685)): e, n = M(x, y); z = top(e, n, 3) or 14; m.tube((e, n, 3), (e, n, z), 4, 4, WHITE, 'cast', 14); m.tube((e, n, z), (e, n, z+1.6), 4.1, .6, GREY, 'sheet', 14, True)
+for x, y in ((1203, 636), (1245, 606), (1226, 668), (1252, 656), (1270, 642), (1235, 685)): e, n = M(x, y); z = top(e, n, 3) or 14; m.tube((e, n, 3), (e, n, z), 5.3, 5.3, WHITE, 'cast', 16); m.tube((e, n, z), (e, n, z+1.6), 5.4, .6, GREY, 'sheet', 14, True)
 # ---- ships of the day at both berths
 def berth(a, b, wide): a, b = np.array(a, float), np.array(b, float); d = (b-a)/np.hypot(*(b-a)); n = np.array([d[1], -d[0]])*wide/2; return [tuple(a+n), tuple(a-n), tuple(b-n), tuple(b+n)]
 ship(m, berth((495826, 5461312), M(262, 862), 36), (44, 48, 58), cargo=False, bow=1, low=8); ship(m, berth(M(312, 845), M(738, 1058), 36), (112, 42, 38), cargo=False, bow=-1, low=9)
-rep = mapped((496499, 5461451), (496478, 5461344), (496639, 5461466), (496231, 5461272), (496696, 5461430), (496625, 5461333)); card('neptune-terminals', 'Neptune Terminals', 496330, 5461350, 720, rep); smooth(m); smooth(m, 60, ('coal',), True); m.write('neptune-terminals', '496000_5461000')
+rep = mapped((496499, 5461451), (496478, 5461344), (496639, 5461466), (496231, 5461272), (496696, 5461430), (496625, 5461333), (496001, 5461339), (496034, 5461300), (496710, 5461439), (496573, 5461418)); card('neptune-terminals', 'Neptune Terminals', 496330, 5461350, 720, rep, covers=plan(m)); grime(m, ('cast', 'sheet'), 240, .8); grime(m, ('hull',), 70, .7, .92); smooth(m); smooth(m, 60, ('coal',), True); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand'); m.write('neptune-terminals', '496000_5461000')

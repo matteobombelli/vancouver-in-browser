@@ -4,7 +4,7 @@ import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
 from kit import smooth, ground, curtain, parapet, bar, mapped, card
-m = Mesh(('cast', .9, 0, None), ('metal', .45, .4, None), ('glass', .08, .4, None), ('lamp', .5, 0, (1.0, .92, .78)), ('board', .9, 0, None), ('bone', .7, 0, None), ('water', .1, 0, None), ('membrane', .9, 0, None))
+m = Mesh(('cast', .9, 0, None), ('metal', .45, .4, None), ('glass', .08, .4, None), ('lamp', .5, 0, (1.0, .92, .78)), ('board', .9, 0, (.085, .07, .05)), ('bone', .7, 0, (.42, .36, .25)), ('water', .1, 0, None), ('membrane', .9, 0, None))
 CONC, CONC2, WHITE, DARK, BONE, GLASS, ROOF, BAR = (182, 179, 170), (160, 157, 149), (226, 226, 221), (40, 42, 46), (222, 200, 158), (76, 96, 104), (196, 197, 193), (70, 74, 78)
 C = (481786.46, 5456764.1); F = Frame(m, *C, 332); g = 93.75
 # ---- the pavilion: concrete piers, clear bays, a thin white roof that reaches past them

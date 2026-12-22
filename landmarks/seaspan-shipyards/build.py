@@ -3,7 +3,7 @@ usage: python landmarks/seaspan-shipyards/build.py      (halls, gantry and hull 
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, bar, rail, curtain, mapped, card
+from kit import plan, smooth, called, grime, ground, bar, rail, curtain, mapped, card
 m = Mesh(('sheet', .6, .1, None), ('metal', .45, .4, None), ('blue', .5, .1, None), ('glass', .08, .4, None), ('membrane', .9, 0, None), ('lamp', .5, 0, (1.0, .94, .82)), ('cast', .9, 0, None), ('hull', .6, .1, None))
 WHITE, GREY, BLUE, BLUE2, DARK, ROOF, NAVY, RED = (212, 214, 212), (176, 181, 183), (32, 84, 156), (26, 66, 124), (58, 62, 68), (196, 199, 198), (136, 144, 150), (122, 44, 38)
 g = 3.6
@@ -56,4 +56,4 @@ for s in (-1, 1):                                                               
     for u in np.arange(-64, 40, 13): [bar(m, S.at(u, s*14.4, g), S.at(u, s*14.4, 20), .1, (200, 170, 70), 'metal') for _ in (0,)]
     for z in (8, 12, 16, 20): S.box(-66, 34, s*14.4-1 if s > 0 else s*14.4, s*14.4 if s > 0 else s*14.4+1, z, z+.15, (160, 150, 120), 'metal', bottom=True)
 C = np.array((492436., 5462448.)); [bar(m, (C[0]-2, C[1], 4), (C[0]+dx, C[1]+30, 42), .18, (214, 60, 44), 'metal') for dx in (-4, -2.6)]; Frame(m, C[0]-2, C[1]-3, 0).box(-5, 4, -1.8, 1.8, g+.6, g+3.4, (214, 60, 44), 'metal')                     # crawler crane by the stern
-rep = mapped((492240, 5462540), (492290, 5462540), (492345, 5462540), (492380, 5462530), (492430, 5462510), (492467, 5462572), (492500, 5462568), (492500, 5462419), inside=shapely.box(492400, 5462440, 492492, 5462615)); card('seaspan-shipyards', 'Seaspan Vancouver Shipyards', 492370, 5462540, 330, rep); smooth(m); m.write('seaspan-shipyards', '492000_5462500')
+rep = mapped((492240, 5462540), (492290, 5462540), (492345, 5462540), (492380, 5462530), (492430, 5462510), (492467, 5462572), (492500, 5462568), (492500, 5462419), inside=shapely.box(492400, 5462440, 492492, 5462615)); card('seaspan-shipyards', 'Seaspan Vancouver Shipyards', 492370, 5462540, 330, rep, covers=plan(m)+[[[492411, 5462450], [492450, 5462450], [492450, 5462602], [492411, 5462602]]]); grime(m, ('sheet',), 200, .7); grime(m, ('hull',), 40, .8, .92); grime(m, ('blue',), 60, .7, .92); smooth(m); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand'); m.write('seaspan-shipyards', '492000_5462500')

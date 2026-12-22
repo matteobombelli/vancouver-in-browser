@@ -3,7 +3,7 @@ usage: python landmarks/shipyards/build.py      (every roof, the crane and the p
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, local, curtain, rail, mapped, card
+from kit import plan, smooth, called, ground, local, curtain, rail, mapped, card
 m = Mesh(('mesh', .5, .35, None), ('glass', .08, .4, None), ('metal', .45, .4, None), ('sheet', .6, .1, None), ('membrane', .9, 0, None), ('red', .55, 0, None), ('yellow', .55, 0, None), ('cast', .9, 0, None), ('wood', .85, 0, None), ('warm', .6, 0, (1.0, .78, .46)), ('lamp', .5, 0, (1.0, .92, .76)))
 SILVER, SILVER2, GLASS, DARK, ROOF, CRIM, CREAM, CREAM2, RUST, YEL, CONC, WOOD = (186, 190, 192), (164, 169, 172), (70, 94, 104), (54, 58, 62), (156, 156, 151), (140, 34, 40), (206, 198, 182), (186, 178, 162), (126, 48, 40), (232, 184, 32), (170, 166, 158), (150, 112, 74)
 def sider(F):
@@ -86,10 +86,17 @@ for v in (-1.8, 1.8): m.tube(K.at(1.5, v, 23), K.at(-2.6, v*.4, 31), .16, .12, Y
 m.tube(K.at(-2.6, -.8, 31), K.at(-2.6, .8, 31), .2, .2, YEL, 'yellow', 6)
 for v in (-.5, .5): m.tube(K.at(-2.6, v, 31), jib(.97, v, .8), .035, .035, DARK, 'metal', 3); m.tube(K.at(-2.6, v, 31), jib(.6, v, 1.2), .035, .035, DARK, 'metal', 3)
 tip = jib(1, 0, 0); m.tube(tip, (tip[0], tip[1], 20), .03, .03, DARK, 'metal', 3); K_ = (tip[0], tip[1]); m.tube((*K_, 20), (*K_, 18.6), .35, .25, YEL, 'yellow', 8, True); m.tube((*K_, 18.6), (*K_, 17.6), .1, .1, DARK, 'metal', 6)
-# ---- the pier: rails, lamp posts and the glass-roofed shelter on its deck
-Q = Frame(m, 494226, 5461814, 213.6); z = 3.75
-for v in (-9.2, 9.2): rail(m, [(*Q.xy(u, v), z) for u in (0, 60, 120, 186)], (150, 156, 160), 'metal', 1.1, 2.4, 3)
-for u in np.arange(12, 186, 18.):
-    for v in (-8.2, 8.2): p = Q.xy(u, v); m.tube((*p, z), (*p, z+5.2), .08, .06, DARK, 'metal', 6); m.tube((*p, z+5.2), (*p, z+5.6), .2, .28, (255, 236, 200), 'lamp', 8, True)
-H_ = Frame(m, 494228.5, 5461808, 33.6); H_.box(-6, 6, -2.4, 2.4, 6.6, 6.8, (96, 128, 140), 'glass', bottom=True); [m.tube(H_.at(u, v, z), H_.at(u, v, 6.6), .09, .09, RUST, 'red', 6) for u in (-5.6, 0, 5.6) for v in (-2.1, 2.1)]; H_.box(-5.6, 5.6, -.3, .3, z, z+.45, WOOD, 'wood')
-rep = mapped(P.xy(0, 0), A.xy(0, 0), A2.xy(0, 0), S.xy(0, 0), S.xy(30, 14), S.xy(30, -15)); card('shipyards', 'The Shipyards and Polygon Gallery', 494195, 5461890, 260, {k: v for k, v in rep.items() if v.area < 4000}); smooth(m); m.write('shipyards', '493500_5461500')
+# ---- the Burrard Dry Dock Pier: deck, gangway, rails, lamps and the glass-roofed shelter, all where the scan has them (shoreworks draws no deck this high above the water)
+Q = Frame(m, 494226, 5461814, 213.6); z = 3.49; TIMBER, SIDE, PILE = (158, 146, 128), (120, 110, 98), (92, 84, 74)
+for u0, u1, v0, v1 in ((-6.1, 183.3, -8.0, 7.9), (-28.7, -6.1, -3.2, 2.8)):
+    r = [Q.xy(u0, v0), Q.xy(u1, v0), Q.xy(u1, v1), Q.xy(u0, v1)]; prism(m, r, z-.6, z, SIDE, 'wood', topcol=TIMBER, topmat='wood'); m.quad(*[(*q, z-.6) for q in r], SIDE, 'wood', (0, 0, -1))
+for u in np.arange(-4, 183, 6.2):
+    for v in (-7, -2.4, 2.4, 7): m.tube(Q.at(u, v, -3), Q.at(u, v, z-.5), .24, .24, PILE, 'wood', 7)
+for u in (-25, -16): [m.tube(Q.at(u, v, -3), Q.at(u, v, z-.5), .24, .24, PILE, 'wood', 7) for v in (-2.6, 2.2)]
+for way in ([(-28.5, 2.6), (-6, 2.6), (-6, 7.7), (183.1, 7.7), (183.1, -7.8), (-6, -7.8), (-6, -3.0), (-28.5, -3.0)],): rail(m, [(*Q.xy(u, v), z) for u, v in way], (150, 156, 160), 'metal', 1.1, 2.4, 3)
+for u in np.arange(20, 180, 18.):
+    for v in (-7.2, 7.1): p = Q.xy(u, v); m.tube((*p, z), (*p, z+5.2), .08, .06, DARK, 'metal', 6); m.tube((*p, z+5.2), (*p, z+5.6), .2, .28, (255, 236, 200), 'lamp', 8, True)
+Q.box(-3.0, 11.0, -8.0, -2.8, 9.45, 9.65, (96, 128, 140), 'glass', bottom=True); [m.tube(Q.at(u, v, z), Q.at(u, v, 9.45), .11, .11, RUST, 'red', 6) for u in (-2.6, 4, 10.6) for v in (-7.5, -3.2)]
+for v in (-7.5, -3.2): m.tube(Q.at(-2.8, v, 9.38), Q.at(10.8, v, 9.38), .1, .1, RUST, 'red', 6)
+Q.box(-1.6, 9.6, -5.6, -5.0, z, z+.45, WOOD, 'wood')
+rep = mapped(P.xy(0, 0), A.xy(0, 0), A2.xy(0, 0), S.xy(0, 0), S.xy(30, 14), S.xy(30, -15)); card('shipyards', 'The Shipyards and Polygon Gallery', 494195, 5461890, 260, {k: v for k, v in rep.items() if v.area < 4000}, covers=plan(m)); smooth(m); called(m, metal='steel', sheet='metal'); m.write('shipyards', '493500_5461500')

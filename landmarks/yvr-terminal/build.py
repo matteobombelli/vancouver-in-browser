@@ -10,7 +10,7 @@ from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from pipeline.common.scan import read
 E0, N0, E1, N1, R = 486440, 5448620, 487420, 5449660, .5; TILE = '486000_5448000'
-MATS = [('glass', .12, .35, None), ('metal', .42, .4, None), ('cast', .9, 0, None), ('membrane', .92, 0, None), ('grass', 1, 0, None), ('lamp', .5, 0, (1.3, 1.2, 1.0)), ('asphalt', .95, 0, None), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('metal', .55, .1, None)]; RIBS = 9      # the second metal is profiled sheet
+MATS = [('glass', .12, .35, None), ('metal', .42, .4, None), ('cast', .9, 0, None), ('membrane', .92, 0, None), ('grass', 1, 0, None), ('lamp', .5, 0, (1.3, 1.2, 1.0)), ('asphalt', .95, 0, None), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('metal', .55, .1, None), ('glass', .12, .35, (.2, .165, .11)), ('glass', .12, .35, (.42, .36, .25))]; RIBS, HALL, LINE = 9, 10, 11      # the second metal is profiled sheet; two glasses of public halls lit all night: the hall, and brighter under its ceiling
 GLASS, GREEN, FRAME, WHITE, PANEL, SOFFIT, CAST, DARK, ROOF, LOWROOF, DOOR = (52, 64, 72), (66, 84, 90), (186, 190, 192), (222, 224, 223), (176, 183, 187), (200, 200, 195), (158, 157, 152), (44, 47, 50), (172, 174, 172), (146, 149, 148), (92, 98, 102)
 
 def surface():
@@ -47,9 +47,10 @@ def terraces(outline, least=14):
             if q.geom_type == 'Polygon' and q.area > 6: out.append((q.simplify(.25), hz[k]))
     return out
 
-def curtain(m, a, d, n, t0, t1, z0, z1, glass, bar, bay=3.6, rows=(), wide=.12, deep=.2, out=0.):
+def curtain(m, a, d, n, t0, t1, z0, z1, glass, bar, bay=3.6, rows=(), wide=.12, deep=.2, out=0., hall=True):
     """A glass wall with uprights of a V section and flat cross bars: few triangles, still deep when seen along the wall."""
-    A = lambda t, o, z: (*(a+d*t+n*o), z); N = (*n, 0); m.quad(A(t0, out, z0), A(t1, out, z0), A(t1, out, z1), A(t0, out, z1), glass, 'glass', N); k = max(1, int(round((t1-t0)/bay)))
+    A = lambda t, o, z: (*(a+d*t+n*o), z); N = (*n, 0); c = z0+(z1-z0)*.72; k = max(1, int(round((t1-t0)/bay)))
+    for u, v, k_ in ((z0, c, HALL), (c, z1, LINE)) if hall else ((z0, z1, 'glass'),): m.quad(A(t0, out, u), A(t1, out, u), A(t1, out, v), A(t0, out, v), glass, k_, N)
     for t in np.linspace(t0+wide/2, t1-wide/2, k+1):
         for s in (-1, 1): m.quad(A(t+s*wide/2, out, z0), A(t, out+deep, z0), A(t, out+deep, z1), A(t+s*wide/2, out, z1), bar, 'metal', (*(d*s+n*.3), 0))
     for z in rows: m.quad(A(t0, out+.06, z-.05), A(t1, out+.06, z-.05), A(t1, out+.06, z+.05), A(t0, out+.06, z+.05), bar, 'metal', N)
@@ -58,7 +59,8 @@ FONT = {k: [np.array(l.split(), float).reshape(-1, 2) for l in v.split('|')] for
 def wide(text, size): return sum(.45 if c == ' ' else .4 if c in 'I.' else .84 for c in text)*size
 def words(m, text, at, d, n, z, size, col=(240, 240, 236), mat='lamp', out=.05):
     """Capital letters centred on a wall point `at` (map), reading along d, facing n."""
-    x = -wide(text, size)/2+.1*size; w = .075*size; P = lambda u, v: (*(at+d*u+n*out), z+v)
+    x = -wide(text, size)/2+.1*size; w = .075*size; d = np.array([-n[1], n[0]]);      # whatever way the wall runs, it reads from left to right
+    P = lambda u, v: (*(at+d*u+n*out), z+v)
     for c in text:
         for l in FONT.get(c, ()):
             for p, q in zip(l[:-1], l[1:]): t = (q-p)/np.hypot(*(q-p)); o = np.array([-t[1], t[0]])*w; p, q = p*size-t*w*.8, q*size+t*w*.8; m.quad(*[P(x+u, v) for u, v in (p-o, q-o, q+o, p+o)], col, mat, (*n, 0))
@@ -72,10 +74,10 @@ def facade(m, a, d, n, L, foot, z, low, rng):
     N = (*n, 0); A = lambda t, h, o=0.: (*(a+d*t+n*o), h); mid = a+d*L/2; land = LAND.contains(Point(mid+n*5)); band = 1.0 if z-foot > 3 else .5
     def flat(t0, t1, z0, z1, col, mat, o=0.): m.quad(A(t0, z0, o), A(t1, z0, o), A(t1, z1, o), A(t0, z1, o), col, mat, N)
     if z-foot < 2.6 or L < 1.2: flat(0, L, foot, z, PANEL, 'metal'); return
-    if not low: h = min(foot+.9, z-1.6); flat(0, L, foot, h, PANEL, 'metal'); curtain(m, a, d, n, 0, L, h, z-band, GLASS, FRAME, 4); flat(0, L, z-band, z, WHITE, 'metal'); return
+    if not low: h = min(foot+.9, z-1.6); flat(0, L, foot, h, PANEL, 'metal'); curtain(m, a, d, n, 0, L, h, z-band, GLASS, FRAME, 5, hall=False); flat(0, L, z-band, z, WHITE, 'metal'); return
     g = foot+.6
     if land and z > 13:
-        curtain(m, a, d, n, 0, L, foot, 7.6, GREEN, FRAME, 3.4, (g+2.6,)); flat(0, L, 7.6, 9.9, PANEL, 'metal', .02); curtain(m, a, d, n, 0, L, 9.9, z-band, GREEN, FRAME, 3.4, (12.4,)); flat(0, L, z-band, z, WHITE, 'metal'); return
+        curtain(m, a, d, n, 0, L, foot, 7.6, GREEN, FRAME, 4., (g+2.6,)); flat(0, L, 7.6, 9.9, PANEL, 'metal', .02); curtain(m, a, d, n, 0, L, 9.9, z-band, GREEN, FRAME, 4., (12.4,)); flat(0, L, z-band, z, WHITE, 'metal'); m.quad(A(.2, z-.08, .5), A(L-.2, z-.08, .5), A(L-.2, z-.08, .62), A(.2, z-.08, .62), (255, 246, 230), 'lamp', (0, 0, -1)); return
     base = g+(4.9 if z > 11 else 1.2 if z < 7 else 3.6); flat(0, L, foot, base, CAST, 'cast')
     if z > 9:
         for k in range(int(L//8)):
@@ -83,14 +85,14 @@ def facade(m, a, d, n, L, foot, z, low, rng):
             if u < .55: w, h = (2.1, 4.2) if u < .3 else (.6, 2.2); flat(t-w, t+w, g, g+h, DOOR if u < .42 else DARK, 'metal', .06)
             elif u < .8: flat(t-1.4, t+1.4, g+2.2, g+3.3, DARK, 'glass', .05)
     if z > 11.5: flat(0, L, base, base+.35, WHITE, 'metal', .12); m.quad(A(0, base+.35, 0), A(L, base+.35, 0), A(L, base+.35, .12), A(0, base+.35, .12), WHITE, 'metal', (0, 0, 1))
-    if z-band-base > 1.2: curtain(m, a, d, n, 0, L, base+.3, z-band, GLASS, FRAME, 3.8, ((base+z)/2+.5,) if z-base > 6 else ())
+    if z-band-base > 1.2: curtain(m, a, d, n, 0, L, base+.3, z-band, GLASS, FRAME, 4.8, ((base+z)/2+.5,) if z-base > 6 else ())
     flat(0, L, z-band, z, WHITE, 'metal')
 
 def shell(m, parts, rng):
     """Roofs with an edge that stands out, and walls below, set back from it."""
     S = [p for p, _ in parts]; tree = shapely.STRtree(S)
     for i, (poly, z) in enumerate(parts):
-        ov = eaves(z); q = shapely.geometry.polygon.orient(poly); col = ROOF if z > 14 else LOWROOF; m.cap(q, z, col, 'membrane'); inner = q.buffer(-ov, join_style='mitre')
+        ov = eaves(z); q = shapely.geometry.polygon.orient(poly); col = ROOF if z > 14 else LOWROOF; m.cap(q, z, col, 'membrane'); inner = shapely.union_all([S[k] for k in tree.query(q.buffer(.1), predicate='intersects') if k == i or parts[k][1] >= z-.4]).buffer(.02, join_style='mitre').buffer(-ov, join_style='mitre').intersection(q)
         def beside(p, own=i): return max((parts[k][1] for k in tree.query(Point(p), predicate='intersects') if k != own), default=None)
         for r in (q.exterior, *q.interiors):                            # white edge of the roof, and its underside
             C = np.array(r.coords)
@@ -164,7 +166,7 @@ def tunnel(m, a, b, za, zb, w, h, sides, glazed, ends=True):
     m.quad(P(a, za, -1, h), P(b, zb, -1, h), P(b, zb, 1, h), P(a, za, 1, h), (204, 206, 205), 'membrane', (0, 0, 1)); m.quad(P(a, za, -1, 0), P(b, zb, -1, 0), P(b, zb, 1, 0), P(a, za, 1, 0), (120, 124, 126), 'metal', (0, 0, -1))
     for s in (-1, 1):
         q = lambda u0, u1, col, mat, o=0.: m.quad(*[(*(np.array(p[:2])+n*s*o), p[2]) for p in (P(a, za, s, u0), P(b, zb, s, u0), P(b, zb, s, u1), P(a, za, s, u1))], col, mat, (*(n*s), 0))
-        if glazed: q(0, .7, sides, 'metal'); q(.7, h-.35, GLASS, 'glass'); q(h-.35, h, sides, 'metal'); [m.quad(*[(*(np.array(P(a+d*t, za+(zb-za)*t/L, s, u)[:2])+n*s*.04), P(a+d*t, za+(zb-za)*t/L, s, u)[2]) for t, u in ((t0-.06, .7), (t0+.06, .7), (t0+.06, h-.35), (t0-.06, h-.35))], FRAME, 'metal', (*(n*s), 0)) for t0 in np.arange(1.5, L, 3.2)]
+        if glazed: q(0, .7, sides, 'metal'); q(.7, h-.35, GLASS, HALL); q(h-.35, h, sides, 'metal'); [m.quad(*[(*(np.array(P(a+d*t, za+(zb-za)*t/L, s, u)[:2])+n*s*.04), P(a+d*t, za+(zb-za)*t/L, s, u)[2]) for t, u in ((t0-.06, .7), (t0+.06, .7), (t0+.06, h-.35), (t0-.06, h-.35))], FRAME, 'metal', (*(n*s), 0)) for t0 in np.arange(2, L, 4.6)]
         else:
             q(0, h, sides, RIBS); q(h-.3, h, FRAME, 'metal', .06); q(0, .3, FRAME, 'metal', .06)
     if ends:
@@ -175,17 +177,17 @@ def bridges(m):
         for a, b in zip(q[:-1], q[1:]):
             z = max(top(*((a+b)/2), 1.5), 8.6)
             tunnel(m, a, b, z-3.2, z-3.2, 3.4, 3.2, PANEL, True); L = np.hypot(*(b-a))
-            for t in np.arange(4, L, 11): p = a+(b-a)*t/L; m.tube((*p, ground(*p)-.3), (*p, z-3.2), .38, .38, CAST, 'cast', 8)
-        m.tube((*q[-1], ground(*q[-1])-.3), (*q[-1], z-3.3), .5, .5, CAST, 'cast', 10); m.tube((*q[-1], z-3.4), (*q[-1], z+.15), 2.6, 2.6, PANEL, 'metal', 14, True)
+            for t in np.arange(5, L, 16): p = a+(b-a)*t/L; m.tube((*p, ground(*p)-.3), (*p, z-3.2), .38, .38, CAST, 'cast', 6)
+        m.tube((*q[-1], ground(*q[-1])-.3), (*q[-1], z-3.3), .5, .5, CAST, 'cast', 6); m.tube((*q[-1], z-3.4), (*q[-1], z+.15), 2.6, 2.6, PANEL, 'metal', 10, True)
     for l in MOVING:
         q = [AT(p) for p in l]; zs = [np.clip(top(*(p+(o-p)*min(2.5/np.hypot(*(o-p)), .4)), .75, np.max), 7.2, 11.2) for p, o in zip(q, [*q[1:], q[-2]])]
         if len(q) == 3: L0 = np.hypot(*(q[1]-q[0])); tunnel(m, q[0], q[1], zs[0]-3, zs[1]-3, 3., 2.9, PANEL, True, False)
         a, b, za, zb = q[-2], q[-1], zs[-2]-3, zs[-1]-3.1; g = ground(*a); d = (b-a)/np.hypot(*(b-a)); L = np.hypot(*(b-a)); n = np.array([d[1], -d[0]])
-        m.tube((*a, g-.3), (*a, za), .45, .45, CAST, 'cast', 8); m.tube((*a, za-.15), (*a, za+3.15), 2.05, 2.05, WHITE, 'metal', 12, True)
+        m.tube((*a, g-.3), (*a, za), .45, .45, CAST, 'cast', 6); m.tube((*a, za-.15), (*a, za+3.15), 2.05, 2.05, WHITE, 'metal', 8, True)
         z = lambda t: za+(zb-za)*t/L; k = .52*L; tunnel(m, a+d*1.6, a+d*(k+1), z(1.6)+.12, z(k+1)+.12, 2.7, 2.6, (206, 209, 210), False); tunnel(m, a+d*k, b-d*1.4, z(k), z(L-1.4), 3.1, 2.95, (214, 217, 217), False)
         c = b-d*3.2; zc = z(L-3.2); gc = ground(*c)                                                        # wheels under the outer part; the cab at its end
-        for s in (-1, 1): m.tube((*(c-d*3+n*s*1.35), gc+.7), (*(c-d*3+n*s*1.35), zc+2.4), .16, .16, (120, 125, 128), 'metal', 4); m.tube((*(c-d*3+n*s*.6-d*0), gc+.5), (*(c-d*3+n*s*1.1), gc+.5), .5, .5, (34, 35, 37), 'cast', 10, True)
-        m.tube((*(c-d*3-n*1.5), gc+.75), (*(c-d*3+n*1.5), gc+.75), .2, .2, (120, 125, 128), 'metal', 4); m.tube((*(b-d*.9), zb-.15), (*(b-d*.9), zb+3.0), 1.95, 1.95, WHITE, 'metal', 10, True); m.quad(*[(*(b+d*1.02+n*s), h) for s, h in ((-1.3, zb), (1.3, zb), (1.3, zb+2.6), (-1.3, zb+2.6))], DARK, 'metal', (*d, 0))
+        for s in (-1, 1): m.tube((*(c-d*3+n*s*1.35), gc+.7), (*(c-d*3+n*s*1.35), zc+2.4), .16, .16, (120, 125, 128), 'metal', 4); m.tube((*(c-d*3+n*s*.6-d*0), gc+.5), (*(c-d*3+n*s*1.1), gc+.5), .5, .5, (34, 35, 37), 'cast', 7, True)
+        m.tube((*(c-d*3-n*1.5), gc+.75), (*(c-d*3+n*1.5), gc+.75), .2, .2, (120, 125, 128), 'metal', 4); m.tube((*(b-d*.9), zb-.15), (*(b-d*.9), zb+3.0), 1.95, 1.95, WHITE, 'metal', 8, True); m.quad(*[(*(b+d*1.02+n*s), h) for s, h in ((-1.3, zb), (1.3, zb), (1.3, zb+2.6), (-1.3, zb+2.6))], DARK, 'metal', (*d, 0))
 
 def tower(m, c=(487010.1, 5449140.3), z0=17., N=36):
     c = np.array(c); t = np.arange(N+1)*2*np.pi/N; D = np.c_[np.cos(t), np.sin(t)]
@@ -262,6 +264,18 @@ def departures(m, F, mall):
             m.quad(A(-w, 3.4, 3.1), A(w, 3.4, 3.1), A(w, 3.4, 3.95), A(-w, 3.4, 3.95), (40, 46, 52), 'metal', (*n, 0)); [m.quad(A(s*w, 0, 3.1), A(s*w, 3.4, 3.1), A(s*w, 3.4, 3.95), A(s*w, 0, 3.95), (40, 46, 52), 'metal', (*(d*s), 0)) for s in (-1, 1)]; words(m, txt, p+n*3.4, read_, n, z+3.22, .6)
             m.quad(A(-w+.5, 1.2, 3.08), A(w-.5, 1.2, 3.08), A(w-.5, 1.5, 3.08), A(-w+.5, 1.5, 3.08), (255, 244, 224), 'lamp', (0, 0, -1))
 
+def stands():
+    """Plans of the aprons without the real buildings on them, in pieces without holes: what the scan shows there and the map does not is aircraft, bridges and vehicles."""
+    g = gpd.read_parquet(ROOT/'data/work/vec/osm_infrastructure.parquet', columns=['class', 'geometry']); g = g[g['class'].isin(['apron', 'taxiway']) & g.geom_type.isin(['Polygon', 'MultiPolygon'])].cx[484000:489500, 5447000:5451000]; q = shapely.union_all(shapely.force_2d(g.geometry.make_valid().values)).buffer(9).buffer(-1); b = q.bounds
+    h = gpd.read_parquet(ROOT/'data/work/vec/osm_buildings.parquet', columns=['geometry']).cx[b[0]:b[2], b[1]:b[3]]; q = q.difference(shapely.union_all(shapely.force_2d(h.geometry.make_valid().values)).buffer(1.5, join_style='mitre')).simplify(.8); out = []
+    def cut(p, s):
+        for c in shapely.get_parts(shapely.intersection(p, [box(x, y, x+s, y+s) for x in np.arange(p.bounds[0], p.bounds[2], s) for y in np.arange(p.bounds[1], p.bounds[3], s)])):
+            for r in shapely.get_parts(c):
+                if r.geom_type != 'Polygon' or r.area < 12: continue
+                if r.interiors and s > 10: cut(r, s/2)
+                elif not r.interiors: out.append([[round(x, 1), round(y, 1)] for x, y in r.exterior.coords[:-1]])
+    cut(q, 160.); return out
+
 def terminal():
     rng = np.random.default_rng(7); m = Mesh(*MATS); F = shapely.union_all([byid('c06dce74'), byid('81e52e20')]).buffer(.3); F = F.buffer(-2.9).buffer(3.1, join_style='mitre').intersection(F); F = shapely.union_all([p for p in shapely.get_parts(F) if p.area > 60])
     ring = lambda x, y, a, b, turn, k=40: shapely.affinity.rotate(shapely.affinity.scale(Point(x, y).buffer(1, quad_segs=k//4), a, b), turn)
@@ -273,6 +287,6 @@ def terminal():
         half = hall.buffer(1.0).intersection(shapely.affinity.rotate(box(486900, 5449450.5, 487060, 5449540), turn-14, (486975.5, 5449450.5))); sheet(m, half, 7, WHITE, 'metal', .8, 3)
     sheet(m, lens, 4, (208, 212, 212), 'metal', .7, 2)
     bridges(m); tower(m); hotel(m, H_.buffer(-.4), 19.4); departures(m, F, None)
-    print({n: len(t) for n, t in zip(m.name, m.T)}); m.write('yvr-terminal', TILE); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(F.buffer(1)).area > .5*v.area], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])])
+    print({n: len(t) for n, t in zip(m.name, m.T)}); m.write('yvr-terminal', TILE); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(F.buffer(1)).area > .5*v.area], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands())
 
 if __name__ == '__main__': terminal()

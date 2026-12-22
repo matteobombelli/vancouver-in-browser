@@ -2,11 +2,11 @@
 All coordinates are metres from the source tile's SW corner."""
 import numpy as np, pandas as pd, geopandas as gpd, shapely
 from shapely import LineString, Point
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import median_filter
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import RAW, WORK, SRC, parse
-from pipeline.terrain.pack import dtm
+from pipeline.common.ground import Ground
 from pipeline.ground.paint import HALF
 from pipeline.water.mask import masks
 
@@ -18,8 +18,7 @@ class Scene:
     def __init__(s, src):
         s.src = src; s.e0, s.n0 = parse(src); a = scan_read(src, MARGIN, only=(0, 1, 2)); k = a.number_of_returns <= 1
         s.P = np.c_[a.x-s.e0, a.y-s.n0, a.z][k]; s.tree = shapely.STRtree(shapely.points(s.P[:, :2]))
-        # the terrain mesh's own surface: 2.5 m grid, split SW-NE, never below 0.45
-        a = np.arange(601)*2.5; X, Y = np.meshgrid(a, a); s.H = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45)
+        s.G = Ground(src)
         s.water = masks(src)[0]
         box = shapely.box(s.e0-MARGIN, s.n0-MARGIN, s.e0+SRC+MARGIN, s.n0+SRC+MARGIN)
         def load(name):
@@ -38,10 +37,7 @@ class Scene:
         inf = load('osm_infrastructure'); inf = inf[inf['class'].isin(['bridge', 'viaduct'])]; tag = inf.source_tags.fillna('').astype(str)
         s.indoor = shapely.union_all(inf.geometry[tag.str.contains('"indoor": "yes"|"min_height"')].values).buffer(4)
 
-    def terrain(s, xy):
-        u = np.clip(xy[:, 0]/2.5, 0, 600-1e-9); v = np.clip(xy[:, 1]/2.5, 0, 600-1e-9); j, i = u.astype(int), v.astype(int); u, v = u-j, v-i; H = s.H
-        a, b, c, d = H[i, j], H[i, j+1], H[i+1, j+1], H[i+1, j]
-        return np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v)
+    def terrain(s, xy): return s.G(xy+[s.e0, s.n0])
 
     def wet(s, xy): i = np.clip(xy.round().astype(int), 0, SRC); return s.water[i[:, 1], i[:, 0]]
 
@@ -66,17 +62,28 @@ def modes(z):
         m = z[i:i+n[i]]; out.append((float(np.median(m)), int(n[i]))); z = z[(z < m[0]-.4) | (z > m[-1]+.4)]
     return out
 
-def viterbi(C, d, floor):
-    """Cheapest smooth path through the per-node candidate heights."""
+def viterbi(C, d, floor, slope=.12, stiff=6., slack=.15):
+    """Cheapest smooth path through the per-node candidate heights; steeper than `slope` costs `stiff` a metre."""
     states = [np.array([m for m, c in cs if m > g-.6] + [g]) for cs, g in zip(C, floor)]
     unary = [np.r_[[1-min(c, 15)/15 for m, c in cs if m > g-.6], 1.4] for cs, g in zip(C, floor)]
     cost, back = unary[0], []
     for k in range(1, len(C)):
-        dz = np.abs(states[k][None, :]-states[k-1][:, None]); ds = d[k]-d[k-1]; T = cost[:, None]+dz*.6+6*np.maximum(dz-.12*ds-.15, 0)
+        dz = np.abs(states[k][None, :]-states[k-1][:, None]); ds = d[k]-d[k-1]; T = cost[:, None]+dz*.6+stiff*np.maximum(dz-slope*ds-slack, 0)
         back.append(T.argmin(0)); cost = T.min(0)+unary[k]
     j = int(cost.argmin()); path = [j]
     for b in back[::-1]: j = int(b[j]); path.append(j)
     path = path[::-1]; return np.array([s[j] for s, j in zip(states, path)]), np.array([j < len(s)-1 for s, j in zip(states, path)])
+
+def track_height(C, d, p, gz):
+    """The same for a guideway: it climbs 7 % at most, so station roofs and trains are not taken for it; where nothing was scanned (beyond the margin, under a roof) it goes straight on."""
+    k = np.flatnonzero(((p > -MARGIN+3) & (p < SRC+MARGIN-3)).all(1))
+    if len(k) < 3: return gz.copy(), np.zeros(len(d), bool)
+    C = [C[i] for i in k]; have = np.array([bool(c) for c in C])
+    if have.any():
+        v = np.interp(d[k], d[k][have], [max(c, key=lambda q: q[1])[0] for c in C if c]); long = median_filter(v, min(2*int(110/max(d[1]-d[0], .1))+1, len(v)), mode='nearest')
+        C = [[q for q in c if abs(q[0]-l) < 2.5] for c, l in zip(C, long)]
+        C = [(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(C, long)]
+    z, seen = viterbi(C, d[k], gz[k], .06, 25., .03); out = np.interp(d, d[k], z); s = np.zeros(len(d), bool); s[k] = seen & have; return out, s
 
 def smooth(z, w, pins, lam=60.):
     """Least squares on (data, curvature), Huber weights; pins = {node: height} held exactly."""
@@ -133,7 +140,7 @@ def unmapped(S, taken):
                 for m, k in modes(z):
                     if np.histogram(off[np.abs(z-m) < .3], 8, (-w, w))[0].astype(bool).mean() > .7: c.append((m, k))
                 C.append(c)
-            z, seen = viterbi(C, d, gz); high = seen & (z-gz > 2.5) & ~shapely.contains_xy(S.fp, p[:, 0], p[:, 1])
+            z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz); high = seen & (z-gz > 2.5) & ~shapely.contains_xy(S.fp, p[:, 0], p[:, 1])
             if high.sum() < 5: continue
             # walk out from each high run while the surface is continuous; it must reach the ground
             ok = np.r_[np.abs(np.diff(z)) < .12*np.diff(d)+.25, False]; k = 0
@@ -151,17 +158,17 @@ def fit(S, cls, line, marked, done):
     """-> deck record, or None where a building already draws it."""
     d, p, t, n = frame(line)
     covered = shapely.contains_xy(S.fp, p[:, 0], p[:, 1])
-    if covered.mean() > .6: return None
+    if covered.mean() > .6 and cls != 'rail': return None              # a guideway runs through its stations, under their roofs
     gz = S.terrain(p); W0 = WIDTH[cls]; enclosed = shapely.intersection(line, S.indoor).length > .4*line.length
     half = min(W0/2, 3.5); W = window(S, p, t, n, half if not enclosed else 2.)
-    C = [modes(z) for _, z in W]; z, seen = viterbi(C, d, gz)
+    C = [modes(z) for _, z in W]; z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz)
     # ends: join a deck already fitted, else the ground if the scan says the deck comes down to it
     pins, ends = {}, []
     for k, inner in ((0, min(2, len(d)-1)), (len(d)-1, max(len(d)-3, 0))):
         q = Point(p[k]); joint = [o for o in done if o['line'].distance(q) < 1.]
         near = z[min(k, inner):max(k, inner)+1][seen[min(k, inner):max(k, inner)+1]]
         if joint: o = joint[0]; pins[k] = float(np.interp(o['line'].project(q), o['d'], o['z'])); ends.append('joint')
-        elif covered[k]: ends.append('building')
+        elif covered[k] and cls != 'rail': ends.append('building')
         elif not S.wet(p[k:k+1])[0] and (not len(near) or np.median(near)-gz[k] < 1.5) and not enclosed: pins[k] = float(gz[k])+.03; ends.append('ground')
         else: ends.append('open')
     target, weight = z.copy(), np.zeros(len(d))

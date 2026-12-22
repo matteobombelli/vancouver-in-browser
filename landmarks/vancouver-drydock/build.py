@@ -3,7 +3,7 @@ usage: python landmarks/vancouver-drydock/build.py      (docks, hall and cranes 
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, bar, rail, mapped, card
+from kit import plan, smooth, called, grime, ground, bar, rail, mapped, card
 m = Mesh(('sheet', .6, .1, None), ('hull', .6, .1, None), ('lamp', .5, 0, (1.0, .94, .82)), ('metal', .45, .4, None), ('glass', .08, .4, None), ('blue', .5, .1, None), ('board', .9, 0, None))
 STEEL, STEEL2, DECK, WHITE, BLUE, RED, YEL, DARK, ROOF = (92, 102, 112), (76, 86, 96), (104, 98, 92), (214, 215, 212), (36, 84, 150), (182, 48, 38), (222, 186, 48), (56, 60, 66), (188, 192, 192)
 F = Frame(m, 494346.3, 5461520, 33.5)
@@ -41,4 +41,5 @@ def hall(e, n, head, L, W, eave, ridge, g=4.2, doors=3, vents=0):
         for i in range(doors): w = W/doors; block(m, A, d, N, i*w+w*.1, i*w+w*.9, g-.5, eave-5, .15, BLUE, 'blue'); [panel(m, A, d, N, i*w+w*.1, i*w+w*.9, z, z+.1, (60, 108, 176), 'blue', .17) for z in np.arange(g+3, eave-5.2, 3)]; block(m, A, d, N, i*w+w*.4, i*w+w*.6, eave-4.4, eave-4, .6, (255, 240, 212), 'lamp')
     for t in np.linspace(-a+10, a-10, vents) if vents else (): [H.box(t-1.6, t+1.6, v-1.2, v+1.2, eave+.2, ridge+.9, (170, 174, 174), 'metal') for v in (-b*.5, b*.5)]
 hall(494538, 5461662.3, 33.5, 135, 44, 28.6, 31.0, vents=6); hall(494494.8, 5461720.7, 124.6, 73, 43, 20.6, 21.6, doors=2); H = Frame(m, 494633.6, 5461626.6, 33.3); H2 = H.xy(0, 15); H1 = H.xy(-6, -15); hall(*H2, 33.3, 74, 30, 10.5, 15.6, doors=2); hall(*H1, 33.3, 62, 30, 10.5, 15.2, doors=2)
-rep = mapped((494380, 5461560), (494538, 5461662), (494495, 5461721), (494634, 5461627)); card('vancouver-drydock', 'Vancouver Drydock', 494450, 5461590, 330, rep); smooth(m); m.write('vancouver-drydock', '494000_5461500')
+# (494297, 5461580): a 135 m shed on the map of which the 2022 scan shows nothing: left out
+rep = mapped((494480, 5461710), (494465, 5461721), (494472, 5461715), (494297, 5461580), (494380, 5461560), (494538, 5461662), (494495, 5461721), (494634, 5461627)); card('vancouver-drydock', 'Vancouver Drydock', 494450, 5461590, 330, rep, covers=plan(m)); grime(m, ('sheet',), 120, .7); grime(m, ('hull',), 420, 1., .8); smooth(m); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand'); m.write('vancouver-drydock', '494000_5461500')

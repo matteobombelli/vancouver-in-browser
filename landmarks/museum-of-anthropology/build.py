@@ -7,7 +7,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'
 from shapes import *
 from kit import smooth, ground, local, walls, curtain, rail, parapet, outlines, card
 import geopandas as gpd
-m = Mesh(('cast', .9, 0, None), ('glass', .08, .4, None), ('metal', .5, .3, None), ('board', .9, 0, None), ('gravel', .95, 0, None), ('warm', .6, 0, (.75, .5, .24)))
+m = Mesh(('cast', .9, 0, None), ('glass', .08, .4, None), ('metal', .5, .35, None), ('board', .9, 0, None), ('gravel', .95, 0, None), ('warm', .6, 0, (.75, .5, .24)), ('hall', .08, .4, (.46, .33, .18)))
 CONC, PALE, DARK, ROOF, GLASS, BRONZE = (178, 170, 154), (192, 184, 168), (120, 114, 104), (150, 146, 138), (70, 88, 92), (66, 60, 54)
 O, HEAD = (481131.31, 5457446.65), 22.5; to, back = local(O, HEAD); F = Frame(m, *O, HEAD)      # u = along the frames (north-north-east), v = away from the sea
 box = lambda v0, v1, u0, u1: shapely.Polygon(back([(v0, u0), (v1, u0), (v1, u1), (v0, u1)]))
@@ -27,13 +27,13 @@ for k, (v, h, c, top) in enumerate(FR):
     for s in (-1, 1): F.box(c+s*w-.5, c+s*w+.5, v+.25, v+2.1, FLOOR-2.6, soffit+.5, CONC, 'cast', top=False)
     rows = [FLOOR+z for z in (5.6, 8.2, 10.8) if z < top-3]                                     # glass in the plane of this frame, where it stands out beyond the one before
     for u0, u1 in [(c+w-.5, c-w+.5)] if not k else [(c+w-.5, FR[k-1][2]+FR[k-1][1]-2.1), (FR[k-1][2]-FR[k-1][1]+2.1, c-w+.5)]:
-        curtain(m, np.array(F.xy(u0, v+1.0)), -F.u, -F.v, 0, u0-u1, FLOOR, soffit+.3, GLASS, BRONZE, 2.9 if not k else 1.7, rows, wide=.05, deep=.22)
+        curtain(m, np.array(F.xy(u0, v+1.0)), -F.u, -F.v, 0, u0-u1, FLOOR, soffit+.3, GLASS, BRONZE, 2.9 if not k else 1.7, rows, wide=.05, deep=.22, mat='hall')
     if not k: F.box(c-w+.5, c+w-.5, v+.55, v+1.0, FLOOR+2.75, FLOOR+3.3, PALE, 'cast', bottom=True)
     nxt = FR[k+1][0]+1.0 if k < 5 else v+4
     for s in (-1, 1):                                                                         # glass returning to the next frame
-        a = np.array(F.xy(c+s*(w-.1), v+1.9 if s < 0 else nxt)); d = F.v*(1 if s < 0 else -1); curtain(m, a, d, F.u*s, 0, nxt-v-1.9, FLOOR, soffit-.2, GLASS, BRONZE, 1.4, [FLOOR+3, FLOOR+5.6, FLOOR+8.2], wide=.05, deep=.1)
+        a = np.array(F.xy(c+s*(w-.1), v+1.9 if s < 0 else nxt)); d = F.v*(1 if s < 0 else -1); curtain(m, a, d, F.u*s, 0, nxt-v-1.9, FLOOR, soffit-.2, GLASS, BRONZE, 1.4, [FLOOR+3, FLOOR+5.6, FLOOR+8.2], wide=.05, deep=.1, mat='hall')
     if k < 5:                                                                                 # skylight down to the next beam
-        v2, top2, h2 = FR[k+1][0], FR[k+1][3], min(h, FR[k+1][1]); m.quad(F.at(c-h+.4, v+2.45, FLOOR+top-1.7), F.at(c+h-.4, v+2.45, FLOOR+top-1.7), F.at(c+h-.4, v2+.9, FLOOR+top2-.35), F.at(c-h+.4, v2+.9, FLOOR+top2-.35), GLASS, 'glass', UP)
+        v2, top2, h2 = FR[k+1][0], FR[k+1][3], min(h, FR[k+1][1]); m.quad(F.at(c-h+.4, v+2.45, FLOOR+top-1.7), F.at(c+h-.4, v+2.45, FLOOR+top-1.7), F.at(c+h-.4, v2+.9, FLOOR+top2-.35), F.at(c-h+.4, v2+.9, FLOOR+top2-.35), GLASS, 'hall', UP)
 # gravel shore round the hall, over the pit of the building works the scan shows
 pond = gpd.read_parquet(ROOT/'data/work/vec/ubc_water.parquet'); pond = pond[pond.name == 'MOA Pond'].geometry.union_all()
 shore = shapely.union_all([box(-57.5, -30, -58, -13), box(-50, -30, -66, -3), box(-60, -40, -50, -22)]).buffer(3).buffer(-3).difference(pond.buffer(.4)); shore = max(shapely.get_parts(shore), key=lambda g: g.area)

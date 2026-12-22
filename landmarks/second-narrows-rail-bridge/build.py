@@ -3,7 +3,7 @@ usage: python landmarks/second-narrows-rail-bridge/build.py      (every span, pi
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, bar, ground, rail, card
+from kit import mapped, smooth, bar, ground, rail, card
 m = Mesh(('steel', .55, .35, None), ('cast', .9, 0, None), ('board', .9, 0, None), ('metal', .45, .5, None), ('glass', .08, .4, None), ('lamp', .5, 0, (1.0, .16, .1)))
 STEEL, STEEL2, CONC, WOOD, RAIL, DARK = (126, 134, 134), (106, 114, 115), (158, 154, 145), (92, 82, 70), (120, 104, 92), (64, 70, 74)
 A, B = np.array((498214.5, 5459985.)), np.array((498232.5, 5460672.)); F = Frame(m, *A, np.degrees(np.arctan2(*(B-A)))); END = float(np.hypot(*(B-A)))
@@ -56,4 +56,4 @@ def pier(t, a, b, top_, fender=0.):
 for t in (80, 384.5, 461.5, 538.5, 616): pier(t, 2.2, 5.2, deck(t)-2.2)
 pier(143, 4.6, 8, 13.4, 5); pier(157, 2.4, 8, 13.4, 5); pier(308, 2.4, 8, 13.0, 5); pier(323, 4.6, 8, 13.0, 5)
 F.box(-3, 17, -4.4, 4.4, 5, deck(5)-.5, CONC, 'cast'); F.box(679, 688, -4.6, 4.6, -1, deck(680)-.5, CONC, 'cast')
-card('second-narrows-rail-bridge', 'Second Narrows Rail Bridge', *F.xy(END/2, 0), 720); smooth(m); m.write('second-narrows-rail-bridge', '498000_5460000')
+card('second-narrows-rail-bridge', 'Second Narrows Rail Bridge', *F.xy(END/2, 0), 720, mapped((498224, 5460292), (498220, 5460140))); smooth(m); m.write('second-narrows-rail-bridge', '498000_5460000')

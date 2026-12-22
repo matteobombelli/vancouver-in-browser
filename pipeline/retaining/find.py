@@ -165,6 +165,13 @@ def raster(geoms, e0, n0, r=.5, pad=0):
     from rasterio.transform import from_origin
     n = int((SRC+2*pad)/r); g = [x for x in np.atleast_1d(np.asarray(geoms, object)) if x is not None and not x.is_empty]
     return np.flipud(rasterize(g, (n, n), transform=from_origin(e0-pad, n0+SRC+pad, r, r), dtype='uint8')).astype(bool) if g else np.zeros((n, n), bool)
+def seawall(src):
+    """3 m round the walls at the water, which pipeline/shoreworks builds."""
+    from pipeline.common.ground import PAD, fixed
+    from pipeline.shoreworks.shore import masks, openwater, terrace, walls as shore
+    e0, n0 = parse(src); W = openwater(src)
+    if not W.any(): return shapely.Polygon()
+    L = shore(fixed(src)[0][PAD:-PAD, PAD:-PAD].astype(float), W, masks(src)[3], terrace(src))[0]; return shapely.union_all([shapely.LineString(p+[e0, n0]).buffer(3) for p, *_ in L if len(p) > 1])
 def walls(src):
     from pipeline.streets.ways import of
     e0, n0 = parse(src); inside = shapely.box(e0+3, n0+3, e0+SRC-3, n0+SRC-3); box = shapely.box(e0, n0, e0+SRC, n0+SRC); p = read(src, only=(2, 6)); k = p.classification == 2; P, z = np.c_[p.x[k], p.y[k]], p.z[k]
@@ -194,7 +201,8 @@ def walls(src):
     w = once(fix(search(P, z, A, B))); taken = raster(shapely.buffer([shapely.LineString(v[0]) for v in w+docks], 1.1), e0, n0) | hard | roof
     wild = vec('osm_land', box); wild = raster(wild.geometry[wild['class'].isin(['wood', 'forest', 'scrub', 'wetland', 'cliff', 'beach', 'shingle', 'bare_rock', 'rock', 'stone', 'scree'])].buffer(2).values, e0, n0)      # the banks and cliffs of a wood are no walls
     v = once(w+fix(free(P, z, e0, n0, taken | wild))); near = shapely.union_all([shapely.LineString(d[0]).buffer(1.2) for d in docks]); shapely.prepare(near); lot = [any(x[0] is y[0] for y in w) for x in v]
-    return [(*x, False, True) for x in docks]+[(*x, l, False) for v_, l in zip(v, lot) for x in ([v_] if not docks else keep(v_, lambda q: ~shapely.contains_xy(near, *q.T)))]
+    out = [(*x, False, True) for x in docks]+[(*x, l, False) for v_, l in zip(v, lot) for x in ([v_] if not docks else keep(v_, lambda q: ~shapely.contains_xy(near, *q.T)))]
+    sea = seawall(src); shapely.prepare(sea); return out if sea.is_empty else [(*x, *w[3:]) for w in out for x in keep(w[:3], lambda q: ~shapely.contains_xy(sea, *q.T))]
 KINDS = ['concrete', 'stone', 'block', 'timber']
 STUFF = {'concrete - cast in place': 'concrete', 'concrete - pre fab block': 'block', 'mse': 'block', 'rock': 'stone', 'gabien': 'stone', 'wood': 'timber'}
 def known(src, W):

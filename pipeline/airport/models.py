@@ -9,9 +9,12 @@ class Shape:
     def __init__(s): s.T, s.C = [], []
     def tri(s, a, b, c, col, part=0): s.T.append((a, b, c)); s.C.append((*col, part))
     def quad(s, a, b, c, d, col, part=0): s.tri(a, b, c, col, part); s.tri(a, c, d, col, part)
-    def grid(s, P, col, part=0, wrap=True):
-        """P: (rings, points, 3). Outward if rings run nose to tail and the points turn clockwise seen from the front."""
-        n = P.shape[1]
+    def grid(s, P, col, part=0, wrap=True, inside=False):
+        """P: (rings, points, 3), drawn so that it is seen from outside (or from inside), whichever way the rings run."""
+        P = np.asarray(P, float); n = P.shape[1]
+        if wrap and len(P) > 1:
+            Q = np.roll(P, -1, 1); f = np.cross(P[1:]-P[:-1], Q[:-1]-P[:-1])+np.cross(Q[1:]-P[1:], Q[1:]-Q[:-1]); o = (P[1:]+P[:-1]+Q[1:]+Q[:-1])/4-(P[1:].mean(1)+P[:-1].mean(1))[:, None]/2
+            if ((f*o).sum() < 0) != inside: P = P[:, ::-1]
         for i in range(len(P)-1):
             for j in range(n if wrap else n-1):
                 k = (j+1) % n; a, b, c, d = P[i, j], P[i+1, j], P[i+1, k], P[i, k]; c_, p = (col(i, j) if callable(col) else (col, part))
@@ -61,7 +64,7 @@ def skin(at, L, f, t, d=.02):
     q, y = at(f); t = np.radians(t); return np.array([(q+d)*np.sin(t), y+(q+d)*np.cos(t), f*L])
 def patch(s, at, L, f0, f1, t0, t1, col, part=0, d=.02, both=True):
     for m in ((1, -1) if both else (1,)):
-        q = [skin(at, L, f, t*m, d) for f, t in ((f0, t0), (f1, t0), (f1, t1), (f0, t1))]; s.quad(*(q if m < 0 else q[::-1]), col, part)
+        q = [skin(at, L, f, t*m, d) for f, t in ((f0, t0), (f1, t0), (f1, t1), (f0, t1))]; s.quad(*(q if m > 0 else q[::-1]), col, part)
 def frame(s, at, L, z, w, t0, t1):
     """Outline of a door."""
     e = .05/L; a, b = z/L, (z+w)/L; k = .9
@@ -94,7 +97,7 @@ def jetliner(kind, fine):
         if fine:
             for a in range(18): t = a*2*np.pi/18; o = np.array([x, e['y']+.35*e['r'], e['z']+.085*e['l']]); d = lambda g, u: o+e['r']*g*np.array([np.sin(t+u), np.cos(t+u), 0]); s.tri(d(.22, 0), d(.80, .16), d(.80, -.02), (92, 96, 102))
             s.fan(R(.075, .24), LIGHT, 0, True, (x, e['y']+.35*e['r'], e['z']-.02*e['l']+.2))
-            s.grid(np.array([R(.80, .86), R(.80, .62)])[:, ::-1], DARK); s.grid(np.array([R(.76, .60), R(1.0, .44), R(1.0, .3), R(1.18, .06)])[:, ::-1], (120, 116, 112))
+            s.fan(R(.80, .86), DARK); s.grid(np.array([R(.76, .60), R(1.0, .44), R(1.0, .3), R(1.18, .06)])[:, ::-1], (120, 116, 112))
         else: s.fan(R(.8, .86), DARK, 0)
         f = e['x']/W; zz = e['z']; top = e['y']+e['r']*1.36; pw = .16*e['r']                                                                          # pylon
         a, b = np.array([x, top-.1, zz+.25*e['l']]), np.array([x, top-.35, zz+.95*e['l']]); c, d = np.array([x, y(f)-.05, z(f)+.4]), np.array([x, y(f)-.1, z(f)+ck*.75]); o = np.array([pw, 0, 0]); s.quad(a+o, c+o, d+o, b+o, LIGHT); s.quad(a-o, b-o, d-o, c-o, LIGHT); s.quad(a-o, c-o, c+o, a+o, LIGHT)
@@ -217,7 +220,7 @@ def mast():
 def windsock():
     s = Shape(); s.tube((0, 0, 0), (0, 6, 0), .09, .06, WHITE, 6); P = []
     for i in range(6): P.append(ring(.1+i*.62, .5-.055*i, .5-.055*i, 5.8-.05*i*i, 10))
-    s.grid(np.array(P)[:, ::-1], lambda i, j: ((ORG if i % 2 == 0 else WHITE), 0)); s.grid(np.array(P), lambda i, j: ((ORG if i % 2 == 0 else WHITE), 0)); return s
+    s.grid(np.array(P)[:, ::-1], lambda i, j: ((ORG if i % 2 == 0 else WHITE), 0)); s.grid(np.array(P), lambda i, j: ((ORG if i % 2 == 0 else WHITE), 0), inside=True); return s
 
 PLANES = {'narrow': lambda f: jetliner('narrow', f), 'wide': lambda f: jetliner('wide', f), 'prop': turboprop, 'jet': bizjet, 'light': light, 'float': floatplane}
 GEAR = dict(tug=tug, cart=cart, loader=loader, catering=catering, fueler=fueler, stairs=stairs, pusher=pusher, pallet=pallet, van=van, container=box_container, bus=bus, mast=mast, windsock=windsock)

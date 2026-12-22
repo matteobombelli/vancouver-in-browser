@@ -142,10 +142,10 @@ function broadleaf(form: Form, near: boolean, close = false) {
     if (near) b.stick([root, root.clone().lerp(p, .5).add(V(b.rand(-.04, .04), .02, b.rand(-.04, .04))), p], [Math.max(r, .07), Math.max(r * .6, .045), .025], 4, .75)
     // its foliage: sprays laid like shingles over a ball
     const depth = Math.hypot(p.x, p.z) / Math.max(c.wide(p.y), .2), high = p.y, id = b.rand(), crown = V(p.x, (p.y - .42) * 1.5, p.z).normalize()
-    const big = .72 + .6 * ((i * .618) % 1), n = near ? c.sprays : 5, long = c.long * (near ? 1 : 1.62), phase = b.rand(0, 6)
+    const big = .72 + .6 * ((i * .618) % 1), n = near ? Math.round(c.sprays * 1.7) : 5, long = c.long * (near ? .77 : 1.62), phase = b.rand(0, 6)
     for (let s = 0; s < n; s++) {
       const y = 1 - 1.72 * (s + .5) / n, q = Math.sqrt(1 - y * y), a = s * 2.39996 + phase, d = V(Math.cos(a) * q, y, Math.sin(a) * q)
-      const base = p.clone().add(V(d.x, d.y / tall, d.z).multiplyScalar(c.size * big * b.rand(.32, .62))), tangent = V().crossVectors(d, V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1))).normalize()
+      const base = p.clone().add(V(d.x, d.y / tall, d.z).multiplyScalar(c.size * big * (near ? b.rand(.34, .8) : b.rand(.32, .62)))), tangent = V().crossVectors(d, V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1))).normalize()
       const out = d.clone().multiplyScalar(.62).addScaledVector(tangent, .62).addScaledVector(crown, .4); out.y -= hang * .8; out.normalize()
       const face = d.clone().multiplyScalar(.9).addScaledVector(crown, .35).add(V(0, .25, 0))
       const light = clamp((.5 + .5 * smooth(.25, .95, Math.max(depth, high * 1.05))) * mix(.62, 1.04, .5 + .5 * (d.y * .7 + d.dot(crown) * .5)) * mix(.8, 1.02, high))
@@ -163,11 +163,11 @@ function twigs(c: Crown, b: Builder, at: Vector3[], tall: number) {
   at.forEach((p, i) => {
     const n = Math.round(TWIGS * big[i] ** 2 / all), phase = b.rand(0, 6), crown = V(p.x, (p.y - .42) * 1.5, p.z).normalize(), depth = Math.hypot(p.x, p.z) / Math.max(c.wide(p.y), .2), id = b.rand()
     for (let s = 0; s < n; s++) {
-      const y = 1 - 1.8 * (s + .5) / n, q = Math.sqrt(1 - y * y), a = s * 2.39996 + phase, d = V(Math.cos(a) * q, y, Math.sin(a) * q), far = b.rand(.3, 1.12) * c.size * big[i]
+      const y = 1 - 1.8 * (s + .5) / n, q = Math.sqrt(1 - y * y), a = s * 2.39996 + phase, d = V(Math.cos(a) * q, y, Math.sin(a) * q), far = b.rand(.2, .88) * c.size * big[i]
       const base = p.clone().add(V(d.x, d.y / tall, d.z).multiplyScalar(far)), any = V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1))
       const out = d.clone().multiplyScalar(.6).addScaledVector(crown, .35).addScaledVector(any, .75); out.y -= .15 + hang; out.normalize()
       const face = V(0, .7, 0).addScaledVector(d, .55).addScaledVector(crown, .3).addScaledVector(V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1)), .5).normalize()
-      const light = clamp((.5 + .5 * smooth(.25, .95, Math.max(depth, p.y * 1.05))) * mix(.62, 1.04, .5 + .5 * (d.y * .7 + d.dot(crown) * .5)) * mix(.72, 1.04, far / (1.12 * c.size * big[i])))
+      const light = clamp((.5 + .5 * smooth(.25, .95, Math.max(depth, p.y * 1.05))) * mix(.62, 1.04, .5 + .5 * (d.y * .7 + d.dot(crown) * .5)) * mix(.72, 1.04, far / (.88 * c.size * big[i])))
       const nn = d.clone().multiplyScalar(.45).addScaledVector(crown, .4).addScaledVector(face, .55).normalize(), long = b.rand(.8, 1.2)
       b.spray(base, out, face, long, long, nn, light, mix(id, b.rand(), .35))
     }

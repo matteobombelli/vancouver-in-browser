@@ -3,9 +3,9 @@ usage: python landmarks/vancouver-wharves/build.py      (silos from the map; con
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, top, bar, gallery, silos, mapped, card
+from kit import plan, smooth, called, grime, ground, top, bar, gallery, silos, mapped, card
 from pipeline.common.scan import read as scan
-m = Mesh(('sheet', .6, .1, None), ('sulphur', .95, 0, None), ('lamp', .5, 0, (1.0, .8, .5)), ('metal', .45, .4, None), ('cast', .9, 0, None), ('glass', .08, .4, None))
+m = Mesh(('hull', .6, .1, None), ('sulphur', .95, 0, None), ('lamp', .5, 0, (1.0, .8, .5)), ('sheet', .6, .1, None), ('metal', .45, .4, None), ('cast', .9, 0, None), ('glass', .08, .4, None))
 CONC, WHITE, GREY, BLUE, YEL = (204, 201, 192), (214, 214, 208), (164, 170, 172), (70, 104, 140), (236, 210, 44)
 # ---- the sulphur: heaps as the scan has them, 5 m cells, every cell the middle height of what lies there
 e0, e1, n0, n1, S = 491600, 491705, 5461772, 5461958, 5.; p = scan((e0, n0, e1, n1)); W, H = int((e1-e0)/S)+1, int((n1-n0)/S)+1; Z = np.zeros((H, W))
@@ -13,11 +13,12 @@ for i in range(H):
     for j in range(W):
         e, n = e0+j*S, n0+i*S; g = ground(e, n); q = p.z[(abs(p.x-e) < 2.6) & (abs(p.y-n) < 2.6) & (p.z < 27) & (p.z > g+.3)]; Z[i, j] = max(g-.6, np.percentile(q, 45) if len(q) > 25 else g-.6)
 from scipy import ndimage as nd
-Z = np.maximum(nd.gaussian_filter(Z, .55), 0); X = lambda i, j: (e0+j*S, n0+i*S, Z[i, j]); rng = np.random.default_rng(1)
+Z = np.maximum(nd.gaussian_filter(Z, .55), 0); G = np.array([[ground(e0+j*S, n0+i*S) for j in range(W)] for i in range(H)]); up = Z-G; up = np.where(up < 2, 2*(up-1), up); up[0] = up[-1] = -.6; up[:, 0] = up[:, -1] = -.6; Z = G+np.maximum(up, -.6)      # the foot runs into the ground, no cut edge
+X = lambda i, j: (e0+j*S, n0+i*S, Z[i, j]); rng = np.random.default_rng(1)
 for i in range(H-1):
     for j in range(W-1):
         q = [X(i, j), X(i, j+1), X(i+1, j+1), X(i+1, j)]
-        if max(c[2] for c in q) < 5.0: continue
+        if up[i:i+2, j:j+2].max() <= 0: continue
         for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])): k = .93+.1*rng.random(); m.tri(*t, tuple(min(255, int(c*k)) for c in YEL), 'sulphur', UP)
 # ---- conveyors (roof heights from the scan) and the transfer towers where they meet
 G = lambda *pts, **k: gallery(m, pts, mat='sheet', **{'col': GREY, 'roof': (188, 192, 192)} | k)
@@ -53,4 +54,4 @@ def berth(a, b, t0, t1, o0, o1): a, b = np.array(a), np.array(b); d = (b-a)/np.h
 r1, r2 = berth((491050., 5462050.), (491490., 5461790.), 243, 482, -17, 14), berth((491450., 5461815.), (491700., 5461670.), 20, 244, -16, 16)
 ship(m, r1, (34, 52, 84), cargo=False, bow=1, low=8); ship(m, r2, (40, 66, 60), cargo=False, bow=1, low=9)
 rep = mapped(inside=shapely.box(491350, 5462070, 491460, 5462245)) | mapped(inside=shapely.box(492035, 5462010, 492105, 5462150)) | mapped(inside=shapely.box(492100, 5462300, 492145, 5462470))
-card('vancouver-wharves', 'Vancouver Wharves and Fibreco', 491700, 5462050, 760, {k: v for k, v in rep.items() if v.area > 90 and not k.startswith('d68f62') and not k.startswith('42e74f')}); smooth(m); smooth(m, 60, ('sulphur',), True); m.write('vancouver-wharves', '491500_5462000')
+card('vancouver-wharves', 'Vancouver Wharves and Fibreco', 491700, 5462050, 760, {k: v for k, v in rep.items() if v.area > 90 and not k.startswith('d68f62') and not k.startswith('42e74f')}, covers=plan(m)); grime(m, ('cast',), 260); grime(m, ('sheet',), 160, .8); grime(m, ('hull',), 60, .7, .92); smooth(m); smooth(m, 60, ('sulphur',), True); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand'); m.write('vancouver-wharves', '491500_5462000')

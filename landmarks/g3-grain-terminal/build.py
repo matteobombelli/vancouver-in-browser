@@ -3,7 +3,7 @@ usage: python landmarks/g3-grain-terminal/build.py      (silos from the map; hei
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, top, bar, gallery, silos, mapped, card
+from kit import plan, smooth, called, grime, ground, top, bar, gallery, silos, mapped, card
 m = Mesh(('sheet', .6, .1, None), ('cast', .9, 0, None), ('lamp', .5, 0, (1.0, .84, .56)), ('metal', .45, .4, None), ('glass', .08, .4, None))
 CONC, WHITE, GREY, ROOF, STEEL, DARK = (206, 203, 194), (220, 221, 217), (170, 176, 178), (192, 195, 194), (132, 140, 146), (62, 68, 74)
 P = [q for q in mapped(inside=shapely.box(496700, 5461165, 496802, 5461365)).values() if 120 < q.area < 200]
@@ -45,4 +45,4 @@ for a in (-h+26, -2, h-30):
         for v_ in (-5.5, 5.5): bar(m, L.at(a+x, v_, 4.6), L.at(a+x*.5, v_*.5, 31), .5, WHITE, 'metal')
         bar(m, L.at(a+x, -5.5, 5), L.at(a+x*.6, 3.4, 24), .2, WHITE, 'metal'); bar(m, L.at(a+x, 5.5, 5), L.at(a+x*.6, -3.4, 24), .2, WHITE, 'metal')
 for a in (-h+52, -h+84, h-68, h-36): L.box(a-2, a+2, 2.6, 6, 30, 36, (40, 96, 82), 'sheet', bottom=True); bar(m, L.at(a, 4, 34), L.at(a, 16, 28), .5, WHITE, 'metal'); m.tube(L.at(a, 16, 28.4), L.at(a, 16, 14), .7, .5, STEEL, 'metal', 8, True)
-rep = {i: q for i, q in mapped(inside=shapely.box(496700, 5461165, 496802, 5461365)).items() if 100 < q.area < 200} | mapped((496803, 5461383)); card('g3-grain-terminal', 'G3 Terminal Vancouver', 496800, 5461200, 600, rep); smooth(m); m.write('g3-grain-terminal', '496500_5461000')
+rep = {i: q for i, q in mapped(inside=shapely.box(496700, 5461165, 496802, 5461365)).items() if 100 < q.area < 200} | mapped((496803, 5461383)); card('g3-grain-terminal', 'G3 Terminal Vancouver', 496800, 5461200, 600, rep, covers=plan(m)); grime(m, ('cast',), 200, .25); grime(m, ('sheet',), 80, .3); smooth(m); called(m, metal='steel', sheet='metal', blue='steel', coal='gravel', sulphur='sand'); m.write('g3-grain-terminal', '496500_5461000')

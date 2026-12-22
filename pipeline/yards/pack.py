@@ -1,9 +1,9 @@
 """Fences, hedges, gardens, front walks and driveways of the house lots. usage: python -m pipeline.yards.pack SRC [...]
-Publishes viewer/public/tiles/yards/SRC.bin (one 16-byte record a run: a fence, a hedge, a row of plants, a piece of walk, a bench ...) and
+Publishes viewer/public/tiles/yards/SRC.bin (runs and bushes by 50 m cell, see pack(): a fence, a hedge, a piece of walk, a bench ...) and
 data/work/yards/SRC_ground.parquet (what lies on the ground: lawn, bed, walk, drive, patio) for ground.paint and grass.pack.
 The laser scan comes first: where it shows a hedge, a fence or a shrub, that is what stands there, at that height. The rest is filled in with
 what is usual for the lot's width, age and value, the same way every run. Needs names.build and shops.pack (also of the tiles around, for lots on the edge), trees.pack."""
-import json, sys, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
+import itertools, json, sys, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy import ndimage
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints
@@ -124,13 +124,13 @@ PLANTS = ['hydrangea', 'rhododendron', 'boxball', 'lavender', 'grass', 'fern', '
 PAVING = ['concrete', 'aggregate', 'pavers', 'brick', 'flagstone', 'gravel', 'asphalt', 'soil', 'bark']
 HP, PV, HG = ({k: i for i, k in enumerate(l)} for l in (PLANTS, PAVING, HEDGES))
 GATE, ENDA, ENDB = 32, 64, 128                                       # bits of `look` over the variant (0-31): a gate; the run stops here, so it needs its own post
-XZ, PANEL = .025, 2.4
+PANEL = 2.4
 BEDS = [[], ['hydrangea', 'rose', 'hosta', 'fern', 'heather', 'grass', 'juniper'], ['boxball', 'grass', 'fern', 'juniper'], ['hydrangea', 'fern', 'hosta', 'heather'], ['flowers', 'hosta', 'groundcover', 'rose', 'boxball'], ['grass', 'heather', 'flowers', 'lavender', 'groundcover', 'hosta', 'fern', 'boxball', 'flowers'],
     ['boxball', 'groundcover', 'fern'], []]      # what the viewer plants in a bed: `look` = 1 if bark, + 2 x this, + 16 x: 0 mixed, 1 one kind in a row, + 32 for a low edge in front
 def bed(L, style, row=0, edge=0): return int(L.mulch == PV['bark'])+2*style+16*row+32*edge
-SHRUB = np.dtype([('x', '<u2'), ('z', '<u2'), ('y', '<u2'), ('a', 'u1'), ('b', 'u1')]); SW, SH = (.25, .12), (.3, .17)      # single bushes come after the runs, 8 bytes each: a = plant + 16 x width step, b = height step + 16 x seed
-REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('dx', '<i2'), ('dz', '<i2'), ('dy', 'i1'), ('kind', 'u1'), ('look', 'u1'), ('w', 'u1'), ('h', 'u1'), ('seed', 'u1')])
-# x, z: steps of XZ from 60 m outside the tile's NW corner; y: cm above -10 m; dx, dz: cm; dy: 2 cm; w: 5 cm; h: 2 cm
+SW, SH = (.25, .12), (.3, .17)                                       # a bush's width and height: first value, step
+FRAME, GRID = 16., .02                                               # positions count from 16 m outside the corner of the cell, in steps of 2 cm (12 bits: 82 m)
+CELLS = np.dtype([('x', 'u1'), ('z', 'u1'), ('y0', '<u2'), ('y1', '<u2'), ('runs', '<u2'), ('bushes', '<u2')])      # a 50 m cell: which, its heights in cm over -10, bytes of runs, number of bushes
 
 # ---- who lives here ------------------------------------------------------------------------------------------------------------------
 SHOPPY = {'commercial', 'retail', 'office', 'industrial', 'hotel', 'school', 'church', 'warehouse', 'hospital', 'civic', 'university', 'supermarket', 'kindergarten', 'public', 'parking', 'service', 'sports_centre'}
@@ -352,7 +352,7 @@ def planted(S, Y, P):
     if not (WORK/'vec/ubc_soft.parquet').exists(): return
     g = S.load('ubc_soft'); g = np.array(polygons(shapely.intersection(g[g.kind.isin(['PlantingBed', 'OSPlantingBed', 'Garden'])].geometry.values, S.box)), object); g = g[shapely.area(g) > 1] if len(g) else g; Y.beds = list(g)
     if not len(g): return
-    d = max(1.25, (shapely.area(g).sum()/11000)**.5); x, y = np.meshgrid(np.arange(S.box.bounds[0], S.box.bounds[2], d), np.arange(S.box.bounds[1], S.box.bounds[3], d)); r = np.random.default_rng(int(S.e0+S.n0)); p = np.c_[x.ravel(), y.ravel()]+r.uniform(-.35, .35, (x.size, 2))*d
+    d = max(.88, (shapely.area(g).sum()/22000)**.5); x, y = np.meshgrid(np.arange(S.box.bounds[0], S.box.bounds[2], d), np.arange(S.box.bounds[1], S.box.bounds[3], d)); r = np.random.default_rng(int(S.e0+S.n0)); p = np.c_[x.ravel(), y.ravel()]+r.uniform(-.35, .35, (x.size, 2))*d
     i, j = shapely.STRtree(shapely.buffer(g, -.3)).query(shapely.points(p), predicate='within'); p = p[i]; top = P[3]; h = top[(S.n0+SRC+PAD-p[:, 1]).astype(int).clip(0, len(top)-1), (p[:, 0]-S.e0+PAD).astype(int).clip(0, len(top)-1)]
     for q, b, t in zip(p, j, h):
         c = rng_at(g[b].centroid.coords[0], 6); mix = [c.choice(SMALL, 2), c.choice(TALL, 2)]; tall = .9 < t < 3.; k = str(mix[int(tall)][int(r.random() < .35)]); v = float(np.clip(t, .9, 2.4)) if tall else float(np.clip(t, .35, .8)) if .3 < t < .9 else float(r.uniform(.35, .65)); Y.add('plants', q, q, float(np.clip(v*r.uniform(.8, 1.1), d*r.uniform(.85, 1.15), 2.)), v, HP[k], None, seed=int(r.integers(256)))
@@ -496,6 +496,10 @@ def obstacles(S, Y, H):
         if L.gate and L.kind == 'house': g.append(strip([L.at(L.gate[0], -.6), L.at(L.gate[0], .9)], L.gate[1]/2+.04))
     g += [k for k in Y.keep if k.geom_type == 'Polygon' and k.area < 1]; c += [4]*(len(g)-len(c)); return np.array(g, object), np.array(c)
 
+def lonely(kind, a, b, look, houses, slack=0.):
+    """Gates with an end where neither fence, hedge, wall nor house goes on."""
+    kind = np.asarray(kind); fence = np.isin(kind, FENCES); g = np.flatnonzero(fence & (look & GATE > 0) & (np.hypot(*(b-a).T) > .1)); post = np.flatnonzero(kind == 'pillar'); k = np.flatnonzero((fence & (look & GATE == 0)) | np.isin(kind, ['hedge', 'wall'])); t = shapely.STRtree(np.r_[shapely.linestrings(np.stack([a[k], b[k]], 1)), houses]); u = (b[g]-a[g])/np.hypot(*(b[g]-a[g]).T)[:, None]; ok = lambda p, r: np.isin(np.arange(len(p)), t.query(p, predicate='dwithin', distance=r)[0])
+    out = np.zeros(len(kind), bool); out[g] = ~(ok(shapely.linestrings(np.stack([a[g]-u*.1, a[g]-u*.5], 1)), .2+slack) & ok(shapely.linestrings(np.stack([b[g]+u*.1, b[g]+u*.5], 1)), .2+slack)); out[post] = ~ok(shapely.points(a[post]), .7+slack); return out
 def cut(S, Y, H):
     """Every run, less what stands in its way."""
     R = Y.runs; grp = np.array([GROUP[r[0]] for r in R]); a = np.array([r[1] for r in R]); b = np.array([r[2] for r in R]); w = np.array([r[3] for r in R], float); gap = np.array([r[8] for r in R], float)
@@ -516,6 +520,8 @@ def cut(S, Y, H):
         for piece in shapely.get_parts(rest):
             if piece.length > least[grp[j]]: c = shapely.get_coordinates(piece); done.append([kind, c[0], c[-1], wj, h, look, seed, lot]); n += 1
         fate['cut' if n else 'gone'] += 1
+    # a gate hangs between two fences, hedges or walls (a house's too), a pillar stands at one: what lost its neighbours goes
+    lone = lonely([d[0] for d in done], np.array([d[1] for d in done]), np.array([d[2] for d in done]), np.array([d[5] for d in done], int), S.fp); fate['lone gates'] = int(lone.sum()); done = [d for d, k in zip(done, lone) if not k]
     # hedges that meet grow into each other
     k = [i for i, q in enumerate(done) if q[0] == 'hedge']; Y.joined = set()
     if len(k) > 1:
@@ -535,9 +541,10 @@ def chord(s, v, tol, most=1e9, far=1e9):
     return sorted(ends)
 
 def records(S, Y):
-    """Heights from the drawn ground -> the 16-byte records."""
+    """Heights from the drawn ground -> one row a piece: a, b, height at a and b, kind, look, width, height, seed, run; and the single bushes."""
     out = []; e0, n0 = S.e0, S.n0; X, Z = [], []
-    def put(kind, a, b, ya, yb, w, h, look, seed): out.append((a[0], a[1], b[0], b[1], ya, yb, K[kind], int(look), w/.05, h, seed))
+    def put(kind, a, b, ya, yb, w, h, look, seed, run): out.append((a[0], a[1], b[0], b[1], ya, yb, K[kind], int(look), w/.05, h, seed, run))
+    new = itertools.count()
     D = Y.done; samples = []
     for r in D:
         kind, a, b = r[0], r[1], r[2]; L = np.hypot(*(b-a)); step = PANEL if kind in FENCES else 1.; n = max(1, int(round(L/step))) if L > .02 else 0; s = np.arange(n+1)/max(n, 1) if n else np.zeros(1); samples.append(a+(b-a)*s[:, None])
@@ -551,11 +558,11 @@ def records(S, Y):
         if len(v) == 1 and kind == 'plants': bush.append((*p[0], v[0], look, w, h, seed)); continue
         if len(v) == 1:
             if kind in THINGS: b = Y.face[id(r)] if id(r) in Y.face else a+np.array([0, .5])
-            put(kind, a, b, v[0], v[0], w, h/.02, look, seed); continue
-        s = np.arange(len(v), dtype=float); e = chord(s, v, .06, 2.4, 6 if kind in FENCES else 12)      # and no piece so long that it leaves its 50 m cell
+            put(kind, a, b, v[0], v[0], w, h/.02, look, seed, next(new)); continue
+        s = np.arange(len(v), dtype=float); e = chord(s, v, .06, 2.4, 6 if kind in FENCES else 12); run = next(new)      # and no piece so long that it leaves its 50 m cell
         for m, (x, y) in enumerate(zip(e, e[1:])):
             f = look | (ENDA if x == 0 and (id(r), 0) not in Y.joined else 0) | (ENDB if y == len(v)-1 and (id(r), 1) not in Y.joined else 0) if kind in FENCES or kind == 'hedge' else look
-            put(kind, p[x], p[y], v[x], v[y], w, h/.02, f, (seed+m*17) % 256)
+            put(kind, p[x], p[y], v[x], v[y], w, h/.02, f, (seed+m*17) % 256, run)
     # slabs: tilted to the ground across their width, high enough that no grass shows through
     def slab(kind, line, w, mat, seed, lift, steps, tilted):
         line = np.asarray(line, float); d = np.r_[0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
@@ -572,26 +579,45 @@ def records(S, Y):
             x = 0
             def smooth(i, j):
                 if j <= i: return
-                sv, cv = s[i:j+1], c[i:j+1]; e = chord(sv, cv, .025, 2.4); fit = np.interp(sv, sv[e], cv[e]); up = max(0., float((cv-fit).max()))
-                for x_, y_ in zip(e, e[1:]): put(kind, a+u*sv[x_], a+u*sv[y_], cv[x_]+up, cv[y_]+up, w, 128+t*200, mat, seed)
+                sv, cv = s[i:j+1], c[i:j+1]; e = chord(sv, cv, .025, 2.4, 12); run = next(new); fit = np.interp(sv, sv[e], cv[e]); up = max(0., float((cv-fit).max()))
+                for x_, y_ in zip(e, e[1:]): put(kind, a+u*sv[x_], a+u*sv[y_], cv[x_]+up, cv[y_]+up, w, 128+t*200, mat, seed, run)
             for k in flights:
-                smooth(x, k[0]); i, j = k[0], k[-1]; rise = c[j]-c[i]; m = max(2, int(np.ceil(abs(rise)/.175))); lv = c[i]+rise*np.arange(1, m+1)/m; sv = s[i:j+1]; mono = np.maximum.accumulate(c[i:j+1]*np.sign(rise)); edge = np.interp(lv*np.sign(rise), mono, sv); edge[-1] = s[j]; edge = np.r_[s[i], edge]
+                smooth(x, k[0]); i, j = k[0], k[-1]; rise = c[j]-c[i]; m = max(2, int(np.ceil(abs(rise)/.175))); lv = c[i]+rise*np.arange(1, m+1)/m; sv = s[i:j+1]; mono = np.maximum.accumulate(c[i:j+1]*np.sign(rise)); edge = np.interp(lv*np.sign(rise), mono, sv); edge[-1] = s[j]; edge = np.r_[s[i], edge]; run = next(new)
                 for z in range(m):
                     top = lv[z] if rise > 0 else (c[i] if z == 0 else lv[z-1])
-                    if edge[z+1]-edge[z] > .05: put('step', a+u*edge[z], a+u*edge[z+1], top, top, w, 128, mat, seed)
+                    if edge[z+1]-edge[z] > .05: put('step', a+u*edge[z], a+u*edge[z+1], top, top, w, 128, mat, seed, run)
                 x = j; Y.steps += m
             smooth(x, n-1)
     for kind, line, w, mat, lot, steps in Y.hard: slab(kind, line, w, mat, lot.key % 256, .035 if kind != 'drive' else .03, steps, not steps)
     for kind, a, b, w, h, look, seed, lot in beds: slab('bed', [a, b], w, look, seed, .045, False, True)
-    if not out: return np.zeros(0, REC), np.zeros(0, SHRUB)
-    o = np.array(out, float); mid = (o[:, :2]+o[:, 2:4])/2; o = o[S.mine(mid)]; cx = e0-60; cz = n0+SRC+60; rec = np.zeros(len(o), REC)
-    rec['x'], rec['z'] = np.round((o[:, 0]-cx)/XZ), np.round((cz-o[:, 1])/XZ); rec['y'] = np.clip(np.round((o[:, 4]+10)*100), 0, 65535); rec['dx'], rec['dz'] = np.round((o[:, 2]-o[:, 0])*100), np.round((o[:, 1]-o[:, 3])*100); rec['dy'] = np.clip(np.round((o[:, 5]-o[:, 4])*50), -127, 127)
-    rec['kind'], rec['look'], rec['w'], rec['h'], rec['seed'] = o[:, 6], o[:, 7], np.clip(np.round(o[:, 8]), 0, 255), np.clip(np.round(o[:, 9]), 0, 255), o[:, 10]
-    cell = (np.floor((mid[S.mine(mid)][:, 0]-e0)/50)*100+np.floor((mid[S.mine(mid)][:, 1]-n0)/50)); rec = rec[np.lexsort((rec['kind'], cell))]
-    q = np.array(bush, float).reshape(-1, 7); q = q[S.mine(q[:, :2])]; q = q[np.argsort(np.floor((q[:, 0]-e0)/50)*100+np.floor((q[:, 1]-n0)/50), kind='stable')]; b = np.zeros(len(q), SHRUB); step = lambda v, k: np.clip(np.round((v-k[0])/k[1]), 0, 15).astype(int)
-    b['x'], b['z'], b['y'] = np.round((q[:, 0]-cx)/XZ), np.round((cz-q[:, 1])/XZ), np.clip(np.round((q[:, 2]+10)*100), 0, 65535); b['a'] = q[:, 3].astype(int)+16*step(q[:, 4], SW); b['b'] = step(q[:, 5], SH)+16*(q[:, 6].astype(int) % 16); return rec, b
+    o = np.array(out, float).reshape(-1, 12); return o[S.mine((o[:, :2]+o[:, 2:4])/2)], (lambda q: q[S.mine(q[:, :2])])(np.array(bush, float).reshape(-1, 7))
 
-HEAD = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], beds=BEDS, shrub=SHRUB.itemsize, sw=SW, sh=SH, kinds=KINDS, xz=XZ, pad=60, panel=PANEL, hedges=HEDGES, plants=PLANTS, paving=PAVING)
+def pack(src, o, q):
+    """-> the file: a table of the 50 m cells (CELLS), then for each cell its runs and its bushes.
+    run = 14 bytes: x and z in the cell (12 bits each), y, dx and dz of the whole run (12 bits each), kind + 32 x further pieces, look, width, height, seed, dy; then 2 bytes for each further piece: where it starts (1/255 of the run), dy.
+    dy is the climb along the piece, but for steps the jump up to them. bush = 5 bytes: x and z (10 bits each, 5 cm), plant (4 bits), height between the cell's lowest and highest thing, width step + 16 x height step."""
+    e0, n0 = parse(src); sq = lambda p: (np.floor((p-[e0, n0])/50).astype(int)*[1, 100]).sum(1); c = sq((o[:, :2]+o[:, 2:4])/2); by = np.lexsort((o[:, 6], c)); o, c = o[by], c[by]; cq = sq(q[:, :2]); by = np.argsort(cq, kind='stable'); q, cq = q[by], cq[by]
+    grid = lambda p, c: np.round((np.c_[p[:, 0]-e0-c % 100*50, (n0-p[:, 1])+c//100*50+50]+FRAME)/GRID).astype(int); three = lambda g: np.c_[g[:, 0] & 255, g[:, 0] >> 8 | (g[:, 1] & 15) << 4, g[:, 1] >> 4]; two = lambda v: np.c_[v & 255, v >> 8 & 255]; cm = lambda y: np.clip(np.round((y+10)*100), 0, 65535).astype(int); step = lambda v, k: np.clip(np.round((v-k[0])/k[1]), 0, 15).astype(int)
+    n = len(o); first = np.ones(n, bool); first[1:] = (o[1:, 11] != o[:-1, 11]) | (c[1:] != c[:-1]); f = np.flatnonzero(first); i = np.arange(n)-np.repeat(f, np.diff(np.r_[f, n])); far = np.floor(np.hypot(*(o[:, :2]-o[np.arange(n)-i, :2]).T)/28); first |= i % 8 == 0; first[1:] |= far[1:] > far[:-1]; f = np.flatnonzero(first); m = np.diff(np.r_[f, n]); run = np.repeat(np.arange(len(f)), m); i = np.arange(n)-f[run]; last = f+m-1
+    a, b = o[f, :2], o[last, 2:4]; g = grid(a, c[f]); assert ((g >= 0) & (g < 4096)).all(); L = np.hypot(*(b-a).T); part = np.where(L[run] > 0, np.hypot(*(o[:, :2]-a[run]).T)/np.maximum(L[run], .01), 0); top = np.where(o[:, 6] == K['step'], o[:, 4], o[:, 5]); y = np.round((top-o[f, 4][run])*50); dy = np.where(i > 0, y-np.r_[0, y[:-1]], y).clip(-127, 127).astype(int) & 255
+    look = np.bitwise_or.reduceat(o[:, 7].astype(int), f) if n else np.zeros(0, int); byte = lambda v: np.clip(np.round(v), 0, 255).astype(int); d = np.round((b-a)*[1, -1]/GRID).astype(int); assert (np.abs(d) < 2048).all()
+    head = np.c_[three(g), two(cm(o[f, 4])), three(d & 4095), o[f, 6].astype(int)+32*(m-1), look, byte(o[f, 8]), byte(o[f, 9]), o[f, 10].astype(int), dy[f]]; size = 14+2*(m-1); at = np.r_[0, np.cumsum(size)]; raw = np.zeros(at[-1], 'u1'); raw[(at[:-1, None]+np.arange(14)).ravel()] = head.ravel(); k = np.flatnonzero(i); p = at[run[k]]+12+2*i[k]; raw[p] = byte(part[k]*255); raw[p+1] = dy[k]
+    ids = np.unique(np.r_[c, cq]); T = np.zeros(len(ids), CELLS); T['x'], T['z'] = ids % 100, 29-ids//100; j, jq = np.searchsorted(ids, c), np.searchsorted(ids, cq); lo, hi = np.full(len(ids), 65535), np.zeros(len(ids), int); np.minimum.at(lo, np.r_[j, jq], cm(np.r_[o[:, 4:6].min(1), q[:, 2]])); np.maximum.at(hi, np.r_[j, jq], cm(np.r_[o[:, 4:6].max(1), q[:, 2]])); T['y0'], T['y1'] = lo, hi; T['runs'] = np.bincount(j[f], size, len(ids)); T['bushes'] = np.bincount(jq, minlength=len(ids))
+    p = np.clip(np.round((q[:, :2]-[e0, n0]-np.c_[cq % 100, cq//100]*50)*20), 0, 1000).astype(int); p[:, 1] = 1000-p[:, 1]; B = np.c_[p[:, 0] & 255, p[:, 0] >> 8 | (p[:, 1] & 63) << 2, p[:, 1] >> 6 | q[:, 3].astype(int) << 4, byte((cm(q[:, 2])-lo[jq])/np.maximum(hi-lo, 1)[jq]*255), step(q[:, 4], SW)+16*step(q[:, 5], SH)].astype('u1'); r, s = np.r_[0, np.cumsum(T['runs'].astype(int))], np.r_[0, np.cumsum(T['bushes'].astype(int))]
+    return b''.join([T.tobytes(), *(x for k in range(len(ids)) for x in (raw[r[k]:r[k+1]].tobytes(), B[s[k]:s[k+1]].tobytes()))]), len(ids)
+def unpack(src):
+    """The published file again: one row a piece (kind, a, b, height at a and b, width, height, look), and the bushes the same way."""
+    h = json.loads((OUT/'yards/index.json').read_text()); f = OUT/'yards'/f'{src}.bin'; raw = f.read_bytes() if f.exists() else b''; n = h['tiles'].get(src, {}).get('n', 0); T = np.frombuffer(raw[:n*CELLS.itemsize], CELLS); at = n*CELLS.itemsize; e0, n0 = parse(src); out = []; i1 = lambda v: v-256 if v > 127 else v
+    def spot(c, d): return e0+c['x']*50.-FRAME+(d[0] | (d[1] & 15) << 8)*GRID, n0+SRC-c['z']*50.+FRAME-(d[1] >> 4 | d[2] << 4)*GRID
+    for c in T:
+        end = at+int(c['runs'])
+        while at < end:
+            d = raw[at:at+14]; x, z = spot(c, d); y = (d[3]+256*d[4])/100-10; dx, dz = (((v+2048) % 4096-2048)*GRID for v in (d[5] | (d[6] & 15) << 8, d[6] >> 4 | d[7] << 4)); m = d[8] >> 5; tail = raw[at+14:at+14+2*m]; t = [0, *(v/255 for v in tail[::2]), 1]; at += 14+2*m; kind = KINDS[d[8] & 31]
+            for i, v in enumerate([d[13], *tail[1::2]]): v = i1(v)/50; ya = y+v if kind == 'step' else y; y += v; out.append((kind, x+dx*t[i], z-dz*t[i], x+dx*t[i+1], z-dz*t[i+1], ya, y, d[10]*.05, d[11]*.02, d[9]))
+        for _ in range(c['bushes']): d = raw[at:at+5]; x, z = e0+c['x']*50.+(d[0] | (d[1] & 3) << 8)*.05, n0+SRC-c['z']*50.-(d[1] >> 2 | (d[2] & 15) << 6)*.05; y = (c['y0']+d[3]/255*(int(c['y1'])-int(c['y0'])))/100-10; out.append(('plants', x, z, x, z, y, y, SW[0]+(d[4] & 15)*SW[1], SH[0]+(d[4] >> 4)*SH[1], 0)); at += 5
+    return out, len(raw)
+
+HEAD = dict(cell=CELLS.itemsize, frame=FRAME, grid=GRID, beds=BEDS, sw=SW, sh=SH, kinds=KINDS, panel=PANEL, hedges=HEDGES, plants=PLANTS, paving=PAVING)
 def build(src):
     S = Site(src); H = homes(S); use = np.zeros(len(S.lots), bool); use[list(H)] = True; W = Lines(S, use); Y = Yard(S); Y.W = W; Y.lanegate = {}; Y.face = {}; Y.steps = 0; Y.done = []; Y.beds = []
     H = {i: L for i, L in H.items() if settle(S, W, L)}
@@ -600,12 +626,12 @@ def build(src):
     P = low_points(S); planted(S, Y, P); seen_at = mapped(S, Y, P, H); scan_lines(S, W, P); seen_at += edges(S, Y, W, H); real = shrubs(S, H, P, seen_at); by = {}
     for q in real: by.setdefault(int(q[4]), []).append(q)
     for i, L in H.items(): side_gates(S, Y, L); rear_path(S, Y, L); garden(S, Y, L, by.get(i, [])); boulevard(S, Y, L); things(S, Y, L)
-    if not Y.runs: return S, W, H, Y, (np.zeros(0, REC), np.zeros(0, SHRUB)), {}
+    if not Y.runs: return S, W, H, Y, (np.zeros((0, 12)), np.zeros((0, 7))), {}
     faces = {(r[0], *np.round(r[1], 3)): r[2] for r in Y.runs if r[0] in THINGS}; fate = cut(S, Y, H); Y.face = {id(d): faces[(d[0], *np.round(d[1], 3))] for d in Y.done if d[0] in THINGS}; Y.real = real
     return S, W, H, Y, records(S, Y), fate
 
 def run(src):
-    t = time.time(); S, W, H, Y, (rec, bush), fate = build(src); size = layer_parts.publish('yards', src, rec.tobytes()+bush.tobytes(), HEAD, dict(n=len(rec))); (WORK/'yards').mkdir(exist_ok=True); g = ground(S, Y, H); g.to_parquet(WORK/'yards'/f'{src}_ground.parquet')
-    n = np.bincount(rec['kind'], minlength=len(KINDS)); print(f"{src}: {sum(L.kind == 'house' for L in H.values())} houses, {sum(L.kind == 'block' for L in H.values())} blocks, {len(rec)} records, {len(bush)} bushes, {size/1e3:.0f} kB, {time.time()-t:.0f} s;", {k: int(v) for k, v in zip(KINDS, n)}, fate, 'no room:', Y.none)
+    t = time.time(); S, W, H, Y, (rec, bush), fate = build(src); raw, cells = pack(src, rec, bush); size = layer_parts.publish('yards', src, raw, HEAD, dict(n=cells)); (WORK/'yards').mkdir(exist_ok=True); g = ground(S, Y, H); g.to_parquet(WORK/'yards'/f'{src}_ground.parquet')
+    n = np.bincount(rec[:, 6].astype(int), minlength=len(KINDS)); print(f"{src}: {sum(L.kind == 'house' for L in H.values())} houses, {sum(L.kind == 'block' for L in H.values())} blocks, {len(rec)} pieces, {len(bush)} bushes, {size/1e3:.0f} kB, {time.time()-t:.0f} s;", {k: int(v) for k, v in zip(KINDS, n)}, fate, 'no room:', Y.none)
 if __name__ == '__main__':
     for s in sys.argv[1:]: run(s)

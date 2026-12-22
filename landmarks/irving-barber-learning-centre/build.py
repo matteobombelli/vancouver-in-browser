@@ -6,7 +6,7 @@ from shapes import *
 from kit import smooth, ground, curtain, rail, outlines, card
 m = Mesh(('granite', .85, 0, None), ('glass', .08, .45, None), ('metal', .45, .35, None), ('membrane', .9, 0, None), ('oak', .6, 0, None), ('warm', .6, 0, (1.0, .74, .42)), ('stone', .85, 0, None))
 C, HEAD = (481615.75, 5457231.65), 332; F = Frame(m, *C, HEAD)                      # u along the building (north-north-west), v away from the clock tower
-GLASS, MULL, WHITE, JOINT, GRAN, GRAN2, TRIM, SLATE, ROOF, LEAD = (52, 92, 132), (206, 212, 214), (214, 213, 206), (176, 176, 170), (150, 149, 144), (134, 134, 131), (178, 174, 164), (92, 98, 102), (158, 156, 150), (44, 56, 66)
+GLASS, MULL, WHITE, JOINT, GRAN, GRAN2, TRIM, SLATE, ROOF, LEAD = (36, 52, 64), (118, 128, 134), (214, 213, 206), (176, 176, 170), (150, 149, 144), (134, 134, 131), (178, 174, 164), (92, 98, 102), (158, 156, 150), (44, 56, 66)
 G = lambda u, v: ground(*F.xy(u, v))
 def side(k, at, t0, t1):
     """A face of the building: k = 'W' (to the clock tower, v = at), 'E', 'N', 'S'; from t0 to t1 along it, left to right from outside -> start, unit, normal, length."""
@@ -20,7 +20,7 @@ def white(k, at, t0, t1, z0, z1, rows=(), slots=0):
         for j, z in enumerate(np.arange(z0+1.2, z1-3.2, 4.3)): block(m, a, d, n, t-.42+.35*(j % 2), t+.42+.35*(j % 2), z-.1, z+3.3, .05, JOINT, 'stone'); panel(m, a, d, n, t-.32+.35*(j % 2), t+.32+.35*(j % 2), z, z+3.2, GLASS, 'glass', .07)
 def glassbox(k, at, depth, t0, t1, z0, z1, zt, bays):
     """A glass bay window as tall as the wing, its frame rising a little over the roof towards the front."""
-    a, d, n, L = side(k, at, t0, t1); rows = np.arange(z0+.1, z1, (z1-z0)/5); curtain(m, a, d, n, 0, L, z0, zt, GLASS, MULL, L/bays, [*rows, *(rows+1.0), zt], wide=.11, deep=.2)
+    a, d, n, L = side(k, at, t0, t1); rows = np.arange(z0+.1, z1, (z1-z0)/5); curtain(m, a, d, n, 0, L, z0, zt, GLASS, MULL, L/bays, [*rows, zt], wide=.05, deep=.12)
     for z in rows[1:]: block(m, a, d, n, 0, L, z-.3, z+.1, .16, (120, 150, 172), 'metal')
     A = lambda t, o, z: (*(a+d*t+n*o), z)
     for t, s in ((0, -1), (L, 1)): m.quad(A(t, -depth, z0), A(t, 0, z0), A(t, 0, zt), A(t, -depth, z1), GLASS, 'glass', (*(d*s), 0)); [m.quad(A(t+s*.04, -depth, z-.05), A(t+s*.04, 0, z-.05), A(t+s*.04, 0, z+.05), A(t+s*.04, -depth, z+.05), MULL, 'metal', (*(d*s), 0)) for z in rows]

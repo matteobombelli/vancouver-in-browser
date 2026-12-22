@@ -56,7 +56,7 @@ export function boxes(ctx: Ctx, tiles: Tiles, facade: () => MeshStandardMaterial
       before.call(m, s, r); Object.assign(s.uniforms, { uEye, uReach })
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + SHAPE + (fade ? 'flat varying float vShare;' : '')).replace('#include <beginnormal_vertex>', 'box(); vec3 objectNormal = bN;')
         .replace('#include <project_vertex>', `transformed = bP; vUv = bUv; vColor = vec4(c565(bW < 0. ? aC.x : aA.w), pair(aC.y).y == 0. ? 1. : pair(aC.y).y / 255.); vPave = vec2(0.); vAlong = vec2(bWall.z, -bWall.x);
-{ vec2 look = pair(aB.z), seed = pair(aB.w); float high = floor(look.y / 8.); vFace = vec4(0., bW < 1.8 || bTop < 2.5 ? 0. : bW, bTop, 0.); vKind = vec4(bW < 0. ? 0. : 1., seed.x, high > 0. ? 2.06 + high * .14 : 0., look.y - high * 8.); }
+{ vec2 look = pair(aB.z), seed = pair(aB.w); float high = floor(look.y / 8.); vFace = vec4(0., bW < 1.8 || bTop < 2.5 ? 0. : bW, bTop, 0.); vEave = vec4(bTop, bTop, bTop, 0.); vKind = vec4(bW < 0. ? 0. : 1., seed.x, high > 0. ? 2.06 + high * .14 : 0., look.y - high * 8.); }
 ${fade ? 'vShare = aShare;\n' : ''}#include <project_vertex>`)
       if (fade) s.fragmentShader = 'flat varying float vShare;\n' + s.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
 if (abs(vShare) < 1.) { float at = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); if (vShare > 0. ? at > vShare : at < 1. + vShare) discard; }`)

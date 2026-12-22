@@ -3,6 +3,7 @@ fixed decks on piles, floating docks, seawall lines. Used by terrain/pack.py (to
 import re, numpy as np, geopandas as gpd, shapely
 from functools import lru_cache
 from scipy import ndimage as nd
+from scipy.spatial import cKDTree
 from skimage.measure import find_contours
 from rasterio.features import shapes, rasterize
 from rasterio.transform import Affine
@@ -36,13 +37,13 @@ def wet(water, src):
 
 @lru_cache
 def walk(src):
-    """The made paths along the water (streets/level.py knows which): -> their outline, and the cells on them."""
+    """The made paths along the water (streets/level.py knows which): -> their outline, the cells on them, and points on them with the height of the paving."""
     from pipeline.streets.ways import U, area, of
     f = WORK/'ways'/f'{src}_levels.parquet'; e0, n0 = parse(src)
-    if not f.exists(): return shapely.Polygon(), raster([])
+    if not f.exists(): return shapely.Polygon(), raster([]), np.zeros((0, 3))
     l = gpd.read_parquet(f); l = l[l.kind.eq('seawall')]; W = of(src)
-    if not len(l): return shapely.Polygon(), raster([])
-    g = area(U([W.path, W.bike, W.gravel, W.plaza, W.side]).intersection(U(shapely.buffer(shapely.force_2d(l.geometry.values), l.half.to_numpy()+2.5)))); g = translate(g, -e0, -n0); return g, raster([g])
+    if not len(l): return shapely.Polygon(), raster([]), np.zeros((0, 3))
+    g = area(U([W.path, W.bike, W.gravel, W.plaza, W.side]).intersection(U(shapely.buffer(shapely.force_2d(l.geometry.values), l.half.to_numpy()+2.5)))); g = translate(g, -e0, -n0); return g, raster([g]), shapely.get_coordinates(shapely.segmentize(l.geometry.values, 1.), include_z=True)-[e0, n0, 0]
 
 @lru_cache
 def terrace(src):
@@ -138,7 +139,10 @@ def walls(G, water, level, under=None):
     near = nd.distance_transform_edt(~water) <= 12; low = water | (near & (G < level+1.3))
     lab, _ = nd.label(low); low = water | np.isin(lab, np.unique(lab[water])) & low & (lab > 0)       # ledges open to the sea, not inland hollows
     path = under[2] if under else None      # a made path is high ground out to its edge, whatever the scan says of the metre beside the drop
-    if path is not None and not path.is_empty: low &= ~(under[3] & (nd.distance_transform_edt(low) < 3.5)); rim = shapely.boundary(path); shapely.prepare(rim)
+    if path is not None and not path.is_empty:
+        d, (i, j) = nd.distance_transform_edt(~under[3], return_indices=True); sea = nd.distance_transform_edt(~water); y, x = np.nonzero((d > 0) & (d < 14) & (sea < 60)); q = cKDTree(under[4][:, :2]).query(np.c_[x, y])[1]
+        k = (sea[y, x] < sea[i[y, x], j[y, x]]-.3) & (G[y, x] < under[4][q, 2]-.7); shelf = np.zeros_like(low); shelf[y[k], x[k]] = True      # the shore below a walk, however wide: the wall stands along the walk
+        low = (low | shelf) & ~(under[3] & (nd.distance_transform_edt(low | shelf) < 3.5)); rim = shapely.boundary(path); shapely.prepare(rim)
     sd = nd.gaussian_filter(np.where(low, nd.distance_transform_edt(low)-.5, .5-nd.distance_transform_edt(~low)), 1.)
     H = np.where(water, level, G)
     gy, gx = np.gradient(sd); out = []; err = 0.
@@ -148,16 +152,19 @@ def walls(G, water, level, under=None):
         s = np.linspace(0, line.length, int(line.length/1.)+2); P = shapely.get_coordinates(shapely.line_interpolate_point(line, s)); closed = np.allclose(P[0], P[-1])
         Q = nd.gaussian_filter1d(P, 1.5, axis=0, mode='wrap' if closed else 'nearest'); d = np.linalg.norm(Q-P, axis=1); Q = P+(Q-P)*np.minimum(1, .45/np.maximum(d, 1e-9))[:, None]
         if path is not None and not path.is_empty:                                     # and there the wall is the path's own clean edge
-            p = shapely.points(Q); k = shapely.distance(p, rim); q = shapely.get_coordinates(shapely.line_interpolate_point(rim, shapely.line_locate_point(rim, p))) if rim.geom_type == 'LineString' else np.array([nearest_points(rim, x)[0].coords[0] for x in p]); w = nd.gaussian_filter1d((k < 1.3).astype(float), 2, mode='nearest')[:, None]; Q = Q+(q-Q)*np.where(k < 1.3, 1, 0)[:, None]*np.clip(w*2-.6, 0, 1)
+            p = shapely.points(Q); k = by = shapely.distance(p, rim); q = shapely.get_coordinates(shapely.line_interpolate_point(rim, shapely.line_locate_point(rim, p))) if rim.geom_type == 'LineString' else np.array([nearest_points(rim, x)[0].coords[0] for x in p]); w = nd.gaussian_filter1d((k < 1.3).astype(float), 2, mode='nearest')[:, None]; Q = Q+(q-Q)*np.where(k < 1.3, 1, 0)[:, None]*np.clip(w*2-.6, 0, 1)
         N = np.c_[at(gx, Q), at(gy, Q)]; N = nd.gaussian_filter1d(N, 2, axis=0); N /= np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
         h1, h3 = at(G, Q-N), at(G, Q-3*N); foot = at(H, Q+1.5*N); steep = (h3-foot > 1.2) & (h1-foot > .8) & (nd.distance_transform_edt(~water)[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] < 9) & (Q > 2).all(1) & (Q < SRC-2).all(1)
+        if path is not None and not path.is_empty:                                     # along the walk its own height counts, not the scan's half metre behind the edge
+            i = cKDTree(under[4][:, :2]).query(Q)[1]; low3 = np.min([at(H, Q+k*N) for k in (1., 1.5, 2., 2.5)], 0); steep |= (by < 1.3) & (under[4][i, 2]-low3 > .7) & (Q > 2).all(1) & (Q < SRC-2).all(1)
         steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)
         top = nd.median_filter(np.maximum(at(G, Q-1.2*N), h1), 7)
         if under: top = np.where(shapely.contains_xy(under[0].buffer(2), Q[:, 0], Q[:, 1]), np.minimum(top, under[1]-.1), top)     # stays under that deck
+        if path is not None and len(under[4]): h, i = cKDTree(under[4][:, :2]).query(Q); top = np.where((h < 4) & (shapely.distance(shapely.points(Q), rim) < .3), under[4][i, 2], top)      # level with the paving
         for k in range(1, n+1):
             i = np.flatnonzero(lab == k)
             if len(i) < 4: continue
             i = np.arange(max(i[0]-1, 0), min(i[-1]+2, len(Q)))                        # one step longer, so ends tuck into the slope
-            keep = shapely.LineString(Q[i]).simplify(.25); j = i[np.unique([np.argmin(((Q[i]-v)**2).sum(1)) for v in keep.coords])]
+            keep = shapely.LineString(Q[i]).simplify(.25 if path is None or path.is_empty or not (by[i] < 1.3).any() else .06); j = i[np.unique([np.argmin(((Q[i]-v)**2).sum(1)) for v in keep.coords])]
             err = max(err, float(np.minimum(d[j], .45).max()+.25)); out.append((Q[j], N[j], top[j]))
     return out, err, sd

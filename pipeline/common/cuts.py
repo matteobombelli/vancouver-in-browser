@@ -14,8 +14,11 @@ def lines():
     for (cls, _), g in r.groupby(['class', r.name.fillna('').where(r.name.notna(), r.id)]):
         for l in shapely.get_parts(shapely.line_merge(shapely.union_all(g.geometry.values))):
             if l.geom_type == 'LineString' and l.length > 20: yield WIDE.get(cls, 8), l
+def tunnels():
+    import geopandas as gpd
+    r = gpd.read_parquet(WORK/'vec/osm_roads.parquet'); return shapely.STRtree(r.geometry[r.is_tunnel.astype(str).eq('True')].values)
 def find(sample):
-    out = []
+    out = []; deep = tunnels()
     for wide, l in lines():
         d = np.arange(0, l.length, 2.); p = shapely.get_coordinates(shapely.line_interpolate_point(l, d)); z = sample(p)
         if len(z) < 12 or np.isnan(z).all(): continue
@@ -29,7 +32,12 @@ def find(sample):
         m = int(np.argmax(best)) if best else -1
         while m >= 0 and back[m] >= 0:
             a, b = S[back[m]][1], S[m][0]; m = back[m]
-            if b-a < 100 and not np.isnan(z[a:b+1]).any(): out += [(*p[i], h, wide, i == a or i == b) for i, h in zip(range(a, b+1), np.linspace(z[a], z[b], b-a+1))]
+            # a street on a steep slope jumps a little too; put straight, its whole width would be a terrace in the hillside
+            if b-a < 100 and not np.isnan(z[a:b+1]).any() and np.abs(up := np.linspace(z[a], z[b], b-a+1)-z[a:b+1]).max() > 1.2:
+                if up.max() > -up.min():
+                    way = shapely.LineString(p[a:b+1]).buffer(1.5)
+                    if sum(shapely.intersection(deep.geometries[i], way).length for i in deep.query(way)) > 8: continue          # no pit: the street itself goes down into a tunnel here
+                out += [(*p[i], h, wide, i == a or i == b) for i, h in zip(range(a, b+1), np.linspace(z[a], z[b], b-a+1))]
     return np.array(out).reshape(-1, 5)
 @lru_cache(1)
 def load(): return np.load(FILE) if FILE.exists() else np.zeros((0, 5))

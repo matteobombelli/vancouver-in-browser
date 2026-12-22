@@ -2,16 +2,15 @@
 usage: python -m pipeline.streets.pack 490500_5458500      (after buildings.build and trees.pack)
 COLOR_0: linear colour, and in its alpha the ground class (index into ground.paint.NAMES), which tells the shader what the surface is."""
 import sys, subprocess, time, numpy as np, pandas as pd, geopandas as gpd, shapely
-from scipy.ndimage import gaussian_filter1d, map_coordinates, median_filter
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 from shapely import LineString, Point
 from pipeline.common.grid import ROOT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.ground.paint import C, RGB
 from pipeline.streets.ways import HALF, KERB, SIDEWALK, LANE_HALF, Line, U, area, centre_lines, ease, junctions, of, parts, polygons, vectors, verge          # others import these from here
-from pipeline.terrain.pack import dtm
+from pipeline.common.ground import Ground, drape          # others import these from here
 from pipeline.trees.read import standing
-STEP, N = 2.5, 600                                                   # terrain LOD0 spacing, cells per source tile
 MAIN = ['trunk', 'primary', 'secondary', 'tertiary']
 
 def surfaces(load, r=None):
@@ -223,49 +222,6 @@ def paint(load, r, road, closed):
     queue = zone.buffer(18, quad_segs=2).difference(zone.buffer(.5, quad_segs=2)); worn['oil'] = [U(worn['oil']).intersection(queue)]; worn['parked'] = [U(worn['parked']).difference(zone.buffer(6, quad_segs=2))]      # oil drips where cars wait
     wear = gpd.GeoDataFrame([(k, U(g)) for k, g in worn.items()], columns=['kind', 'geometry'], geometry='geometry', crs=26910); f = WORK/'G3/wear'/f'{load.src}.parquet'; f.parent.mkdir(parents=True, exist_ok=True); wear.to_parquet(f)
     return dict(yellow=lay[0], white=lay[1], green=lay[2], wall=wall), dict(crosswalks=len(cross), stop_bars=len(stops), junctions=len(J))
-
-class Ground:
-    """The terrain mesh's own surface: 2.5 m grid, split SW-NE, never below 0.45."""
-    def __init__(s, src):
-        s.e0, s.n0 = parse(src); a = np.arange(N+1)*STEP; X, Y = np.meshgrid(a, a)
-        s.H = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45)
-    def __call__(s, xy):
-        u = np.clip((xy[:, 0]-s.e0)/STEP, 0, N-1e-9); v = np.clip((xy[:, 1]-s.n0)/STEP, 0, N-1e-9); j, i = u.astype(int), v.astype(int); u, v = u-j, v-i; H = s.H
-        a, b, c, d = H[i, j], H[i, j+1], H[i+1, j+1], H[i+1, j]
-        return np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v)
-    def flat(s, k, tol):
-        """Which k x k blocks of cells are matched by two big triangles to within tol."""
-        m = N//k; B = np.lib.stride_tricks.sliding_window_view(s.H, (k+1, k+1))[::k, ::k]; f = np.arange(k+1)/k; u, v = np.meshgrid(f, f)
-        a, b, c, d = (B[..., y, x][..., None, None] for y, x in ((0, 0), (0, k), (k, k), (k, 0)))
-        return np.abs(B-np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v)).max((2, 3)) <= tol
-
-def drape(G, geom, tol):
-    """Cut polygons along the terrain's triangle edges (coarser where it is flat) -> (n, 3, 2) counter-clockwise triangles."""
-    def cut(P, size):
-        if not len(P): return np.zeros(0, object), np.zeros((0, 2), int)
-        b = shapely.bounds(P); o = np.array([G.e0, G.n0]); lo = np.floor((b[:, :2]-o)/size).astype(int).clip(0); hi = np.ceil((b[:, 2:]-o)/size).astype(int).clip(max=int(SRC/size))
-        n = (hi-lo).clip(0); c = n.prod(1); i = np.repeat(np.arange(len(P)), c); k = np.arange(c.sum())-np.repeat(np.cumsum(c)-c, c)
-        cell = lo[i]+np.c_[k % n[i, 0], k//np.maximum(n[i, 0], 1)]; x, y = (o+cell*size).T
-        boxes = shapely.box(x, y, x+size, y+size); A = np.asarray(P, object); shapely.prepare(A)
-        hit = shapely.intersects(A[i], boxes); i, cell, boxes = i[hit], cell[hit], boxes[hit]; whole = shapely.contains(A[i], boxes)
-        out = boxes.copy(); out[~whole] = shapely.intersection(A[i[~whole]], boxes[~whole]); return out, cell
-    P = polygons(geom); P = [q for p in polygons(cut(P, 100)[0]) for q in [p]]
-    tris = []
-    for k in (4, 2, 1):
-        size = STEP*k; C, cell = cut(P, size); C, idx = shapely.get_parts(C, return_index=True); cell = cell[idx]
-        keep = shapely.get_type_id(C) == 3; C, cell = C[keep], cell[keep]
-        flat = G.flat(k, tol)[cell[:, 1], cell[:, 0]] if k > 1 else np.ones(len(C), bool)
-        x, y = (np.array([G.e0, G.n0])+cell[flat]*size).T
-        for corners in (((0, 0), (1, 0), (1, 1)), ((0, 0), (1, 1), (0, 1))):
-            T = shapely.polygons(np.stack([np.c_[x+a*size, y+b*size] for a, b in corners], 1)) if len(x) else []
-            if len(x):
-                q = shapely.get_parts(shapely.intersection(C[flat], T)); q = q[(shapely.get_type_id(q) == 3) & (shapely.area(q) > 1e-3)]
-                tris.append(shapely.get_parts(shapely.constrained_delaunay_triangles(q)))
-        P = list(C[~flat])
-    if not tris: return np.zeros((0, 3, 2))
-    T = shapely.get_coordinates(np.concatenate(tris)).reshape(-1, 4, 2)[:, :3]
-    a, b = T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]; area = a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0]; T[area < 0] = T[area < 0][:, ::-1]
-    return T[np.abs(area) > 2e-3]
 
 class Lift:
     """How far the walk stands above the road: 0.15 m, sloping down over the last metre to where people, bikes and cars cross the kerb (W.low)."""

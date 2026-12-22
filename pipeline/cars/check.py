@@ -1,11 +1,14 @@
 """Proof for the vehicles as written to disk: python -m pipeline.cars.check SRC [SRC ...]
 Fails if any vehicle overlaps another, or reaches more than 0.2 m into a travel lane, junction, crosswalk, sidewalk or building,
-or stands at a kerb where nobody may (hydrant, bus stop, bike lane, driveway mouth)."""
+or stands at a kerb where nobody may (hydrant, bus stop, bike lane, driveway mouth).
+Without records it still has to look lived in: open car parks neither empty nor packed, those for days (airport, park and ride) fuller than the others."""
 import sys, json, numpy as np, shapely, pandas as pd
+from scipy.spatial import cKDTree
 from pipeline.common import parts
 from pipeline.common.grid import SRC, WORK, parse
 from pipeline.cars.pack import HEAD, Tile, SIZE, PLACES, footprint, contacts, surface
-from pipeline.rooftops.scene import box_samples
+from pipeline.cars.bays import bays, share
+from pipeline.streets.pack import U
 
 def load(src):
     rec, head = parts.read('cars', src); u = head['units']; e0, n0 = parse(src)
@@ -63,6 +66,12 @@ def run(src):
     print(src, json.dumps(dict(vehicles=len(rec), real=int((~inv).sum()), invented=int(inv.sum()), where=where,
           kerb_gap_m=dict(median=round(float(np.median(gap)), 2), p99=round(float(np.percentile(gap, 99)), 2), max=round(float(gap.max()), 2)) if len(k) else None,
           wheel_off_max_m=round(float(off.max()), 3), bytes=len(rec)*rec.itemsize, violations=bad)))
+    c, v, lot, tags = bays(t.load, U([t.closed, t.walk])); e0, n0 = parse(src); m = ((c >= [e0, n0]) & (c < [e0+SRC, n0+SRC])).all(1); c, lot = c[m], lot[m]
+    if len(c):
+        full = cKDTree(C).query(c)[0] < 2.2; days = np.array([share(tags[k], None, .5) > .75 for k in lot]); part = lambda k: f'{k.sum()} bays, {full[k].mean():.0%} taken' if k.any() else 'none'
+        print(f'  open car parks: {len(np.unique(lot))}; for days {part(days)}; others {part(~days)}'); assert (~days).sum() < 150 or .2 < full[~days].mean() < .95, 'car parks'
+    drives = [g for g in t.drives if 13 < g.area < 260 and shapely.box(e0, n0, e0+SRC, n0+SRC).contains(g.centroid)]
+    if len(drives): print(f'  driveways: {len(drives)}, {np.isin(np.arange(len(drives)), shapely.STRtree(drives).query(shapely.points(C), predicate="dwithin", distance=.3)[1]).mean():.0%} with a car')
     assert not any(bad.values()), bad
 
 if __name__ == '__main__':

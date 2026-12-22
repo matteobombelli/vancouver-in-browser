@@ -3,7 +3,7 @@ usage: python landmarks/lonsdale-quay/build.py      (roofs, sign tower, berths a
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, local, curtain, rail, mapped, card
+from kit import smooth, called, ground, local, curtain, rail, mapped, card
 m = Mesh(('panels', .7, 0, None), ('glass', .08, .4, None), ('metal', .45, .4, None), ('membrane', .9, 0, None), ('red', .5, 0, None), ('sign', .5, 0, (1.0, .06, .05)), ('warm', .6, 0, (1.0, .74, .42)), ('cast', .9, 0, None), ('hull', .4, .1, None), ('board', .9, 0, None))
 WHITE, CREAM, TRIM, GLASS, RED, ROOF, DARK, CONC, STEEL = (222, 221, 214), (206, 200, 186), (128, 138, 142), (78, 104, 114), (176, 38, 34), (160, 160, 154), (62, 66, 70), (168, 164, 156), (200, 204, 206)
 C, HEAD = (494048.12, 5461962.56), 33.7; F = Frame(m, *C, HEAD); to, back = local(C, HEAD); g0 = 3.9
@@ -117,7 +117,18 @@ tier(5.3, 6.4, .52, .5, (236, 238, 238), 'hull', cut=2); tier(6.4, 7.9, .32, .34
 for u, v in ((-.8, -.8), (.8, -.8), (.8, .8), (-.8, .8)): m.tube(B.at(u, v, 8.2), B.at(u*.25, v*.25, 13.6), .07, .05, (232, 234, 234), 'metal', 4)
 for z in (9.4, 10.6, 11.8): B.box(-.7*(14-z)/5.8-.1, .7*(14-z)/5.8+.1, -.7*(14-z)/5.8-.1, .7*(14-z)/5.8+.1, z, z+.07, (232, 234, 234), 'metal')
 B.box(-.15, .15, -1.4, 1.4, 12.4, 12.7, (232, 234, 234), 'metal'); m.tube(B.at(0, 0, 13.6), B.at(0, 0, 15.8), .05, .04, (232, 234, 234), 'metal', 4)
-# plaza lamps and flagpoles on the timber deck
-for i in range(4): e, n = np.array((494002., 5461893.))+np.array((8.5, -5.7))*i; z = 3.6; m.tube((e, n, z), (e, n, z+9), .09, .05, DARK, 'metal', 6); m.tube((e-.8, n-.5, z+5.2), (e+.8, n+.5, z+5.2), .04, .04, DARK, 'metal', 4)
+# the public deck on piles round the Q tower, where the ground as drawn is already water: outline and height from the scan
+from pipeline.common.scan import read as scan
+from scipy import ndimage as nd
+p = scan((493980, 5461860, 494060, 5461935)); X, Y = np.meshgrid(np.arange(493980.5, 494060), np.arange(5461860.5, 5461935)); A = np.zeros(X.shape); k = (p.z > 2.5) & (p.z < 4.4); np.add.at(A, (np.clip((p.y[k]-5461860).astype(int), 0, 74), np.clip((p.x[k]-493980).astype(int), 0, 79)), 1); D = nd.binary_opening(nd.binary_closing(A > 1, iterations=2), iterations=2); lab, cnt = nd.label(D)
+D = lab == 1+np.argmax(nd.sum(D, lab, range(1, cnt+1))); dk = shapely.union_all([shapely.box(x-.5, y-.5, x+.5, y+.5) for x, y in zip(X[D], Y[D])]).buffer(.8).buffer(-1.6).buffer(.8).simplify(.7); dk = max(shapely.get_parts(dk), key=lambda q: q.area); k &= shapely.contains_xy(dk, p.x, p.y); wet = np.array([ground(x, y) < 1.5 for x, y in zip(p.x[k][::7], p.y[k][::7])]); zd = float(np.median(p.z[k][::7][wet])); print('quay deck', round(dk.area), 'm2 at', round(zd, 2))
+low = shapely.union_all([shapely.box(x-1, y-1, x+1, y+1) for x, y in zip(X[::2, ::2].ravel(), Y[::2, ::2].ravel()) if ground(x, y) < zd-.25]).buffer(1.2).intersection(dk); low = [q for q in shapely.get_parts(low) if q.area > 12]
+for q in low:
+    q = shapely.Polygon(q.exterior).simplify(.3); prism(m, ccw(np.asarray(q.exterior.coords)[:-1]), zd-.45, zd, (150, 128, 102), 'board', topcol=(158, 138, 112), topmat='board'); x0, y0, x1, y1 = q.bounds; rail(m, [(*c, zd) for c in np.asarray(q.exterior.coords) if ground(*c) < 1.5], (196, 60, 48), 'metal', 1.1, 2.4, 3)
+    for e in np.arange(x0+1, x1, 5): [m.tube((e, n, -3), (e, n, zd-.4), .22, .22, (96, 84, 70), 'board', 7) for n in np.arange(y0+1, y1, 5) if q.contains(shapely.Point(e, n)) and ground(e, n) < 1.5]
+deck = dk.buffer(-2.2); lamps = 0
+for e in np.arange(493990, 494056, 9.):                                                          # lamps only where there is deck or quay to stand on
+    for n in np.arange(5461866, 5461930, 9.):
+        if lamps < 6 and deck.contains(shapely.Point(e, n)): lamps += 1; zf = max(zd, ground(e, n)); m.tube((e, n, zf), (e, n, zf+4.6), .07, .05, DARK, 'metal', 6); m.tube((e, n, zf+4.6), (e, n, zf+4.95), .2, .16, (255, 236, 200), 'warm', 8, True)
 rep = mapped(F.xy(0, 5), F.xy(23, -6.5), F.xy(40, -7), (493920, 5461890), (493925, 5461946), (493955, 5461948), (493938, 5461925), (493965, 5461950))
-card('lonsdale-quay', 'Lonsdale Quay Market and SeaBus terminal', 493990, 5461930, 210, {k: v for k, v in rep.items() if v.area < 9000}); smooth(m); m.write('lonsdale-quay', '493500_5461500')
+card('lonsdale-quay', 'Lonsdale Quay Market and SeaBus terminal', 493990, 5461930, 210, {k: v for k, v in rep.items() if v.area < 9000}); smooth(m); called(m, red='paint'); m.write('lonsdale-quay', '493500_5461500')

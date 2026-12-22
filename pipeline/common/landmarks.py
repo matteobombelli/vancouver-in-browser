@@ -4,9 +4,9 @@ from .grid import ROOT, OUT, WORK, world
 def all(): return [json.loads(p.read_text()) | {'slug': p.parent.name} for p in sorted((ROOT/'landmarks').glob('*/landmark.json'))]
 def replaced(): """Overture building ids (and part ids) that the generic building tiles must leave out."""; return {i for l in all() for i in l['replaces']}
 def outline():
-    """Union of the mapped outlines the landmarks stand in for."""
-    import geopandas as gpd, pandas as pd
-    g = pd.concat([gpd.read_parquet(WORK/'vec'/f'osm_{t}.parquet', columns=['id', 'geometry']) for t in ('buildings', 'building_parts')]); return g.geometry[g.id.isin(replaced())].union_all()
+    """Union of the mapped outlines the landmarks stand in for, and of the plans in their "covers" (what the scan alone shows: heaps, ships, conveyors)."""
+    import geopandas as gpd, pandas as pd, shapely
+    g = pd.concat([gpd.read_parquet(WORK/'vec'/f'osm_{t}.parquet', columns=['id', 'geometry']) for t in ('buildings', 'building_parts')]); return shapely.union_all([*g.geometry[g.id.isin(replaced())], *[shapely.Polygon(c).buffer(0) for l in all() for c in l.get('covers', [])]])
 def low(src, reach=2.5):
     """What the landmarks in and around a source tile have within `reach` m of the ground (map polygon): no tree, car or bench belongs there."""
     import subprocess, numpy as np, shapely

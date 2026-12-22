@@ -37,6 +37,11 @@ def check(src):
         elif name == 'bicycle_parking': rows.append(f'bike racks city (placed by address) {int((m & (seed >= 64)).sum())}, OSM {int((m & (seed < 64)).sum())}; bicycles on them (invented) {int((seed[m] >> 1 & 3).sum())}')
         else: rows.append(f'{name} {int(m.sum())} {"r" if name in extras.REAL else "i"}')
     print('  r = recorded, i = invented:', '; '.join(rows))
+    own = []
+    for name in ('lamps', 'hydrants', 'stops'):                       # `r` above means the kind has records; in the towns most rows of these are filled in
+        g = t.load(f'towns_{name}'); p = shapely.get_coordinates(shapely.centroid(g.geometry.values)); g = g[(p[:, 0] >= t.e0) & (p[:, 0] < t.e0+1500) & (p[:, 1] >= t.n0) & (p[:, 1] < t.n0+1500)]
+        if len(g): real = int(g.real.sum()) if 'real' in g else 0; own.append(f'{name} {real} recorded, {len(g)-real} filled in')
+    if own: print('  outside the City, before clearing:', '; '.join(own))
     J = list(signalled(t))
     print(f'  signals: {len(J)} junctions, {int((kind == "signal").sum())} signal poles, {int((kind == "phase").sum())} with a clock')
     return not (road or lane or bridge or inside or floating) and served(t, kind, xy)

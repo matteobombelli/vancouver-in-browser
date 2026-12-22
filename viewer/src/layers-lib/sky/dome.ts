@@ -77,7 +77,7 @@ export function skyDome(clouds: Texture) {
           if (dark > 0. && env < .5) c += vec3(.8, .85, 1.) * stars(v) * dark * smoothstep(.02, .18, v.y) * (1. - cover) * smoothstep(.01, .08, r);
         }
         if (env > .5) {
-          c = mix(c, vec3(dot(c, vec3(.3, .6, .1))), .4); c *= vec3(1.03, .98, 1.); /* shade must not turn green */ c = mix(c, ground, smoothstep(0., -.08, v.y));
+          c = mix(c, vec3(dot(c, vec3(.3, .6, .1))), .55); c *= vec3(1.03, .98, 1.); /* shade must not turn green */ c = mix(c, ground, smoothstep(0., -.08, v.y));
           gl_FragColor = vec4(pow(c, vec3(2.2)) * mix(1., bright, step(0., v.y)), 1.); return;
         }
         if (moonUp > 0.) {

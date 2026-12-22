@@ -134,7 +134,7 @@ def run(src):
     ground = lambda x, y: float(at(G, np.array([[x, y]]))[0])
     D = decks(src); F, stats = floats(src); piles = 0
     all_decks = shapely.union_all([p for p, _ in D]); wet = water | raster([all_decks])
-    T, top_z, path, _ = terrace(src); smooth = nd.gaussian_filter(G, 4); under = top_z-1.2
+    T, top_z, path, *_ = terrace(src); smooth = nd.gaussian_filter(G, 4); under = top_z-1.2
     def level_with(x, y, h):        # beside the terrace, and near its height, a pile deck is flush with it
         return top_z-.03 if abs(h-top_z) < 1.5 and T.distance(shapely.Point(x, y)) < 10 else h
     for poly, z in D:

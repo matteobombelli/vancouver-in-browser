@@ -1,8 +1,9 @@
 // The last step of a frame: the scene is drawn into a picture of its own (ctx.target: 4 samples a pixel and display colours, exactly as the canvas would hold it), then copied
 // to the canvas with contact shade: where the depth picture shows things standing close together, light from the sky is kept out. Main calls paint() instead of renderer.render().
-// High up, or on a computer that can't keep 60 frames a second, there is no contact shade. ?shade=off and ?shade=on decide for it.
+// High up, or once core/quality.ts has had to step down, there is no contact shade. ?shade=off and ?shade=on decide for it.
 import { DepthTexture, FloatType, HalfFloatType, MathUtils, Mesh, NearestFilter, LinearFilter, OrthographicCamera, PlaneGeometry, RGFormat, Scene, ShaderMaterial, SRGBColorSpace, Vector2, Vector4, WebGLRenderTarget } from 'three'
 import type { Ctx } from '../../core/types'
+import { quality } from '../../core/quality'
 
 /** Metres around a point that shade it, but never less than this share of the distance: far off, whole streets are shaded. How dark it gets. */
 const REACH = 1.4, SPREAD = .022, DARK = 1.4
@@ -10,7 +11,7 @@ const REACH = 1.4, SPREAD = .022, DARK = 1.4
 export function painter(ctx: Ctx) {
   const { renderer, scene, camera } = ctx; renderer.info.autoReset = false
   const size = new Vector2(), reversed = renderer.state.buffers.depth.getReversed()
-  const picture = new WebGLRenderTarget(1, 1, { samples: 4, depthTexture: new DepthTexture(1, 1, FloatType), minFilter: NearestFilter, magFilter: NearestFilter })
+  const picture = new WebGLRenderTarget(1, 1, { samples: 4, depthTexture: new DepthTexture(1, 1, FloatType), minFilter: NearestFilter, magFilter: NearestFilter, storeMultisampledDepthBuffer: false })
   // three then writes tone-mapped display colours into it, as it does to the canvas: edges are smoothed after the film curve, not before
   Object.assign(picture, { isXRRenderTarget: true }); picture.texture.colorSpace = SRGBColorSpace; picture.texture.internalFormat = 'RGBA8'
   ctx.target = picture // shaders built ahead of time have to suit it
@@ -64,14 +65,13 @@ void main() {
 }`)
   const quad = new Mesh(new PlaneGeometry(2, 2)), stage = new Scene(), flat = new OrthographicCamera(); quad.frustumCulled = false; stage.add(quad)
   const step = (m: ShaderMaterial, to: WebGLRenderTarget | null) => { quad.material = m; renderer.setRenderTarget(to); renderer.render(stage, flat) }
-  const asked = new URLSearchParams(location.search).get('shade'); let pace = 12, last = 0, slow = asked === 'off', strong = slow ? 0 : 1
+  const asked = new URLSearchParams(location.search).get('shade'); let last = performance.now(), strong = asked === 'off' ? 0 : 1
   return function paint() {
-    const now = performance.now(), ms = now - last; last = now
-    if (!asked && ms < 250) { pace += (ms - pace) * .01; if (pace > 18.5) slow = true } // for good: switching it on again would only slow things down again
-    strong = MathUtils.clamp(strong + (slow ? -ms : ms) / 1000, 0, 1); u.uDark.value = strong * MathUtils.clamp((400 - camera.position.y) / 100, 0, 1)
+    const now = performance.now(), part = (now - last) / 2000; last = now // comes and goes over two seconds
+    strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); u.uDark.value = strong * MathUtils.clamp((400 - camera.position.y) / 100, 0, 1)
     renderer.getDrawingBufferSize(size); const fine = u.uStep.value = Math.max(2, Math.round(2 * renderer.getPixelRatio())) // as coarse on a sharper screen
     if (picture.width !== size.x || picture.height !== size.y) { picture.setSize(size.x, size.y); shade.setSize(Math.ceil(size.x / fine), Math.ceil(size.y / fine)) }
-    renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
+    picture.resolveDepthBuffer = u.uDark.value > 0; renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
     const e = camera.projectionMatrix.elements; u.uLens.value.set(1 / e[0], 1 / e[5], e[10], e[14])
     if (u.uDark.value > 0) step(look, shade)
     step(copy, null)

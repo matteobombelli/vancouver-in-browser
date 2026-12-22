@@ -51,28 +51,28 @@ patch('shadowmap_pars_fragment', /#if NUM_SUN_LIGHT_SHADOWS > 0\s+float getSunSh
     #define NEARER -
   #endif
   #define LOOK( map, at, z ) texture( directionalShadowMap[ map ], vec3( at, z ) )
+  #define LOOK4( map, at, r, z ) ( LOOK( map, at + vec2( .906, .423 ) * ( r ), z ) + LOOK( map, at + vec2( - .423, .906 ) * ( r ), z ) + LOOK( map, at - vec2( .906, .423 ) * ( r ), z ) + LOOK( map, at + vec2( .423, - .906 ) * ( r ), z ) )
   uniform mat4 uDayFar; // from the near map to the far one
+  // Eight points spread over a disc. The same ones for every pixel: turning them from pixel to pixel weaves patterns into soft edges.
+  const vec2 DISC[ 8 ] = vec2[ 8 ]( vec2( 0.196, 0.083 ), vec2( -0.347, 0.123 ), vec2( 0.223, -0.420 ), vec2( 0.141, 0.544 ), vec2( -0.535, -0.347 ), vec2( 0.695, -0.117 ), vec2( -0.471, 0.604 ), vec2( -0.065, -0.820 ) );
   float sunShadow( vec3 a, float facing ) { // the place in the near map; cosine between surface and sun
-    // four points on a disc, turned from pixel to pixel
-    float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2; vec2 t = vec2( cos( phi ), sin( phi ) ), q = abs( a.xy - .5 );
-    vec2 o0 = t * .354, o1 = vec2( - t.y, t.x ) * .935, o2 = - t * .791, o3 = vec2( t.y, - t.x ) * .612;
-    float w = 1. - smoothstep( .44, .495, max( q.x, q.y ) ), s = 1.;
+    vec2 q = abs( a.xy - .5 ); float w = 1. - smoothstep( .44, .495, max( q.x, q.y ) ), s = 1.;
     if ( w < 1. ) {
-      vec3 b = ( uDayFar * vec4( a, 1. ) ).xyz; vec2 e = abs( b.xy - .5 ); float in_ = 1. - smoothstep( .46, .5, max( e.x, e.y ) ), r = uDayPenumbra.w;
+      vec3 b = ( uDayFar * vec4( a, 1. ) ).xyz; vec2 e = abs( b.xy - .5 ); float in_ = 1. - smoothstep( .46, .5, max( e.x, e.y ) );
       float z = b.z - ( 0. NEARER directionalLightShadows[ 1 ].shadowBias * ( 1. + min( sqrt( 1. - min( facing * facing, 1. ) ) / facing, 6. ) ) ); // steeper: more play
-      if ( in_ > 0. ) s = mix( 1., ( LOOK( 1, b.xy + o3 * r, z ) + LOOK( 1, b.xy - o3 * r, z ) ) * .5, in_ );
+      if ( in_ > 0. ) s = mix( 1., LOOK4( 1, b.xy, uDayPenumbra.w, z ) * .25, in_ );
     }
     if ( w > 0. ) { // broad: only what is thrown from far away, softly. Most points are wholly lit or wholly shaded, and done sooner
-      float z = a.z - ( 0. NEARER directionalLightShadows[ 0 ].shadowBias ), up = z NEARER uDayPenumbra.z, r = uDayPenumbra.x, wide = uDayPenumbra.y, near = 0., tall = 4.;
-      vec2 o = t * wide * .8; mat2 turn = mat2( - .5, .866, - .866, - .5 );
-      float broad = LOOK( 0, a.xy + o, up ) + LOOK( 0, a.xy + turn * o, up ) + LOOK( 0, a.xy + o * turn, up );
-      if ( broad > 0. && broad < 3. ) { // on the soft edge: nine more, which must also find a way past what stands nearer
-        float any = 0., mid = z NEARER uDayPenumbra.z * .04; turn = mat2( - .7374, .6755, - .6755, - .7374 );
-        for ( int i = 0; i < 9; i ++ ) { o = turn * o; vec2 at = a.xy + o * sqrt( float( i ) * .17 + .1 ); broad += LOOK( 0, at, up ); any += LOOK( 0, at, mid ); }
-        broad = clamp( broad * .125 - .5, 0., 1. ) * min( any * .4, 1. ); // no light through the hairline between two houses
-      } else broad *= .3333334;
-      if ( broad > 0. ) near = LOOK( 0, a.xy + o0 * r, z ) + LOOK( 0, a.xy + o1 * r, z ) + LOOK( 0, a.xy + o2 * r, z ) + LOOK( 0, a.xy + o3 * r, z );
-      if ( broad > 0. && broad < 1. ) tall = LOOK( 0, a.xy + o0 * r, up ) + LOOK( 0, a.xy + o1 * r, up ) + LOOK( 0, a.xy + o2 * r, up ) + LOOK( 0, a.xy + o3 * r, up );
+      float z = a.z - ( 0. NEARER directionalLightShadows[ 0 ].shadowBias ), up = z NEARER uDayPenumbra.z, wide = uDayPenumbra.y, near = 0., tall = 0.;
+      float broad = LOOK4( 0, a.xy, wide * 1.2, up );
+      if ( broad > 0. && broad < 4. ) { // on the soft edge: eight more, which must also find a way past what stands nearer
+        float any = 0., ring = broad, mid = z NEARER uDayPenumbra.z * .04;
+        for ( int i = 0; i < 8; i ++ ) { vec2 at = a.xy + DISC[ i ] * wide; broad += LOOK( 0, at, up ); any += LOOK( 0, at, mid ); }
+        broad = clamp( broad * .125 - .5, 0., 1. ) * min( ring, 1. ) * min( any * .4, 1. ); // no light through the hairline between two houses
+        broad = 1. - ( 1. - broad ) * min( 4. - ring, 1. ); // runs over smoothly into the points where four were enough
+      } else broad *= .25;
+      if ( broad > 0. ) near = LOOK4( 0, a.xy, uDayPenumbra.x, z );
+      if ( broad > 0. && near < 4. ) tall = LOOK4( 0, a.xy, uDayPenumbra.x, up );
       s = mix( s, broad * ( 1. - max( tall - near, 0. ) * .25 ), w );
     }
     return s;

@@ -3,7 +3,7 @@ usage: python landmarks/doug-mitchell-arena/build.py      (plan, roof curve and 
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
-from kit import smooth, ground, curtain, rail, parapet, mapped, card
+from kit import smooth, called, ground, curtain, rail, parapet, mapped, card
 m = Mesh(('sheet', .6, .1, None), ('metal', .45, .4, None), ('glass', .08, .4, None), ('lamp', .5, 0, (1.0, .92, .78)), ('cast', .9, 0, None), ('membrane', .9, 0, None))
 SIL, SIL2, DARK, CONC, ROOF, WHITE, WOOD = (186, 191, 194), (160, 166, 170), (54, 58, 64), (176, 172, 163), (204, 206, 204), (222, 223, 220), (150, 112, 76)
 C = (482398.07, 5456425.08); F = Frame(m, *C, 332); g = min(ground(*F.xy(u, v)) for u in (-70, 0, 70) for v in (-50, 0, 50))
@@ -34,4 +34,4 @@ for u in np.linspace(-26, 16, 8): m.tube(F.at(u, 55.4, ground(*F.xy(u, 55.4))-.5
 for u in np.linspace(-23, 13, 7): F.box(u-.25, u+.25, 53.2, 53.7, 101.0, 101.17, (255, 244, 220), 'lamp', bottom=True)
 for u in (-8.2, -5.4, -2.6, .2): F.box(u, u+2.4, 50.5, 50.8, gl+.12, gl+2.6, (36, 40, 46), 'metal'); F.box(u+.12, u+2.28, 50.8, 50.84, gl+.3, gl+2.45, (96, 120, 130), 'glass')
 m.cap(shapely.Polygon([F.xy(*x) for x in ((-28, 50.4), (18, 50.4), (18, 58), (-28, 58))]), gl+.1, CONC, 'cast')
-rep = mapped((482398, 5456425), inside=shapely.Polygon([F.xy(*x) for x in ((-80, -57), (84, -57), (84, 43), (18, 43), (18, 58), (-80, 58))])); card('doug-mitchell-arena', 'Doug Mitchell Thunderbird Sports Centre', *C, 180, rep); smooth(m, roofs=True); m.write('doug-mitchell-arena', '482000_5456000')
+rep = mapped((482398, 5456425), inside=shapely.Polygon([F.xy(*x) for x in ((-80, -57), (84, -57), (84, 43), (18, 43), (18, 58), (-80, 58))])); card('doug-mitchell-arena', 'Doug Mitchell Thunderbird Sports Centre', *C, 180, rep); smooth(m, roofs=True); called(m, metal='steel', sheet='metal'); m.write('doug-mitchell-arena', '482000_5456000')

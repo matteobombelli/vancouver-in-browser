@@ -21,7 +21,7 @@ RGB = np.array([(126,126,124), (103,107,112), (107,109,110), (156,153,147), (106
 AREA = {'grass': 'grass', 'park': 'grass', 'meadow': 'rough', 'pitch': 'grass', 'recreation_ground': 'grass', 'village_green': 'grass', 'dog_park': 'dirt', 'cemetery': 'grass', 'golf_course': 'grass', 'fairway': 'grass',
         'green': 'grass', 'tee': 'grass', 'driving_range': 'grass', 'rough': 'rough', 'bunker': 'sand', 'farmland': 'dirt', 'railway': 'ballast', 'traffic_island': 'sidewalk',
         'garden': 'yard', 'flowerbed': 'wood', 'residential': 'yard', 'allotments': 'dirt', 'playground': 'mulch', 'construction': 'dirt', 'brownfield': 'dirt', 'nature_reserve': 'wood',
-        'pedestrian': 'plaza', 'plaza': 'plaza', 'beach': 'sand', 'sand': 'sand', 'shingle': 'shingle', 'bare_rock': 'rock', 'rock': 'rock', 'reef': 'rock', 'scree': 'shingle', 'wood': 'wood', 'forest': 'wood', 'shrub': 'wood', 'scrub': 'wood', 'shrubbery': 'wood', 'grassland': 'rough', 'wetland': 'rough', 'religious': 'lot'}
+        'pedestrian': 'plaza', 'plaza': 'plaza', 'beach': 'sand', 'sand': 'sand', 'shingle': 'shingle', 'bare_rock': 'rock', 'rock': 'rock', 'reef': 'rock', 'islet': 'rock', 'scree': 'shingle', 'wood': 'wood', 'forest': 'wood', 'shrub': 'wood', 'scrub': 'wood', 'shrubbery': 'wood', 'grassland': 'rough', 'wetland': 'rough', 'religious': 'lot'}
 
 SCALE = WORK/'G3/scale.json'
 LIKE = {'drive': 'asphalt', 'path': 'asphalt', 'bike': 'asphalt', 'boulevard': 'grass', 'apron': 'sidewalk', 'gravel': 'dirt', 'trail': 'dirt', 'shoulder': 'dirt', 'mulch': 'dirt', 'court': 'asphalt', 'board': 'pier', 'steps': 'sidewalk', 'lawn': 'grass', 'rough': 'grass', 'bed': 'dirt', 'patio': 'sidewalk', 'rock': 'dirt', 'moss': 'dirt', 'shingle': 'dirt'}
@@ -39,6 +39,8 @@ def layout(src):
             add(parks.geometry[plaza], 'plaza'); add(parks.geometry[~plaza], 'grass')
     land = polys(load('osm_land'))
     for cls in ('grass', 'rough', 'wood', 'sand', 'gravel', 'shingle', 'rock'): add(land.geometry[land['class'].map(AREA) == cls], cls)
+    for name, cls in (('ubc_beach', 'sand'), ('dnv_tidal_flats', 'dirt')):
+        if (WORK/'vec'/f'{name}.parquet').exists(): add(polys(load(name)).geometry, cls)
     tags = lu.source_tags.fillna('').astype(str); pitch = lu['class'].eq('pitch')      # hard courts; ball games on grass stay grass
     add(lu.geometry[pitch & tags.str.contains('"sport": "[^"]*(?:tennis|pickleball|basketball|hockey|netball)')], 'court'); add(lu.geometry[pitch & tags.str.contains('beachvolleyball|"surface": "sand"')], 'sand')
     add(lu.geometry[lu['class'].eq('playground') & tags.str.contains('"surface": "sand"')], 'sand'); add(lu.geometry[lu['class'].isin(['bunker'])], 'sand')
@@ -74,7 +76,7 @@ def layout(src):
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
     add(polys(pier).geometry, 'deck'); add(shapely.buffer(pier.geometry[line].values, 1.5), 'pier'); return layers
 def shore(src, lab, rng):
-    """What lies between a seawall or a bank and the sea is rock, boulders and shingle, whatever park or lot the map says it belongs to: only mapped beaches and lawns stay. Changes lab;
+    """What lies between a seawall or a bank and the sea is rock and boulders, with shingle in flat pockets, whatever park or lot the map says it belongs to: only mapped beaches and lawns stay. Changes lab;
     -> how wet it is (1 m, north up): dark below the usual high tide."""
     from pipeline.common.ground import dtm
     from pipeline.shoreworks.shore import openwater, walk
@@ -83,14 +85,15 @@ def shore(src, lab, rng):
     e0, n0 = parse(src); z = up(dtm(src)); k = len(lab)//M; L = lab[k//2::k, k//2::k]; d = distance_transform_edt(~sea); gy, gx = np.gradient(gaussian_filter(z, 1.5)); slope = np.hypot(gx, gy)
     polys = lambda g: g[g.geom_type.isin(['Polygon', 'MultiPolygon'])]; load = vectors(src)[0]; land, use = polys(load('osm_land')), polys(load('osm_land_use')); T = from_origin(e0, n0+SRC, 1, 1)
     on = lambda g: rasterize(g, (M, M), transform=T, dtype='u1') > 0 if len(g) else np.zeros((M, M), bool)
-    lawn = on([*land.geometry[land['class'].isin(['grass', 'wetland'])], *use.geometry[use['class'].isin(['grass', 'pitch', 'golf_course', 'village_green', 'garden', 'farmland', 'wetland'])]]); beach = on([*land.geometry[land['class'].isin(['beach', 'sand'])], *use.geometry[use['class'].isin(['beach'])]])
+    lawn = on([*land.geometry[land['class'].isin(['grass', 'wetland'])], *use.geometry[use['class'].isin(['grass', 'pitch', 'golf_course', 'village_green', 'garden', 'farmland', 'wetland'])]]); beach = on([*land.geometry[land['class'].isin(['beach', 'sand'])], *use.geometry[use['class'].isin(['beach'])], *(g for f in ('ubc_beach', 'dnv_tidal_flats') if (WORK/'vec'/f'{f}.parquet').exists() for g in load(f).geometry)])
+    heap = on(list(shapely.buffer(load('dnv_riprap').geometry.values, 5))) if (WORK/'vec/dnv_riprap.parquet').exists() else np.zeros((M, M), bool)      # mapped as a line along the bank
     path = up(walk(src)[1]); side = np.zeros((M, M), bool)
     if path.any(): dp, (i, j) = distance_transform_edt(~path, return_indices=True); side = (dp < 60) & (d < d[i, j]-.3) & (z < 4.5)          # nearer the sea than the walk is
-    WILD = [C[c] for c in ('lot', 'yard', 'grass', 'lawn', 'rough', 'wood', 'dirt', 'sea')]; s = np.isin(L, WILD) & ~lawn & ~beach & ~sea & (side | (z < 2.2) & (d < 60) | (slope > .3) & (d < 15) & (z < 4.5))
+    WILD = [C[c] for c in ('lot', 'yard', 'grass', 'lawn', 'rough', 'wood', 'dirt', 'sea')]; s = np.isin(L, WILD) & ~lawn & ~beach & ~sea & (side | (z < 2.2) & (d < 60) | (slope > .3) & (d < 15) & (z < 4.5) | heap & (d < 60))
     n = label(s | sea, np.ones((3, 3)))[0]; s &= np.isin(n, np.unique(n[sea]))                                                            # not a hollow inland
     wide = lambda a: np.kron(zoom(a.astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')); noise = lambda r: (lambda a: a/a.std())(gaussian_filter(rng.standard_normal((M, M)).astype('f4'), r))
-    A = wide(gaussian_filter(np.where(s, 1., 0), .5)) > .4; A &= np.isin(lab, WILD); flat = wide(.17+.05*noise(4)-gaussian_filter(slope, 1)) > 0; high = wide(z-3-.8*noise(3)) > 0; near = wide(distance_transform_edt(~beach) < 60) > .5 if beach.any() else np.zeros_like(A)
-    lab[A] = C['rock']; lab[A & high] = C['moss']; lab[A & flat] = C['shingle']; lab[A & flat & near] = C['sand']
+    A = wide(gaussian_filter(np.where(s, 1., 0), .5)) > .12; A &= np.isin(lab, WILD); flat = wide(np.minimum(.17-gaussian_filter(slope, 1), 0.1*(noise(5)+.4*noise(2)-1.1))) > 0; high = wide(z-3-.8*noise(3)) > 0;
+    lab[A] = C['rock']; lab[A & high] = C['moss']; lab[A & flat] = C['shingle']
     return np.clip((2-z)/.6, 0, 1).astype('f4')*(s | beach)
 def cls_(lab, n): k = len(lab)//n; return lab[k//2::k, k//2::k]
 def paint(src):

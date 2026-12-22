@@ -4,7 +4,7 @@ import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
 from shapes import *
 from kit import smooth, ground, curtain, mapped, card
-m = Mesh(('panels', .6, .1, None), ('glass', .08, .4, None), ('metal', .45, .4, None), ('membrane', .9, 0, None), ('cedar', .7, 0, None), ('cast', .9, 0, None), ('warm', .6, 0, (1.0, .74, .42)))
+m = Mesh(('panels', .6, .1, None), ('glass', .08, .4, None), ('metal', .45, .4, None), ('membrane', .9, 0, None), ('cedar', .7, 0, None), ('cast', .9, 0, None), ('warm', .6, 0, (1.0, .74, .42)), ('hall', .08, .4, (.44, .33, .2)))
 C, HEAD = (481827.8, 5457119.79), 332; F = Frame(m, *C, HEAD); G = lambda u, v: ground(*F.xy(u, v))
 TAUPE, TAUPE2, PALE, GLASS, DARK, ROOF, WOOD, CONC, LIGHT = (104, 95, 88), (88, 81, 76), (176, 186, 190), (66, 92, 104), (54, 56, 60), (152, 151, 146), (196, 142, 88), (172, 169, 161), (206, 206, 200)
 def side(k, at, t0, t1):
@@ -39,24 +39,24 @@ a, d, n, L = side('E', 17.6, -24, 43); curtain(m, a, d, n, 1, L-1, 109.8, 112.4,
 F.box(-32, -24, 4, 21, 86, 109.6, TAUPE, 'panels', topcol=ROOF); F.box(-38, -32, 0, 10, 100, 107.7, TAUPE, 'panels', topcol=ROOF); F.box(-30, -7, -2.2, 0, 100, 106.8, TAUPE, 'panels', topcol=ROOF); F.box(-22, 36, 17.6, 20.2, 100, 109.6, TAUPE, 'panels', topcol=ROOF)
 for u, l, v, w, h in ((2, 9, 4, 6, 1.7), (22, 6, 5, 5, 1.3)): F.box(u, u+l, v, v+w, 113.3, 113.3+h, (150, 152, 152), 'metal')
 # ---- the east front: glass that leans back towards the top
-g = min(G(-20, 26), G(30, 26))-.4; a, d, n, L = side('E', 22.8, -21, 32); curtain(m, a, d, n, 0, L, g, 103, GLASS, PALE, 1.55, [g+3.6, g+7.6, g+11.6]); A = lambda t, o, z: (*(a+d*t+n*o), z)
-m.quad(A(0, .05, 103), A(L, .05, 103), A(L, -2.7, 109.6), A(0, -2.7, 109.6), GLASS, 'glass', (*(n*.9), .4))
+g = min(G(-20, 26), G(30, 26))-.4; a, d, n, L = side('E', 22.8, -21, 32); curtain(m, a, d, n, 0, L, g, 103, GLASS, PALE, 1.55, [g+3.6, g+7.6, g+11.6], mat='hall'); A = lambda t, o, z: (*(a+d*t+n*o), z)
+m.quad(A(0, .05, 103), A(L, .05, 103), A(L, -2.7, 109.6), A(0, -2.7, 109.6), GLASS, 'hall', (*(n*.9), .4))
 for t in np.linspace(0, L, 35): m.tube(A(t, .12, 103), A(t, -2.6, 109.65), .05, .05, PALE, 'metal', 4)
 for t, s in ((0, -1), (L, 1)): m.tri(A(t, 0, 103), A(t, -2.7, 109.6), A(t, -2.7, 103), TAUPE, 'panels', (*(d*s), 0)); m.quad(A(t, 0, g), A(t, -8, g), A(t, -8, 103), A(t, 0, 103), TAUPE, 'panels', (*(d*s), 0))
 # ---- atrium: glass wall with timber posts, under eleven folds
-V0, V1, HI, LO = -26.4, .4, 109.95, 107.3; g = G(20, -26)-.4; a, d, n, L = side('W', -23.6, -8, 30); curtain(m, a, d, n, 0, L, g, LO, GLASS, PALE, 1.53, [g+3.3, g+7.5, g+11.7, g+15.9], wide=.09, deep=.18)
+V0, V1, HI, LO = -26.4, .4, 109.95, 107.3; g = G(20, -26)-.4; a, d, n, L = side('W', -23.6, -8, 30); curtain(m, a, d, n, 0, L, g, LO, GLASS, PALE, 1.53, [g+3.3, g+7.5, g+11.7, g+15.9], wide=.09, deep=.18, mat='hall')
 for t in np.arange(0, L+.1, 4.6): block(m, a, d, n, max(0, t-.16), min(L, t+.16), g, LO+1, -.12, WOOD, 'cedar', -.75)
-a2, d2, n2, L2 = side('W', -23.6, 30, 43); curtain(m, a2, d2, n2, 0, L2, 103, LO, GLASS, PALE, 1.5)
+a2, d2, n2, L2 = side('W', -23.6, 30, 43); curtain(m, a2, d2, n2, 0, L2, 103, LO, GLASS, PALE, 1.5, mat='hall')
 for i in range(11):
     p = -4+4.6*i; q = [(max(-8, p-2.3), LO), (p, HI), (min(43.6, p+2.3), LO)]
     for (u0, z0), (u1, z1) in zip(q, q[1:]):
         s = np.sign(z0-z1)*1.; m.quad(F.at(u0, V0, z0+.28), F.at(u1, V0, z1+.28), F.at(u1, V1, z1+.28), F.at(u0, V1, z0+.28), LIGHT, 'membrane', (*(F.u*s*.6), .8)); m.quad(F.at(u0, V0, z0), F.at(u1, V0, z1), F.at(u1, V0+3, z1), F.at(u0, V0+3, z0), WOOD, 'cedar', (0, 0, -1))
         m.quad(F.at(u0, V0, z0-.12), F.at(u1, V0, z1-.12), F.at(u1, V0, z1+.3), F.at(u0, V0, z0+.3), WOOD, 'cedar', (*-F.v, 0)); m.quad(F.at(u0, V0+.02, z0+.3), F.at(u1, V0+.02, z1+.3), F.at(u1, V0+.02, z1+.4), F.at(u0, V0+.02, z0+.4), DARK, 'metal', (*-F.v, 0))
-    m.tri((*(a+d*(30-q[0][0])+n*.05), LO), (*(a+d*(30-q[2][0])+n*.05), LO), (*(a+d*(30-p)+n*.05), HI), GLASS, 'glass', (*n, 0))
+    m.tri((*(a+d*(30-q[0][0])+n*.05), LO), (*(a+d*(30-q[2][0])+n*.05), LO), (*(a+d*(30-p)+n*.05), HI), GLASS, 'hall', (*n, 0))
 # doors in the atrium front with a warm glow, the south entrance and the leaning glass wedge beside it
 for t in (14, 24.6): block(m, a, d, n, t-2.6, t+2.6, g+3.0, g+3.3, 2.2, DARK, 'metal'); block(m, a, d, n, t-2, t+2, g+.4, g+3.0, .22, DARK, 'metal'); [panel(m, a, d, n, t+q-.42, t+q+.42, g+.5, g+2.8, (90, 112, 120), 'glass', .25) for q in (-1.5, -.5, .5, 1.5)]
 W = [(-40, -4.6), (-64, 1.9), (-40, 1.9)]; P = shapely.Polygon([F.xy(*w) for w in W]); prism(m, P, G(-50, -4)-1, 99.4, GLASS, 'glass', topcol=ROOF, topmat='membrane')
-a, d, n, L = [(q, e, w, l) for q, e, w, l in edges(P, 2) if w@F.v < -.5][0]; curtain(m, a, d, n, 0, L, G(-50, -4)-.4, 99.4, GLASS, PALE, 1.55, [91.6, 95.5]); block(m, a, d, n, 0, L, 99.2, 100.2, .3, TAUPE2, 'panels', -.4)
+a, d, n, L = [(q, e, w, l) for q, e, w, l in edges(P, 2) if w@F.v < -.5][0]; curtain(m, a, d, n, 0, L, G(-50, -4)-.4, 99.4, GLASS, PALE, 1.55, [91.6, 95.5], mat='hall'); block(m, a, d, n, 0, L, 99.2, 100.2, .3, TAUPE2, 'panels', -.4)
 # the west steps and terrace wall
 g = G(-20, -36); F.box(-33, -10, -36.5, -30.5, g-1, g+.9, CONC, 'cast')
 for i in range(5): F.box(-10, 2, -36.5+i*.0, -30.5-0, g-1, g+.02, CONC, 'cast') if i == 0 else F.box(-33, -10, -36.5-(5-i)*.4, -36.5, g-1, g+.9-(5-i)*.18, LIGHT, 'cast')

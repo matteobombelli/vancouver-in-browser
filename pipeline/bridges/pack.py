@@ -54,17 +54,19 @@ def build(M, S, o):
             x = side*(hw-.55-walk); M.band(at(x-.07, Zs(x)+.02), at(x+.07, Zs(x)+.02), WHITE)
         if hw > 3.5:
             for x in (-.12, .12): M.band(at(x-.06, z+.02), at(x+.06, z+.02), YELLOW)
-    thick = 1.4 if cls == 'rail' else .7 if foot else float(np.clip(hw*.22, 1.0, 1.5))
+    thick = 1.9 if cls == 'rail' else .7 if foot else float(np.clip(hw*.22, 1.0, 1.5))
     low = z-np.minimum(thick, np.maximum(drop, 0)+.3)
     for side in (-1, 1):
         e = side*hw; A, B = at(e, low), at(e, Zs(e))
-        if side > 0: M.band(B, A, FASCIA, solid)          # faces out to the left
+        if cls == 'rail':                                 # box girder: a thin edge, then a side that slopes in to a narrow foot
+            X, Y = at(e, np.maximum(z-.3, low)), at(side*1.15, low); [M.band(*((Q, P) if side > 0 else (P, Q)), col, solid) for P, Q, col in ((X, B, FASCIA), (Y, X, UNDER))]
+        elif side > 0: M.band(B, A, FASCIA, solid)          # faces out to the left
         else: M.band(A, B, FASCIA, solid)
-        h = .25 if cls == 'rail' else 1.0; wall = .2 if foot else .3
+        h = .8 if cls == 'rail' else 1.0; wall = .2 if foot else .3
         o1, i1 = at(e, z+h), at(e-side*wall, z+h); o0, i0 = at(e, z), at(e-side*wall, z)
         if side > 0: M.band(o1, o0, PARAPET, raised); M.band(i0, i1, PARAPET, raised); M.band(i1, o1, PARAPET, raised)
         else: M.band(o0, o1, PARAPET, raised); M.band(i1, i0, PARAPET, raised); M.band(o1, i1, PARAPET, raised)
-    M.band(at(hw, low), at(-hw, low), UNDER, solid)
+    under = 1.15 if cls == 'rail' else hw; M.band(at(under, low), at(-under, low), UNDER, solid)
     caps(M, o, at, low, z, hw, np.r_[raised[:1], raised[-1:]], solid)
     if cls == 'rail':
         for side in (-.72, .72): rail(M, at(side, z+.02))

@@ -4,10 +4,12 @@
 import { BufferAttribute, BufferGeometry, Color, CubeCamera, DoubleSide, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, IcosahedronGeometry, PlaneGeometry, ShaderMaterial, SRGBColorSpace, Texture, Vector3, WebGLCubeRenderTarget, type Camera, type DirectionalLight, type HemisphereLight, type Object3D, type Scene } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type Ctx } from '../../core/types'
 import { cityCube, day } from '../../core/day'
 import { absent } from '../../core/files'
+import { houseMesh } from '../houses'
 import { bright } from './light'
 import { offsets, parts, type Tile } from '../../core/parts'
 
@@ -119,8 +121,17 @@ void main() {
     far.push({ uri, x: +e + 750 - ORIGIN.e, z: ORIGIN.n - +n - 750, run })
   })
   const meshes = (root: Object3D) => { const l: Mesh[] = []; root.updateMatrixWorld(true); root.traverse(o => { if ((o as Mesh).isMesh) l.push(o as Mesh) }); return l }
+  // houses are kept apart from the coarse buildings, twenty bytes each (tiles built before that have them in the glb)
+  const listed: Promise<Record<string, number>> = fetch('/tiles/buildings/index.json').then(r => r.json()).then(i => i.tiles ?? {}).catch(() => ({}))
+  async function housesIn(e: string, n: string) {
+    if (!(await listed)[`${e}_${n}`]) return
+    const all = await fetch(`/tiles/buildings/b/${e}_${n}.bin`).then(r => r.arrayBuffer()), some = 250 * 20, parts: BufferGeometry[] = []
+    for (let i = 0; i < all.byteLength; i += some) { parts.push(houseMesh(all.slice(i, i + some))); await new Promise(r => setTimeout(r)) } // a few milliseconds each
+    const m = new Mesh(mergeGeometries(parts), houses); m.position.set(+e - ORIGIN.e, 0, ORIGIN.n - +n - 1500); return m
+  }
   later('buildings', async uri => {
-    const { scene: root } = await gltf.loadAsync(uri), list = meshes(root), cells = new Set<number>()
+    const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!, [{ scene: root }, homes] = await Promise.all([gltf.loadAsync(uri), housesIn(e, n).catch(() => undefined /* being built again */)]); if (homes) root.add(homes)
+    const list = meshes(root), cells = new Set<number>()
     for (const m of list) { m.material = houses; await survey(m, cells) }
     scene.add(root); return () => { scene.remove(root); list.forEach(m => m.geometry.dispose()); cells.forEach(k => roofs.delete(k)) }
   })

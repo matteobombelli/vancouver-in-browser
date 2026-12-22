@@ -87,7 +87,7 @@ class World:
         fp = gpd.read_parquet(WORK/'G5'/f'{src}_around.parquet'); s.polys = fp.geometry.values; s.ptree = shapely.STRtree(s.polys)
         s.cuts = [(shapely.LineString(s.o+np.multiply.outer([f['a']+.02, f['b']-.02], f['u'])+f['off']*f['n']), f['base']-3, f['top']) for f in faces if f['b']-f['a'] > .1]
         s.ctree = shapely.STRtree([c[0] for c in s.cuts])
-        s.runs = s.join(); s.let = []; s.numbers = {}; s.rtree = shapely.STRtree([r.seg for r in s.runs])
+        s.look = dict(zip(st.index, st['look'].astype(int))) if 'look' in st else {}; s.runs = s.join(); s.let = []; s.numbers = {}; s.rtree = shapely.STRtree([r.seg for r in s.runs])
 
     def buried(s, t):
         """Does another drawn wall (a turret, a bay, a pier) stand through or in front of part of this?"""
@@ -267,7 +267,7 @@ def sign(W, x, r, a, b, style, rng):
                     t.box('lamp', q+k*wide, y0+tall+.08, .24, .36, .16, .08, 0xffd9a0, 230)
         else:                                          # loose letters on the wall itself
             wall = r.face(q)['wall']; glassy = r.face(q)['style'] <= 2
-            ink2 = WHITE if glassy or lum(wall) < 135 else (board if lum(board) < 110 else BLACK)
+            ink2 = WHITE if glassy or lum(wall) < 117 else (board if lum(board) < (110 if lum(wall) > 180 else 50) else BLACK)   # light or dark, whichever stands out more
             if chain: ink2 = board if abs(lum(board)-lum(wall)) > 105 and not glassy else ink2
             if font in ('didot', 'type'): font = 'gill'
             text, h = fit(text, font, min(w-.2, 8.), min(float(rng.uniform(.6, .9)), room))
@@ -392,7 +392,7 @@ def door(W, d, i, placed, out):
     if ob-oa < w+.05:
         w = ob-oa-.05
         if w < dict(main=1.3, shop=.9, garage=1.9, home=.95, service=.95)[kind]: return 'narrow'
-    if kind == 'home': c = beside(r, c, w)
+    if kind == 'home': c, w = beside(r, c, w)
     for dq in (0, w*.6, -w*.6, w*1.1, -w*1.1):
         q = float(np.clip(c+dq, oa+w/2+.02, ob-w/2-.02))
         t = build(W, d, r, q, w, i, rng)
@@ -439,12 +439,18 @@ def panes(r, q):
     """The painted windows round q -> [(left, right, sill, head)]."""
     w = windows(r.face(q)); return [] if not w else [(x+w['lo']*w['B'], x+w['hi']*w['B'], lo, hi) for x, lo, hi, ok in zip(w['x'], w['sill'], w['head'], w['ok']) if ok and abs(x+w['B']/2-q) < 8]
 def beside(r, c, w):
-    """A front door cuts no window in half: the nearest place that hides none of one, or all of it."""
-    glass = panes(r, c)
-    for dq in sorted(np.arange(-1.5, 1.51, .1), key=abs):
-        a, b = c+dq-w/2-.06, c+dq+w/2+.06
-        if any(oa <= a and b <= ob for oa, ob in r.open) and all(x1 <= a or x0 >= b or (x0 >= a and x1 <= b) for x0, x1, _, _ in glass): return float(c+dq)
-    return c
+    """A front door cuts no window in half: the nearest place clear of all of them and of their painted surrounds (13 cm), if need be with a narrower door; else clear of the glass; else one that hides a whole window. -> (place, width)"""
+    glass = panes(r, c); near = c+np.array(sorted(np.arange(-2.6, 2.61, .1), key=abs))
+    for gap, w_ in ((.17, w), (.17, 1.), (.06, 1.)):
+        for q in near:
+            a, b = q-w_/2, q+w_/2
+            if any(oa <= a-.06 and b+.06 <= ob for oa, ob in r.open) and all(x1 <= a-gap or x0 >= b+gap for x0, x1, _, _ in glass): return float(q), w_
+    return next((float(q) for q in near if any(oa <= q-w/2-.06 and q+w/2+.06 <= ob for oa, ob in r.open) and all(x1 <= q-w/2-.06 or x0 >= q+w/2+.06 or (x0 >= q-w/2 and x1 <= q+w/2) for x0, x1, _, _ in glass)), c), w
+
+def stucco(look, seed):
+    """Does facade.ts plaster this house? The same rule as there."""
+    kind, age = divmod(look, 10); r2 = glsl(seed, 11, 5)
+    return kind == 2 and 1 < age < 5 or (age == 1 and r2 >= .86) or (age == 2 and r2 < .75) or (age == 3 and r2 < .7) or age in (4, 5) or (age == 6 and .55 <= r2 < .75)
 
 def home(W, d, r, q, w, t, num, g, top, wall, rng):
     """Door at the floor the house's windows are counted from, with the steps that lead up to it on private ground."""
@@ -468,10 +474,10 @@ def home(W, d, r, q, w, t, num, g, top, wall, rng):
     style = int(rng.integers(3)); porch = int(rng.integers(3)) if top-bottom > 2.75 else 2
     mask = (1 << (style+1)) | (1 << 4) | (1 << 5) | (1 << (6+porch) if porch < 2 else 0)
     t.add(DOOR, 'door', q, bottom, 0, w, h, 0, DOORCOL[rng.integers(len(DOORCOL))], u=mask, v=int(rng.random() < .8))
-    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0xb4afa4, STEEL, 0x6f5a45, 0x6f5a45][int(rng.integers(5)) if glsl(face_seed(r, q), 11, 5) < .65 else int(rng.integers(2))], v=1 << (n-1))   # stucco houses have concrete ones, siding also wood or grey paint
+    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0xb4afa4, STEEL, 0x6f5a45, 0x6f5a45][int(rng.integers(2 if stucco(W.look.get(r.bid, 0), face_seed(r, q)) else 5))], v=1 << (n-1))   # stucco houses have concrete stepss have concrete ones, siding also wood or grey paint
     if num:                                            # on the wall beside the door, else above it, never on a window; else on the riser of a step, or small on the door itself
         nh, ink = .2, BLACK if lum(wall) > 120 else WHITE; half = nh*atlas.DIGIT*len(str(num))/2; glass = panes(r, q)
-        def bare(at, z): return any(a+half+.05 <= at <= b-half-.05 for a, b in r.open) and not any(a < at+half+.06 and b > at-half-.06 and lo < z+nh/2+.06 and hi > z-nh/2-.06 for a, b, lo, hi in glass)
+        def bare(at, z): return any(a+half+.05 <= at <= b-half-.05 for a, b in r.open) and not any(a < at+half+.16 and b > at-half-.16 and lo < z+nh/2+.2 and hi > z-nh/2-.18 for a, b, lo, hi in glass)   # 13 cm of painted surround, a sill below
         spots = [(q+k*(w/2+half+.16), bottom+z) for z in (1.62, 1.35, 1.9) for k in (1, -1)]+([(q, bottom+h+.2)] if porch == 2 and top-bottom-h > .45 else [])
         at = next((s for s in spots if bare(*s)), None)
         if at: t.number(num, *at, .03, nh, ink)
@@ -487,7 +493,7 @@ def title(W, s, placed, out, mains, who):
     r, c, (oa, ob) = hit; face = r.face(c); wall = face['wall']
     big = s.kind in ('hotel', 'school', 'culture', 'public', 'worship', 'health')
     font = str(rng.choice({'hotel': ['didot', 'serif', 'futura', 'gill'], 'school': ['times', 'gill', 'sans'], 'culture': ['futura', 'gill', 'narrow'], 'apartment': ['serif', 'times', 'didot', 'gill', 'script']}.get(s.kind, ['gill', 'futura', 'sans', 'times'])))
-    dark = lum(wall) < 140 or face['style'] <= 2; ink = WHITE if 85 < lum(wall) < 140 else (BRASS if rng.random() < .5 else SILVER) if dark else (BRONZE if rng.random() < .7 else BLACK)   # metal letters vanish on a wall of middling tone
+    dark = lum(wall) < 117 or face['style'] <= 2; ink = WHITE if 70 < lum(wall) < 117 else BLACK if 117 <= lum(wall) < 185 else (BRASS if rng.random() < .5 else SILVER) if dark else (BRONZE if rng.random() < .7 else BLACK)   # metal letters vanish on a wall of middling tone
     text = name.upper() if font in ('futura', 'times', 'gill') and rng.random() < .7 else name
     g = float(W.ground(r.xy(np.array([c]), .05))[0]); top = r.top(c-.5, c+.5)
     door = mains.get(s.bid)

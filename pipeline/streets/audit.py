@@ -1,11 +1,11 @@
 """Follows every mapped road and path through what is drawn (data/work/ways, bridge decks in data/work/G9, heights) and lists where it fails.
-usage: python -m pipeline.streets.audit [SRC ...] [-j 2]      (every tile of the region that has ways, when none is given; about half a second a tile)
+usage: python -m pipeline.streets.audit [SRC ...] [-j 2] [--lumps: list them tile by tile]      (every tile of the region that has ways, when none is given; about half a second a tile)
 Writes data/work/audit.parquet: point, what, class, name, amount (metres), src. What can be wrong:
   broken    the way is mapped but nothing is drawn there, for `amount` metres (tunnels and indoor ways don't count)
   pinched   a carriageway narrower than 2.5 m                     step     its surface jumps by `amount` within a metre, also where it meets a bridge
   jump      it gets wider or narrower by `amount` within 4 m, away from junctions
   seam      two tiles draw it with widths that differ by `amount`  building it runs through a house
-  lump      the ground of the carriageway rises or drops by `amount` against the road's own cross-section (a smeared loading dock, a bank, a hole)
+  lump      the ground of the carriageway rises or drops by `amount` against the road's own cross-section, tilt and crown allowed (a smeared loading dock, a bank, a hole)
   gap       two ends of the map itself, `amount` apart and facing each other, that nothing joins"""
 import os, pickle, sys, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from multiprocessing import get_context
@@ -64,9 +64,11 @@ def tile(src):
                 for a, b in runs(free & (j > 3)):
                     q = shapely.Point(p[(a+b)//2]); near = cars.query(q, predicate='dwithin', distance=16)
                     if not any(r.geometry.values[i] is not row['geometry'] for i in near): add(p[(a+b)//2], 'jump', row, j[a:b].max())      # not where a second carriageway or a parking lot joins in
-                if height is not None:                                 # seven points across, up to 40 cm from the kerbs, against the line through the middle five
+                if height is not None:                                 # seven points across, up to 40 cm from the kerbs, against a tilted, crowned surface through the middle five
                     u = np.linspace(-1, 1, 7)*np.maximum(np.minimum(np.minimum(left, right)*RES, np.median(wide)/2)-.4, .5)[:, None]; c = p[:, None]+np.c_[-t[:, 1], t[:, 0]][:, None]*u[..., None]; h = np.asarray(height(c[..., 0], c[..., 1]), float)
-                    x = u[:, 1:6]; m = (h[:, 1:6]*x).sum(1)/np.maximum((x*x).sum(1), 1e-6); o = np.median(h[:, 1:6]-m[:, None]*x, 1); worst = np.abs(h-m[:, None]*u-o[:, None]).max(1)
+                    x = u[:, 1:6]; worst = np.full(len(p), np.inf)
+                    for crown in np.arange(-.02, .071, .01):           # a road falls to both sides, up to 7 % on old Richmond roads: whichever fits best
+                        y = h+crown*np.abs(u); m = (y[:, 1:6]*x).sum(1)/np.maximum((x*x).sum(1), 1e-6); o = np.median(y[:, 1:6]-m[:, None]*x, 1); worst = np.minimum(worst, np.abs(y-m[:, None]*u-o[:, None]).max(1))
                     for a, b in runs(inside & ok & (worst > .15)):
                         if b-a >= 2: add(p[(a+b)//2], 'lump', row, worst[a:b].max())
                 for a in np.flatnonzero(np.diff((p//SRC).sum(1)) != 0):
@@ -114,5 +116,8 @@ def main(names, jobs=2):
     d = pd.DataFrame(found, columns=['e', 'n', 'what', 'class', 'name', 'amount', 'src']); gpd.GeoDataFrame(d, geometry=gpd.points_from_xy(d.e, d.n), crs=CRS).to_parquet(WORK/'audit.parquet')
     km = pd.DataFrame([(c, *v) for _, k, _ in res for c, v in k.items()], columns=['class', 'mapped', 'missing']).groupby('class').sum()/1000
     print(km.round(2).to_string()); print(f'all: {km.mapped.sum():.0f} km mapped, {km.missing.sum():.2f} km missing'); print(d.assign(of=np.where(d['class'].isin(CAR), 'road', 'path')).groupby(['what', 'of']).amount.agg(['size', 'max']).to_string()); print(f'{len(names)} tiles, {time.time()-t:.0f} s')
+    l = d[d.what.eq('lump')].sort_values('amount', ascending=False)
+    if '--lumps' in sys.argv:
+        for src, g in l.groupby('src'): print(f'{src}: {len(g)} lumps over 15 cm, {(g.amount > .3).sum()} over 30 cm; worst', '; '.join(f'{r.name_ or r.cls} {r.e:.0f},{r.n:.0f} {r.amount} m' for r in g.rename(columns={'name': 'name_', 'class': 'cls'}).head(8).itertuples()))
 
-if __name__ == '__main__': a = sys.argv[1:]; j = int(a[a.index('-j')+1]) if '-j' in a else 2; main([x for i, x in enumerate(a) if x != '-j' and (i == 0 or a[i-1] != '-j')], j)
+if __name__ == '__main__': a = sys.argv[1:]; j = int(a[a.index('-j')+1]) if '-j' in a else 2; main([x for i, x in enumerate(a) if x[0] != '-' and (i == 0 or a[i-1] != '-j')], j)
