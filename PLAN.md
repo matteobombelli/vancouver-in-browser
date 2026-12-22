@@ -32,7 +32,7 @@ We copy the approach, not its code or assets, which carry no open licence.
 
 | Data | Source | Size | Status |
 |---|---|---|---|
-| Classified LiDAR 2022 | Metro Vancouver open data | 17.7 GB zip, 35 GB unpacked | Scripts can fetch it. Covers 100% of the city in 84 tiles |
+| LiDAR 2022 (only ground and water are labelled; we separate buildings and trees ourselves) | Metro Vancouver open data | 17.7 GB zip, 35 GB unpacked | Scripts can fetch it. Covers 100% of the city in 84 tiles |
 | Aerial photos 2025 | Metro Vancouver open data | 6.9 GB zip | Same tiles, 100% coverage. MrSID format, needs a decoder |
 | Trees (184,468), light poles (58,058), hydrants (6,634), signals (966) | City open data API | Small | Works |
 | Footprints 2015 (154,124), parcels, streets, lanes, permits, tax records | City open data API | Small | Works |
@@ -84,7 +84,7 @@ Git repo, coordinate system (UTM zone 10N, local origin), tile format, folder ru
 |---|---|
 | Decode one aerial photo tile on this Mac | Try the city's ECW version; last resort, land-cover colours plus 10 m satellite |
 | Rebuild roofs for one tile with `roofer` | Our own flat and stepped roofs from the laser scan |
-| Streaming library with WebGPU | Use WebGL2. The library's WebGPU support for custom materials is still an open issue, so this is the likely result |
+| Streaming library with WebGPU | Decided: WebGL2. The WebGPU test drew nothing |
 
 ### Wave 1: data (9 jobs)
 
