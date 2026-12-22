@@ -10,7 +10,7 @@ import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
  *    vec4 surfGrad(SURF_X, m, dx, dy, tint)   for use inside an if, or with a jump in m: pass dFdx(m), dFdy(m) worked out outside
  *    vec4 surfFree(SURF_X, m, dx, dy, tint)   for things without joints (roads, lawns, gravel, stucco): two copies turned against each other, so no repeat shows
  *    vec2 wear(m)   x = soft blotches, spread evenly over 0..1: smoothstep(.7, .8, x) is the dirtiest quarter; y = small spots. Repeats every 8 m; scale m at will
- *    vec2 runs(m)   x = streaks of dirt running down, spread evenly; y = cracks, 0..1
+ *    vec2 runs(m)   x = streaks of dirt running down, spread evenly; y = cracks, 0..1. Both also take dx, dy, like surfGrad
  *  Name of a kind in GLSL: SURF_ and the key below in capitals.
  *  Each line: metres one tile covers, steepest slope stored, computed stand-in, what it is for. The table is written by bake.py: change it there. */
 // <table> python -m pipeline.materials.bake
@@ -49,7 +49,7 @@ export const SURFACES = {
   mulch:           [1.6, 0.558, 'soil', "bark mulch, chip paths, planting beds"],
   leaves:          [3.0, 1.200, 'soil', "forest floor: leaves, twigs, moss"],
   sand:            [2.0, 0.110, 'concrete', "beach sand"],
-  rock:            [3.0, 1.200, 'stone', "bare rock, riprap, cliffs"],
+  rock:            [2.7, 0.885, 'stone', "natural rock in a neutral grey: cliffs, riprap, sea stacks"],
   rubble:          [2.0, 1.200, 'stone', "fieldstone wall: gardens, old foundations"],
   floor:           [1.7, 0.080, 'wood', "indoor: oak floor, boards along v, 190 mm"],
   oak:             [1.2, 0.080, 'wood', "indoor: clear wood, grain along u: doors, tables, counters"],
@@ -62,6 +62,7 @@ export const SURFACES = {
   bark_fir:        [1.8, 0.744, 'wood', "Douglas fir and pine, up = +v"],
   bark_cedar:      [1.2, 0.731, 'wood', "red cedar and other stringy bark"],
   bark_smooth:     [1.6, 0.900, 'wood', "maple, cherry and other street trees"],
+  rock_mossy:      [3.0, 1.054, 'stone', "rock under moss and lichen: forest, shaded cliffs"],
   wear:            [8.0, 1.000, 'concrete', "not a material: read it with wear() and runs()"],
 } as const
 // </table>
@@ -104,8 +105,10 @@ vec4 surfFree(int k, vec2 m, vec2 dx, vec2 dy, out vec3 tint) {
   if (t > 0.) { w = surfGrad(k, R * m + vec2(17.3, 5.1), R * dx, R * dy, c); w.yz = w.yz * R; v += w * t; tint += c * t; }
   return v;
 }
-vec2 wear(vec2 m) { return uSurfMix > 0. ? mix(vec2(.5), texture(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR))).ga, uSurfMix) : vec2(.5); }
-vec2 runs(vec2 m) { return uSurfMix > 0. ? mix(vec2(.5, 0), texture(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR + 1))).ga, uSurfMix) : vec2(.5, 0); }
+vec2 wear(vec2 m, vec2 dx, vec2 dy) { return uSurfMix > 0. ? mix(vec2(.5), textureGrad(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR)), dx * .125, dy * .125).ga, uSurfMix) : vec2(.5); }
+vec2 runs(vec2 m, vec2 dx, vec2 dy) { return uSurfMix > 0. ? mix(vec2(.5, 0), textureGrad(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR + 1)), dx * .125, dy * .125).ga, uSurfMix) : vec2(.5, 0); }
+vec2 wear(vec2 m) { return wear(m, dFdx(m), dFdy(m)); }
+vec2 runs(vec2 m) { return runs(m, dFdx(m), dFdy(m)); }
 `
 // Pass 1 writes brightness, height (millimetres) and roughness of one material; pass 2 turns height into slope. All noise wraps at the tile edge.
 const PAINT = /* glsl */`
@@ -257,8 +260,8 @@ let ready = false
 export const surfacesReady = () => ready
 /** Called once by main.ts: the stand-ins first, then the pictures. */
 export async function buildSurfaces(renderer: WebGLRenderer) {
-  await drawComputed(renderer)
-  try { await fetchPictures(renderer) } catch (e) { console.error('materials failed', e) }
+  const made = await drawComputed(renderer)
+  try { await fetchPictures(renderer); surfaceUniforms.uSurf.value = plain; made.dispose() /* 17 MB; nothing reads them once the pictures are up */ } catch (e) { console.error('materials failed', e) }
   ready = true
 }
 async function fetchPictures(renderer: WebGLRenderer) {
@@ -311,5 +314,5 @@ async function drawComputed(renderer: WebGLRenderer) {
     renderer.setRenderTarget(...before); renderer.debug.checkShaderErrors = check
   }
   tmp.dispose(); dice.dispose(); plane.dispose(); for (const m of [...paints, slope]) m.dispose()
-  surfaceUniforms.uSurf.value = out.texture
+  surfaceUniforms.uSurf.value = out.texture; return out
 }

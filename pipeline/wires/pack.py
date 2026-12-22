@@ -1,6 +1,7 @@
 """Overhead wires: python -m pipeline.wires.pack SRC
 Trolleybus contact and span wires (routes from OSM, heights from standards), utility poles with power and telephone lines.
-Outside downtown, a lane of a housing block with no recorded pole gets a filled-in line of them (flagged). Publishes
+Outside downtown, a lane of a housing block with no recorded pole gets a filled-in line of them (flagged); in the towns the rows, recorded and
+filled in, come from pipeline.furniture.towns, along lanes and streets. Publishes
 viewer/public/tiles/wires/SRC.bin: `vertices` of 8 bytes then `poles` of 10. Run after pipeline.furniture.pack (its poles are anchors)."""
 import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import median_filter, uniform_filter1d
@@ -9,8 +10,9 @@ from shapely import LineString, Point
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, SRC, parse, world
-from pipeline.ground.paint import LANE_HALF
-from pipeline.streets.pack import Ground, vectors, surfaces, parts, U
+from pipeline.streets.pack import Ground, Lift, vectors, parts, U
+from pipeline.streets.ways import of
+from pipeline.furniture.towns import records
 from pipeline.furniture.read import poles as furniture
 
 CONTACT, SPAN, HANGER, POWER, PHONE, DROP = range(6)
@@ -27,17 +29,14 @@ rnd = lambda xy, m: int(xy[0]*7.3+xy[1]*13.7) % m          # the same choice eve
 
 class Tile:
     def __init__(s, src):
-        s.src = src; s.e0, s.n0 = parse(src); s.load, r = vectors(src); _, s.closed, s.walk = surfaces(s.load, r); s.G = Ground(src)
+        s.src = src; s.e0, s.n0 = parse(src); W = of(src); s.closed, s.walk = W.closed, W.walk; s.load = records(vectors(src)[0], W.closed); s.G = Ground(src); s.lift = Lift(W.low)
         built = WORK/'G5'/f'{src}_buildings.parquet'
         fp = outlines(src).geometry.values if built.exists() else np.zeros(0, object)
         s.fp = fp; s.fpt = shapely.STRtree(s.fp); s.core = shapely.buffer(s.fp, -.15); s.coret = shapely.STRtree(s.core)
         tall = gpd.read_parquet(built) if built.exists() else None             # neighbours' heights are not known here: taken as low
         s.tall = shapely.STRtree(shapely.buffer(tall.geometry[tall.roof_max-tall.ground >= 9].values, -.15) if tall is not None else [])
-        # lanes as streets draws them; their outer 0.7 m is where poles stand, the rest is driven on
-        par = s.load('city_property_parcel_polygons'); parcels = U(par[par.geom_type.str.contains('Polygon')].geometry)
-        alley = r.subclass.astype(str).eq('alley'); w = pd.to_numeric(r.width, errors='coerce')[alley]
-        s.lane_lines = s.load('city_lanes').geometry.values
-        s.drive = U([U(shapely.buffer(s.lane_lines, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.where(w.notna(), w/2, LANE_HALF)))]).difference(parcels).buffer(-.7)
+        # the outer 0.7 m of a lane is where poles stand, the rest is driven on
+        s.lane_lines = s.load('city_lanes').geometry.values; s.drive = U([W.lanes.buffer(-.7), W.service, W.apron])
         a = s.load('city_local_area_boundary'); s.under = U(a.geometry[a['name'].isin(UNDERGROUND)])
         z = s.load('city_zoning_districts_and_labels'); s.housing = U(z.geometry[z.zoning_category.isin(HOUSING)]).difference(s.under)
         for g in (s.closed, s.walk, s.drive, s.under, s.housing): shapely.prepare(g)
@@ -45,7 +44,7 @@ class Tile:
     def count(s, k, n=1): s.stats[k] = s.stats.get(k, 0)+n
     def inside(s, p): return s.e0 <= p[0] < s.e0+SRC and s.n0 <= p[1] < s.n0+SRC
     def ground(s, xy): return s.G(np.atleast_2d(xy))
-    def base(s, p): return float(s.ground(p)[0]+.15*shapely.contains_xy(s.walk, *p))
+    def base(s, p): return float(s.ground(p)[0]+(s.lift(np.array([p]))[0] if shapely.contains_xy(s.walk, *p) else 0))
     def hits(s, a, b): return len(s.coret.query(LineString([a, b]), predicate='intersects')) > 0
     def built(s, p): return len(s.fpt.query(Point(p), predicate='within')) > 0
     def road(s, p): return bool(shapely.dwithin(s.closed, Point(p), .1))
@@ -274,16 +273,24 @@ def utility(t):
     def add(q):
         for r in (1.5, 25.): seen.setdefault((r, int(q[0]//r), int(q[1]//r)), []).append(len(pts))
         pts.append(q)
+    rows_ = {}; tw = t.load('towns_poles').sort_values(['line', 'k'])
     margin = lambda q: t.e0-PAD <= q[0] < t.e0+SRC+PAD and t.n0-PAD <= q[1] < t.n0+SRC+PAD   # both sides of an edge see these
+    slide = {}
+    for q, r in zip(shapely.get_coordinates(tw.geometry), tw.itertuples()):
+        if margin(q) and not near(q, 1.5): rows_.setdefault(r.line, []).append(len(pts)); slide[len(pts)] = None if r.real else np.array([-r.ny, r.nx]); add(q)
     for q in sorted(shapely.get_coordinates(raw.geometry).tolist()):
         q = np.array(q)
         if margin(q) and not near(q, 1.5): add(q)
-    mapped = len(pts); lines = list(g[g.kind == 'power=minor_line'].geometry)
+    lines = list(g[g.kind == 'power=minor_line'].geometry)
     for l in lines:                                                  # a line vertex far from every pole gets one
         for q in shapely.get_coordinates(l):
             if margin(q) and not t.built(q) and not near(q, 25.): add(q)
-    P = np.array(pts).reshape(-1, 2); shared = np.zeros(len(P), bool)
+    P = np.array(pts).reshape(-1, 2); shared = np.zeros(len(P), bool); arms = t.load('city_street_lighting_poles').reindex(columns=['geometry', 'wood']); arms = shapely.get_coordinates(arms.geometry[arms.wood.eq(True)])
+    arms = cKDTree(F[cKDTree(arms).query(F)[0] < 4.5]) if len(arms) and len(F) else cKDTree(np.zeros((0, 2)))        # lamps of furniture that hang on a wooden pole: the pole stands exactly there
     for i, q in enumerate(P):                                        # out of buildings and traffic; use a drawn pole if one is there
+        d, k = arms.query(q) if arms.n else (9, 0)
+        if d < 4.5: P[i] = arms.data[k]; continue
+        if slide.get(i) is not None: q = next((c for dv in (0, 3, -3, 6, -6) for c in [q+slide[i]*dv] if not t.driven(c) and not t.road(c) and not t.built(c)), q)      # not in a driveway
         d, k = fkd.query(q)
         if d < 1: P[i] = F[k]; shared[i] = True; continue
         for _ in range(3):
@@ -294,7 +301,8 @@ def utility(t):
         P[i] = q
         if t.road(q) or t.driven(q): shared[i] = True; t.count('utility_poles_left_out_no_edge')   # nowhere to stand
     bad = np.array([t.road(q) or t.driven(q) for q in P], bool) if len(P) else np.zeros(0, bool)
-    P = list(P[~bad]); shared = list(shared[~bad]); filled = [False]*len(P)
+    new = np.cumsum(~bad)-1; rows_ = [[new[i] for i in v if not bad[i]] for v in rows_.values()]; filled = [slide.get(i) is not None for i in np.flatnonzero(~bad)]
+    P = list(P[~bad]); shared = list(shared[~bad])
 
     # lanes of housing blocks: fill in a line of poles on one side where none is recorded
     lanes = sorted(t.lane_lines, key=lambda l: l.bounds); rows = []
@@ -334,6 +342,9 @@ def utility(t):
         onl[[i for _, i in near_]] = True
         for (sa, a), (sb, b) in zip(near_[:-1], near_[1:]):
             if sb-sa < 65: join(a, b, 'lines_along_mapped')
+    for row in rows_:
+        for a, b in zip(row[:-1], row[1:]):
+            if np.hypot(*(P[a]-P[b])) <= 75: join(a, b, 'lines_along_town_streets')
     for row in rows:
         for (_, a), (_, b) in zip(row[:-1], row[1:]):
             if np.hypot(*(P[a]-P[b])) <= 55: join(a, b, 'lines_along_lanes')
@@ -386,7 +397,7 @@ def utility(t):
             start = np.r_[q, y[i]+h[i]-2.6]; end = np.r_[on, t.base(on+unit(q-on)*.4)+min(3.5+d*.15, 5.5)]
             t.strip(DROP, [start, end], .02*d); t.count('service_drops'); sides.add(side)
             if len(sides) >= sum(want): break
-    t.stats.update(utility_poles_mapped=int((inside[:mapped] if not bad.any() else inside[~filled]).sum()), utility_poles_filled=int((inside & filled).sum()),
+    t.stats.update(utility_poles_mapped=int(inside[~filled].sum()), utility_poles_filled=int((inside & filled).sum()),
                    utility_poles_drawn_by_furniture=int((shared & inside).sum()))
 
 # ---------------------------------------------------------------- output

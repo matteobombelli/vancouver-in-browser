@@ -5,12 +5,15 @@ import { day } from './core/day'
 import { buildSurfaces, surfacesReady } from './core/surfaces'
 import { build, warmer } from './core/warm'
 import { pacer } from './core/quality'
+import { bare } from './core/tileset'
+import { painter } from './layers-lib/sky/paint'
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!, q = new URLSearchParams(location.search)
-const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', reversedDepthBuffer: true })
+const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
 const keepPace = pacer(renderer) // not in automated browsers: their pictures must not depend on how busy the machine is
 const scene = new Scene(), camera = new PerspectiveCamera(60, 1, 1, 60000); scene.background = new Color(0xa9bccb); scene.fog = new Fog(0xa9bccb, 4000, 30000)
 const sun = new Vector3(-.55, .62, .56).normalize(), light = new DirectionalLight(0xfff1dd, 3); light.position.copy(sun).multiplyScalar(1000); scene.add(light, new HemisphereLight(0xcfe2f5, 0x6b6f62, 1.4))
 const ctx: Ctx = { scene, camera, renderer, canvas, ui: document.querySelector('#ui')!, sun, groundAt: () => null }
+const paint = painter(ctx) // draws the scene into ctx.target (4 samples a pixel), then onto the canvas with contact shade
 buildSurfaces(renderer)
 // ?at=E,N,height,heading,pitch in map metres and degrees (heading 0 = north, clockwise)
 const [e, n, h, hd, pt] = (q.get('at') ?? '491250,5460700,520,180,-24').split(',').map(Number), w = toWorld(e, n)
@@ -25,9 +28,9 @@ Object.entries(files).filter(([path]) => !only || only.some(o => path.endsWith(`
 })
 const size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix() }; addEventListener('resize', size); size()
 let last = performance.now(); const frames: number[] = []
-const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (warming === 'done' && !navigator.webdriver) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); for (const l of layers) l.update?.(dt, camera); if (warming === 'on' && !warm(late ? 0 : 6) && loaded()) { warming = 'done'; late = true } renderer.render(scene, camera) }
+const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (warming === 'done' && !navigator.webdriver) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); for (const l of layers) l.update?.(dt, camera); if (warming === 'on' && !warm(late ? 0 : 6) && loaded()) { warming = 'done'; late = true } paint() }
 // what a layer brings later (shops load when you come near) stays hidden until its shaders are built, or the flight would stutter
 scene.addEventListener('childadded', ({ child }) => { if (!late) return; child.visible = false; build(ctx, child).then(() => { child.visible = true; warming = 'on' }) })
 renderer.setAnimationLoop(frame)
 /** For testers: window.van */
-Object.assign(window, { van: { ctx, day, layers, frames, frame, idle: () => warming === 'done' && loaded(), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })
+Object.assign(window, { van: { ctx, day, layers, frames, frame, /** The whole view is there, if only coarsely. */ usable: () => !starting && !bare(), idle: () => warming === 'done' && loaded(), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })

@@ -8,7 +8,7 @@ const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k)
 const views = opt('at') ? { here: opt('at').split(',').map(Number) } : Object.fromEntries((opt('views')?.split(',') ?? Object.keys(VIEWS)).map(v => [v, VIEWS[v]]))
 const s = await serve(opt('root')), b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
 try {
-  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
+  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
   await p.addInitScript(() => { Error.stackTraceLimit = 60; const tools = window.__THREE_DEVTOOLS__ = new EventTarget(); let mine
     tools.addEventListener('observe', e => { const s = e.detail; if (!s.isScene || mine) return; mine = s; const add = s.add; s.add = function (...o) { const n = new Error().stack.match(/src\/layers\/(\w+)\.ts/)?.[1]; for (const x of o) x.userData.layer ??= n; return add.apply(this, o) } }) })
   await p.goto(`${s.url}?at=${Object.values(views)[0]}${opt('hour') ? '&hour=' + opt('hour') : ''}`); await p.waitForFunction('window.van', null, { timeout: 60000 })

@@ -1,0 +1,79 @@
+// The last step of a frame: the scene is drawn into a picture of its own (ctx.target: 4 samples a pixel and display colours, exactly as the canvas would hold it), then copied
+// to the canvas with contact shade: where the depth picture shows things standing close together, light from the sky is kept out. Main calls paint() instead of renderer.render().
+// High up, or on a computer that can't keep 60 frames a second, there is no contact shade. ?shade=off and ?shade=on decide for it.
+import { DepthTexture, FloatType, HalfFloatType, MathUtils, Mesh, NearestFilter, LinearFilter, OrthographicCamera, PlaneGeometry, RGFormat, Scene, ShaderMaterial, SRGBColorSpace, Vector2, Vector4, WebGLRenderTarget } from 'three'
+import type { Ctx } from '../../core/types'
+
+/** Metres around a point that shade it, but never less than this share of the distance: far off, whole streets are shaded. How dark it gets. */
+const REACH = 1.4, SPREAD = .022, DARK = 1.4
+
+export function painter(ctx: Ctx) {
+  const { renderer, scene, camera } = ctx; renderer.info.autoReset = false
+  const size = new Vector2(), reversed = renderer.state.buffers.depth.getReversed()
+  const picture = new WebGLRenderTarget(1, 1, { samples: 4, depthTexture: new DepthTexture(1, 1, FloatType), minFilter: NearestFilter, magFilter: NearestFilter })
+  // three then writes tone-mapped display colours into it, as it does to the canvas: edges are smoothed after the film curve, not before
+  Object.assign(picture, { isXRRenderTarget: true }); picture.texture.colorSpace = SRGBColorSpace; picture.texture.internalFormat = 'RGBA8'
+  ctx.target = picture // shaders built ahead of time have to suit it
+  const shade = new WebGLRenderTarget(1, 1, { format: RGFormat, type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  const u = { uPicture: { value: picture.texture }, uDepth: { value: picture.depthTexture }, uShade: { value: shade.texture }, uLens: { value: new Vector4() }, uSize: { value: size }, uStep: { value: 2 }, uDark: { value: 1 } }
+  const PARS = /* glsl */`
+uniform highp sampler2D uDepth; uniform sampler2D uPicture, uShade; uniform vec4 uLens; uniform vec2 uSize; uniform int uStep; uniform float uDark; // lens: 1 / projection x, y, then depth to distance
+float raw(ivec2 p) { return texelFetch(uDepth, clamp(p, ivec2(0), ivec2(uSize) - 1), 0).r; }
+float far(ivec2 p) { return uLens.w / (raw(p) ${reversed ? '' : '* 2. - 1.'} + uLens.z); } // metres in front of the eye`
+  const pass = (fragmentShader: string) => new ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false, vertexShader: 'void main() { gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: PARS + fragmentShader })
+  const look = pass(/* glsl */`
+vec3 at(ivec2 p) { float d = far(p); return vec3(((vec2(p) + .5) / uSize * 2. - 1.) * uLens.xy * d, -d); }
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy) * uStep; float d = far(c);
+  if (!(d > 0. && d < 500.)) { gl_FragColor = vec4(1., 9999., 0., 1.); return; }
+  // the surface through this point. On each side two texels are drawn on to here (depth runs straight across a plane); the side that comes closest is the same surface,
+  // and its own slope is taken, so that a painted line, which is drawn nearer than its road, still lies flat
+  vec3 P = at(c), V = normalize(-P); float z = raw(c), l = 1e9, r = 1e9; vec3 X, Y;
+  for (int i = 0; i < 4; i++) {
+    ivec2 o = ivec2(i < 2 ? 2 : 0, i < 2 ? 0 : 2) * (i % 2 * 2 - 1); float e = abs(2. * raw(c + o) - raw(c + 2 * o) - z); vec3 g = (at(c + 2 * o) - at(c + o)) * float(i % 2 * 2 - 1);
+    if (i < 2) { if (e < l) { l = e; X = g; } } else if (e < r) { r = e; Y = g; }
+  }
+  vec3 N = normalize(cross(X, Y));
+  float R = max(${REACH}, d * ${SPREAD}), px = min(R * uSize.y / (2. * uLens.y * d), uSize.y * .12); R = px * 2. * uLens.y * d / uSize.y; float low = .03 + .004 * d;
+  // two cuts through the view, turned from pixel to pixel; in each, how far up the horizon rises on either side
+  ivec2 q = ivec2(gl_FragCoord.xy) & 3; float turn = float((q.x * 5 + q.y * 7 + (q.x ^ q.y) * 2) & 15) / 16., start = float((q.x * 3 + q.y * 9 + q.x * q.y) & 3) / 4., open = 0.;
+  for (int i = 0; i < 2; i++) {
+    float a = (float(i) + turn) * 1.5707963; vec2 dir = vec2(cos(a), sin(a)); vec2 h = vec2(-1.);
+    vec3 D = vec3(dir, 0.), across = normalize(cross(D, V)), flat_ = N - across * dot(N, across), T = cross(V, across);
+    float len = length(flat_), n = atan(dot(flat_, T), dot(flat_, V)) * -1.;
+    for (int s = 0; s < 3; s++) { float k = (float(s) + .3 + start * .7) / 3.; vec2 o = dir * max(k * k * px, float(s) + 1.5);
+      vec3 A = at(c + ivec2(o)) - P, B = at(c - ivec2(o)) - P; float la = length(A), lb = length(B);
+      A -= N * low; B -= N * low; // paint, joints and the steps between tiles are no obstacles
+      h.x = max(h.x, mix(-1., dot(A, V) / la, clamp(2. - 2. * la / R, 0., 1.))); h.y = max(h.y, mix(-1., dot(B, V) / lb, clamp(2. - 2. * lb / R, 0., 1.))); }
+    vec2 g = acos(clamp(h, -1., 1.)); g = vec2(-g.x, g.y); // angles from the view line
+    g = n + clamp(g - n, -1.5707963, 1.5707963);
+    vec2 arc = .25 * (-cos(2. * g - n) + cos(n) + 2. * g * sin(n)); open += len * (arc.x + arc.y);
+  }
+  gl_FragColor = vec4(mix(clamp(open * .5, 0., 1.), 1., max(smoothstep(200., 500., d), smoothstep(.1, .35, max(abs(X.z), abs(Y.z)) / R))), d, 0., 1.); // far off, and where a surface runs away from the eye, there would only be specks
+}`)
+  const copy = pass(/* glsl */`
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy); vec3 c = texelFetch(uPicture, p, 0).rgb; float d = uDark > 0. ? far(p) : 0.;
+  if (d > 0. && d < 500.) { // sixteen texels of the same surface, four at a time, so that the turning pattern above averages out
+    vec2 i = floor(gl_FragCoord.xy / float(uStep) - .5), px = 1. / vec2(textureSize(uShade, 0)); float s = 1e-4, w = 1e-4;
+    for (int k = 0; k < 4; k++) { vec2 t = textureLod(uShade, (i + vec2(k & 1, k >> 1) * 2.) * px, 0.).rg; float f = max(1. - abs(t.g - d) / (.02 * d + .12), 0.); s += t.r * f; w += f; }
+    float open = pow(s / w, ${DARK} * uDark), lit = dot(c, vec3(.3, .6, .1));
+    c *= mix(open, 1., .55 * smoothstep(.35, .95, lit)); // what the sun lights loses less
+  }
+  gl_FragColor = vec4(c, 1.);
+}`)
+  const quad = new Mesh(new PlaneGeometry(2, 2)), stage = new Scene(), flat = new OrthographicCamera(); quad.frustumCulled = false; stage.add(quad)
+  const step = (m: ShaderMaterial, to: WebGLRenderTarget | null) => { quad.material = m; renderer.setRenderTarget(to); renderer.render(stage, flat) }
+  const asked = new URLSearchParams(location.search).get('shade'); let pace = 12, last = 0, slow = asked === 'off', strong = slow ? 0 : 1
+  return function paint() {
+    const now = performance.now(), ms = now - last; last = now
+    if (!asked && ms < 250) { pace += (ms - pace) * .01; if (pace > 18.5) slow = true } // for good: switching it on again would only slow things down again
+    strong = MathUtils.clamp(strong + (slow ? -ms : ms) / 1000, 0, 1); u.uDark.value = strong * MathUtils.clamp((400 - camera.position.y) / 100, 0, 1)
+    renderer.getDrawingBufferSize(size); const fine = u.uStep.value = Math.max(2, Math.round(2 * renderer.getPixelRatio())) // as coarse on a sharper screen
+    if (picture.width !== size.x || picture.height !== size.y) { picture.setSize(size.x, size.y); shade.setSize(Math.ceil(size.x / fine), Math.ceil(size.y / fine)) }
+    renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
+    const e = camera.projectionMatrix.elements; u.uLens.value.set(1 / e[0], 1 / e[5], e[10], e[14])
+    if (u.uDark.value > 0) step(look, shade)
+    step(copy, null)
+  }
+}

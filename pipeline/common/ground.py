@@ -25,7 +25,7 @@ def raw(src):
 def fixed(src): return cut(src, raw(src), PAD)
 def lids(src):
     """-> (old ground, True where it was a deck over a street), without the margin."""
-    return raw(src)[PAD:-PAD, PAD:-PAD], fixed(src)[1][PAD:-PAD, PAD:-PAD]
+    L = level(src); return raw(src)[PAD:-PAD, PAD:-PAD], (fixed(src)[1] if L is None else L['over'])[PAD:-PAD, PAD:-PAD]
 @lru_cache(3)
 def level(src): f = DIR/f'{src}.npz'; return dict(np.load(f)) if f.exists() else None
 def padded(src): L = level(src); return fixed(src)[0] if L is None else L['metre']

@@ -3,7 +3,7 @@ import sys, numpy as np, shapely
 from PIL import Image
 from pipeline.common.grid import OUT, SRC, parse
 from pipeline.lamplight.pack import lamps, PX, M
-from pipeline.streets.pack import vectors, surfaces
+from pipeline.streets.ways import of
 
 def load(e, n):
     f = OUT/'lamplight'/f'{e}_{n}.png'
@@ -21,7 +21,7 @@ def run(src):
         print(f'{src} seam {name}: light differs by at most {d.max():.3f}, over 0.02 on {(d > .02).mean():.2%} of the edge')
     v = a[1:-1, 1:-1, 0]
     pe = e0+(np.arange(M-2)+.5)*PX; pn = n0+SRC-(np.arange(M-2)+.5)*PX; PE, PN = np.meshgrid(pe, pn)
-    road = surfaces(*vectors(src))[0]; shapely.prepare(road); on = shapely.contains_xy(road, PE, PN)
+    road = of(src).road; shapely.prepare(road); on = shapely.contains_xy(road, PE, PN)
     print(f'{src} ground lit (over 0.05): {(v > .05).mean():.0%} of the tile, {(v[on] > .05).mean() if on.any() else 0:.0%} of the carriageway; median on the carriageway {np.median(v[on]) if on.any() else 0:.2f}')
     L = lamps(src); m = (L['e'] >= e0) & (L['e'] < e0+SRC) & (L['n'] >= n0) & (L['n'] < n0+SRC)
     j = np.clip(((L['he'][m]-e0)/PX).astype(int)+1, 0, M-1); i = np.clip(((n0+SRC-L['hn'][m])/PX).astype(int)+1, 0, M-1)

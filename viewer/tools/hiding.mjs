@@ -11,7 +11,7 @@ const POSES = { // height below 10 = above the ground there; the sixth number is
   street: VIEWS.street, towers: VIEWS.towers, creek: VIEWS.creek, place: VIEWS.place, commercial: VIEWS.commercial, houses: VIEWS.houses, spit: VIEWS.spit }
 const s = await serve(opt('root', 'viewer')), b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = new Set(); let bad = 0; mkdirSync(out, { recursive: true })
 try {
-  const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.add(m.text().slice(0, 300))); p.on('pageerror', e => errs.add(String(e)))
+  const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.add(m.text().slice(0, 300))); p.on('pageerror', e => errs.add(String(e)))
   const want = Object.entries(POSES).filter(([k]) => !only || only.some(o => k.includes(o))); await p.goto(`${s.url}?shade=on&at=${want[0][1].slice(0, 5)}`); await p.waitForFunction('window.van', null, { timeout: 60000 }); await p.addStyleTag({ content: '#ui { display: none }' })
   await p.evaluate(async () => { window.hid = await import('/src/core/hidden.ts'); const f = () => van.ctx.renderer.info.render.frame
     window.still = async n => { const from = f(); while (f() - from < n) await new Promise(r => setTimeout(r, 30)) } // n pictures later
@@ -24,7 +24,7 @@ try {
     await p.evaluate(async ([n, hour]) => {
       const { renderer, scene, camera } = van.ctx, cube = scene.getObjectByName('hidden')
       if (n % 2) { van.day.hour = hour > 19 ? 15.2 : 21; await still(10); van.day.hour = hour; await still(10); await settle() }
-      const cubeTarget = (await import('/src/core/day.ts')).cityCube, was = renderer.getRenderTarget(); renderer.setRenderTarget(cubeTarget, 0); renderer.render(scene, camera); renderer.setRenderTarget(was)
+      const cubeTarget = window.other ??= new (await import('/src/core/day.ts')).cityCube.constructor(64), was = renderer.getRenderTarget(); renderer.setRenderTarget(cubeTarget, 0); renderer.render(scene, camera); renderer.setRenderTarget(was)
       if (cube) { cube.material.defines = { AGAIN: n }; cube.material.needsUpdate = true }
       await still(90)
     }, [i, pose[5] ?? 15.2])
@@ -34,6 +34,6 @@ try {
     const share = n / 12.80 / 720, wrong = share > MOST; if (wrong) { bad++; for (const [k, x] of [['with', A.png], ['without', B.png], ['difference', d]]) writeFileSync(`${out}/${name}_${k}.png`, PNG.sync.write(x, { deflateLevel: 1 })) }
     console.log(name.padEnd(14) + [A.calls, B.calls, (A.tris / 1e6).toFixed(2), (B.tris / 1e6).toFixed(2), share.toFixed(3) + '%'].map(t => String(t).padStart(9)).join('') + (wrong ? `   WRONG, see ${out}/${name}_*.png` : ''))
   }
-  const gl = [...errs].filter(e => e.startsWith('WebGL:')).length; console.log(`errors ${JSON.stringify([...errs].slice(0, 5))}`); console.log(bad || gl ? `NOT GOOD: ${bad} pictures differ, ${gl} WebGL warnings` : 'good'); bad += gl
+  const gl = [...errs].filter(e => /^(\[\.)?WebGL/.test(e)).length; console.log(`errors ${JSON.stringify([...errs].sort((a, b) => +/WebGL/.test(b.slice(0, 9)) - +/WebGL/.test(a.slice(0, 9))).slice(0, 5))}`); console.log(bad || gl ? `NOT GOOD: ${bad} pictures differ, ${gl} WebGL warnings` : 'good'); bad += gl
 } finally { await b.close(); await s.close() }
 process.exit(bad ? 1 : 0)

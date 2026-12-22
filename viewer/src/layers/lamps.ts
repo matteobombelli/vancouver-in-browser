@@ -159,7 +159,7 @@ void main() {
   float floor_ = .65 * max(1., screen.x / 2200.);
   core = max(.09 * perMetre, floor_); halo = clamp(.55 * perMetre, 2. * core, 45.);
   float resolved = smoothstep(floor_, 5. * floor_, .09 * perMetre);
-  peak = mix(1.7, 5., resolved) * exp(-dist / 7000.) * night * pow(weight, .25);
+  peak = mix(1.7, 5., resolved) * exp(-dist / 5500.) * night * pow(weight, .25);
   core *= pow(max(weight, 1e-4), .1);            // a stand-in is mostly brighter, hardly bigger: any bigger and streets run into white blobs
   soft = .22 * smoothstep(2., 9., .55 * perMetre) * night;
   reach = max(3.2 * core, soft > 0. ? 2.8 * halo : 0.);
@@ -176,7 +176,7 @@ varying vec2 px; varying vec3 colour; varying float core, halo, peak, soft, reac
 void main() {
   float r2 = dot(px, px);
   float a = peak * exp(-.5 * r2 / (core * core)) + soft * exp(-.5 * r2 / (halo * halo));
-  a *= 1. - smoothstep(.6, 1., sqrt(r2) / reach); // round off before the quad's edge
+  a = max(a - .02, 0.) * (1. - smoothstep(.6, 1., sqrt(r2) / reach)); // no faint skirts, or rows of lamps run together; round off before the quad's edge
   gl_FragColor = vec4(colour * a, 1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

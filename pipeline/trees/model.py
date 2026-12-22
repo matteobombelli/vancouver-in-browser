@@ -85,9 +85,11 @@ def stems(t, kind):
     most = np.where(old, 230, np.where(wood, 130, np.where(big, 135, 95))); cm = np.where(cm > .7*most, .7*most+(cm-.7*most)*.4, cm)
     base = np.array([BASE[k] for k in KINDS])[kind-FIRST]; seen = t.base.to_numpy(float)-.08; seen = np.where(np.isfinite(seen), seen, base)
     lifted = np.where(wood & fir, np.clip(.5*(seen+base)+.12, .15, .62), np.where(wood, np.clip(.5*(seen+base)+.08, .25, .6), np.clip(.6*base+.4*seen, .7*base, 1.35*base)))
-    # over a street or a sidewalk the City lifts the crown: about 2.4 m clear below the leaves, which hang a little lower than the crown's edge; in a garden one can walk under
-    tree = (h > 4) & ~np.isin(kind, [CODE['laurel'], CODE['rhododendron']]); r = np.minimum(t.radius.to_numpy(float), 6)
-    lifted = np.where(tree & t.street.to_numpy(bool), np.maximum(lifted, np.minimum((2.4+.28*r)/h, .5)), np.where(tree & ~fir & ~wood, np.maximum(lifted, np.minimum((1.5+.2*r)/h, .4)), lifted))
+    # the City prunes its street trees to 2.5 m over a sidewalk and 4.5 m over the road (a tree too low for that, to what its height allows); in a garden one can just walk under.
+    # Leaves hang about a quarter of the crown's radius below the bottom of the crown, and `stem` keeps steps of 1/20 of the height: here rounded up
+    tree = (h > 4) & ~np.isin(kind, [CODE['laurel'], CODE['rhododendron']]); r = np.minimum(t.radius.to_numpy(float), 7); hang = .25*r+.1; near = t.kerb.to_numpy(float) if 'kerb' in t else np.full(len(t), 99.)
+    street = tree & t.street.to_numpy(bool); clear = np.where(near+.6 < r, np.clip(.36*h, 2.5, 4.5), 2.5)
+    lifted = np.where(street, np.ceil(np.maximum(lifted, np.minimum((clear+hang)/h, .55))*20-.01)/20, np.where(tree & ~fir & ~wood, np.maximum(lifted, np.minimum((1.5+.2*r)/h, .4)), lifted))
     return np.clip(cm/100, .04, 2.6), np.clip(lifted, 0, .75)
 
 def train():

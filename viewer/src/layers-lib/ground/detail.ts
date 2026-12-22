@@ -21,10 +21,10 @@ export function loadBearings(e: number, n: number) {
 }
 /** pipeline/ground/paint.py NAMES and RGB, in the same order */
 export const KINDS: [string, number, number, number][] = [
-  ['lot', 134, 131, 125], ['asphalt', 110, 111, 112], ['lane', 117, 114, 109], ['sidewalk', 156, 153, 147], ['yard', 116, 118, 96], ['grass', 113, 121, 73], ['wood', 80, 89, 58],
+  ['lot', 134, 131, 125], ['asphalt', 110, 111, 112], ['lane', 117, 114, 109], ['sidewalk', 156, 153, 147], ['yard', 110, 117, 80], ['grass', 92, 116, 50], ['wood', 80, 89, 58],
   ['plaza', 160, 153, 143], ['sand', 183, 167, 133], ['ballast', 116, 105, 94], ['pier', 139, 127, 111], ['sea', 62, 70, 68], ['pond', 74, 94, 96], ['dirt', 137, 120, 99], ['deck', 152, 148, 141],
-  ['drive', 103, 103, 102], ['path', 113, 111, 107], ['bike', 106, 108, 109], ['gravel', 158, 146, 126], ['trail', 111, 93, 72], ['boulevard', 112, 121, 72], ['apron', 150, 147, 140], ['shoulder', 122, 112, 92],
-  ['court', 84, 112, 98], ['mulch', 124, 98, 72], ['board', 131, 113, 92], ['kerb', 176, 173, 165], ['white', 214, 214, 208], ['yellow', 212, 168, 44], ['green', 66, 124, 82], ['steps', 160, 157, 150], ['pit', 92, 76, 58],
+  ['drive', 103, 103, 102], ['path', 113, 111, 107], ['bike', 106, 108, 109], ['gravel', 158, 146, 126], ['trail', 111, 93, 72], ['boulevard', 104, 122, 60], ['apron', 150, 147, 140], ['shoulder', 122, 112, 92],
+  ['court', 84, 112, 98], ['mulch', 124, 98, 72], ['board', 131, 113, 92], ['kerb', 176, 173, 165], ['white', 214, 214, 208], ['yellow', 212, 168, 44], ['green', 66, 124, 82], ['steps', 160, 157, 150], ['pit', 92, 76, 58], ['lawn', 100, 122, 56], ['rough', 117, 119, 74], ['bed', 78, 62, 48], ['patio', 148, 141, 132],
 ]
 const linear = (v: number) => (((v / 255 + .055) / 1.055) ** 2.4).toFixed(4)
 /** Goes after <common>. The caller runs gStart(world xz) and sets gNear (1 close up, 0 from 80 m), then calls gMaterial.
@@ -92,7 +92,7 @@ vec3 gConcrete(float S) {
 /** lawns. worn: bare earth showing; rough: longer and patchier */
 vec3 gLawn(float worn, float rough) {
   float a = gNoise(gP * .23), b = gNoise(gP * 1.3), d = gNoise(gP * .55); vec3 c = rough > .5 ? gLay(SURF_GRASS, gPlain, vec2(0), 1., .9, .7, true) : gLay(SURF_LAWN, gPlain, vec2(0), 1., .9, .6, true);
-  c *= (1. + .2 * b + .16 * a) * (1. + vec3(.28, .08, -.22) * (d + .5 * a)); // drier here, greener there
+  c *= (1. + .2 * b + .16 * a) * (1. + vec3(.28, .08, -.06) * (d + .5 * a)); // drier here, greener there, never blue
   float w = smoothstep(.4, .75, d + .6 * b + worn + (.35 * gNoise(gP * 6.3) + .3 * gNoise(gP * 17.)) * (1. - smoothstep(.03, .1, length(gDx) + length(gDy) * .3))); if (w > 0.) { vec3 u = gUnder(), e = gLay(SURF_EARTH, gPlain, vec2(0), 1., .8, .6, true) * vec3(1.05, .82, .72); c = gOver(u, c, e, w * .8); }
   return c;
 }
@@ -126,7 +126,8 @@ vec3 gMaterial(int k) {
     case K_PLAZA: return gLay(SURF_PAVER, gGrid(), vec2(0), 1., .8, .8, false) * (1. + .14 * gNoise(gP * .8) + .07 * gNoise(gP * 3.7));
     case K_GRASS: return gLawn(0., 0.);
     case K_BOULEVARD: return gLawn(.12, 0.);
-    case K_YARD: return gLawn(.2, 1.);
+    case K_LAWN: return gLawn(.04, 0.);
+    case K_YARD: case K_ROUGH: return gLawn(.2, 1.);
     case K_WOOD: return gFloor();
     case K_TRAIL: return gTrail();
     case K_GRAVEL: { vec3 c = gLoose(SURF_GRAVEL, .8, .6); return mix(c, gLeaf * .75, gLitter(0.) * .6); }
@@ -134,7 +135,8 @@ vec3 gMaterial(int k) {
     case K_BALLAST: return gLoose(SURF_GRAVEL, 2.2, 1.);
     case K_SAND: return gLoose(SURF_SAND, 1., 1.);
     case K_DIRT: return gLoose(SURF_SOIL, 1., .9);
-    case K_MULCH: case K_PIT: return gLoose(SURF_MULCH, 1., 1.);
+    case K_PATIO: return gConcrete(.6);
+    case K_MULCH: case K_BED: case K_PIT: return gLoose(SURF_MULCH, 1., 1.);
     case K_PIER: case K_DECK: case K_BOARD: return gLay(SURF_WOOD, gGrid(), vec2(0), 1., .9, .8, false) * (1. + .12 * gNoise(gP * .6));
     case K_WHITE: case K_YELLOW: case K_GREEN: gRough = mix(1., .7, gNear); gSky = .5 * gNear; return vec3(1);
   }

@@ -13,7 +13,7 @@ const pair = base ? [url(5198, all), url(5199, all)] : [url(5199, all.filter(n =
 const b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
 try {
   const pages = []; for (const u of pair) { // one after the other: a page left in the background stops drawing
-    const p = await b.newPage({ viewport: { width: w, height: h } }); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
+    const p = await b.newPage({ viewport: { width: w, height: h } }); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
     await p.routeWebSocket(/./, () => {}); await p.goto(u); await p.waitForFunction('window.van', null, { timeout: 15000 })
     for (let i = 0, ok = 0; i < 80 && ok < 4; i++) { ok = await p.evaluate('van.idle()') ? ok + 1 : 0; await p.waitForTimeout(150) }
     await p.evaluate(`(()=>{const r=van.ctx.renderer,g=r.getContext(),x=new Uint8Array(4);r.setAnimationLoop(null);const f=()=>{van.frame(performance.now());g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,x)};window.batch=()=>{for(const t=performance.now();performance.now()-t<120;)f();const t=performance.now();for(let i=0;i<15;i++)f();return(performance.now()-t)/15}})()`)

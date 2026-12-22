@@ -23,7 +23,7 @@ def surface(job):
     return np.roll(c, (k, k), (0, 1))[:2*k+1, :2*k+1]
 def peak(c):
     c = gaussian_filter(c, 1); k = c.shape[0]//2; i, j = np.unravel_index(c[1:-1, 1:-1].argmax(), (2*k-1, 2*k-1)); i += 1; j += 1
-    f = lambda a, b, d: .5*(a-d)/(a-2*b+d) if a-2*b+d else 0
+    f = lambda a, b, d: np.clip(.5*(a-d)/(a-2*b+d), -.5, .5) if a-2*b+d else 0
     return (j-k+f(c[i, j-1], c[i, j], c[i, j+1]))*R, -(i-k+f(c[i-1, j], c[i, j], c[i+1, j]))*R
 def measure(g, where, most=12):
     """g: outlines (GeoSeries, EPSG:26910); where: towns or tiles -> (dx, dy), its spread, leaves used."""

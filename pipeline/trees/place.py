@@ -36,7 +36,7 @@ class Land:
         buf = lambda g, d: shapely.buffer(np.asarray(getattr(g, 'geometry', g).values if hasattr(g, 'columns') else g, object), d, quad_segs=3)
         near = W.closed.buffer(1.5, quad_segs=3)
         no = [W.closed.buffer(KERB, quad_segs=4), *buf([W.lanes, W.service, W.path, W.bike, W.gravel, W.board, W.trail, W.side, W.track], TRUNK), *[l.buffer(w+TRUNK) for l, w in W.steps],
-              W.paved.difference(U([W.busy, near])).buffer(.2, quad_segs=2), *buf(rail, 2.6), *buf(load('city_railways'), 2.6), *buf(fp, .5), outline().buffer(.5), low(src).buffer(.5),
+              W.paved.difference(near).buffer(.2, quad_segs=2), *buf(rail, 2.6), *buf(load('city_railways'), 2.6), *buf(fp, .5), outline().buffer(.5), low(src).buffer(.5),
               *shapely.buffer(bridge.geometry.values, deck_half.to_numpy(float)), *buf(el, 4), *buf(pier[pier.geom_type.str.contains('Polygon')], .3), *buf(pier[pier.geom_type.str.contains('Line')], 1.8),
               *buf(cross, 3), *buf(doors, 1.5), *buf(pond, .3), *buf(play, -.4)]
         N = round((SRC+2*M)/RES); s.T = from_origin(s.e0-M, s.n0+SRC+M, RES, RES)
@@ -106,7 +106,7 @@ def place(land, t):
     keep = np.isfinite(out[:, 0])
     t = t.assign(shift=np.hypot(*(out-P).T), e0_=P[:, 0], n0_=P[:, 1], stuck=stuck)
     t['e'], t['n'] = out[:, 0], out[:, 1]; lost, t = t[~keep], t[keep].reset_index(drop=True)
-    P = out[keep]; t['room'] = 99.; t['walk'] = land.on_walk(P); t['street'] = land.kerb(P) < NEAR_KERB if len(P) else False
+    P = out[keep]; t['room'] = 99.; t['walk'] = land.on_walk(P); t['kerb'] = land.kerb(P); t['street'] = t.kerb < NEAR_KERB
     # a crown does not grow through a wall, and a big tree does not stand in a slit between two houses
     if len(P) and len(land.walls):
         i, d = land.walls.query_nearest(shapely.points(P), all_matches=False, return_distance=True); gap = np.full(len(P), 99.); gap[i[0]] = d

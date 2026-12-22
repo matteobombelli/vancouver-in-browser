@@ -2,7 +2,8 @@
 import sys, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely
 from pipeline.common import parts
 from pipeline.common.grid import WORK, ORIGIN, SRC, parse
-from pipeline.streets.pack import Ground, vectors, surfaces
+from pipeline.streets.pack import Ground
+from pipeline.streets.ways import of
 from pipeline.balconies.pack import OUTSIDE, SLAB, RAIL, WRAP, MEASURED
 
 def main(src):
@@ -19,7 +20,7 @@ def main(src):
     E1, E2 = B-A, C-A; N = np.cross(E1, E2); N /= np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
     fp = gpd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet'); ft = shapely.STRtree(fp.geometry.values)
     top = pd.Series({x['bid']: max(p[:, 2].max() for w, p, t, n in x['lod']['2.2']) for x in built}).reindex(fp.bid).fillna(0).values
-    rt = shapely.STRtree(roofs); load, r = vectors(src); road = surfaces(load, r)[1]; shapely.prepare(road); G = Ground(src)
+    rt = shapely.STRtree(roofs); road = of(src).closed; shapely.prepare(road); G = Ground(src)
 
     i = np.repeat(np.arange(len(R)), R['n']); k = np.arange(len(i))-np.repeat(np.cumsum(R['n'].astype(int))-R['n'], R['n']); q = R[i]; n = len(q)
     cx, cy, cz = parts.corner(src); y = cy+q['y']/100+k*q['pitch']/1000; wid = q['width']/100; dep = q['depth']/50

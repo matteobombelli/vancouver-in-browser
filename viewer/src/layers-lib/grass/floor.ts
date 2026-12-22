@@ -1,5 +1,6 @@
 // The floor of a wood round the camera: sword fern in clumps, salal in thickets, logs and stumps lying about, all where the mask says "forest floor" (level 6).
 // Invented, but always the same: everything comes from a hash of the world position. 10 m patches, each kept in thinning order like the grass.
+import { range } from './material'
 import { DoubleSide, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, BufferAttribute, Mesh, MeshStandardMaterial, Vector3, type Scene, type Texture } from 'three'
 import { day, share } from '../../core/day'
 import { hash, maskAt, type Mask } from './field'
@@ -56,10 +57,10 @@ function shape(kind: number) {
   return g
 }
 const VERTEX = /* glsl */`
-attribute vec4 aAt, aHow; uniform float uDayTime; varying vec3 vLeaf, vHue; varying float vDeep;
+attribute vec4 aAt, aHow; uniform float uDayTime, uRange; varying vec3 vLeaf, vHue; varying float vDeep;
 vec4 rnd(vec2 p, float s) { return fract(sin(vec4(dot(p, vec2(12.9898, 78.233)), dot(p, vec2(39.346, 11.135)), dot(p, vec2(73.156, 52.235)), dot(p, vec2(27.17, 94.61))) + s * 17.31) * 43758.5453); }
 void floorVertex(out vec3 P, out vec3 N) {
-  float d = distance(cameraPosition, aAt.xyz), keep = min(1., pow(NEAR / d, ${FALL})), s = clamp((keep - aAt.w) / (.3 * keep), 0., 1.) * (1. - smoothstep(${REACH - 12}., ${REACH}., d)), size = aHow.y;
+  float d = distance(cameraPosition, aAt.xyz), keep = min(1., pow(NEAR / d, ${FALL})), s = clamp((keep - aAt.w) / (.3 * keep), 0., 1.) * (1. - smoothstep(${REACH - 12}., ${REACH}., d / uRange)), size = aHow.y;
 #if KIND < 2
   float f = position.z, t = position.x, wider = min(inversesqrt(keep), 1.8); vec4 q = rnd(aAt.xz, f), r = rnd(aAt.xz, f + 31.);
   float a = aHow.x + f * 2.39996 + q.x * .7; vec3 out_ = vec3(cos(a), 0., sin(a)), side = vec3(-out_.z, 0., out_.x);
@@ -107,7 +108,7 @@ export function floor(scene: Scene, leaf: Texture) {
     g.setAttribute('aAt', at); g.setAttribute('aHow', how)
     const m = new MeshStandardMaterial({ roughness: 1, side: DoubleSide }); m.alphaToCoverage = leafy; m.defines = { ...m.defines, KIND: kind, NEAR: NEAR[kind].toFixed(1), LEAFY: leafy ? '1.' : '0.' }
     m.onBeforeCompile = s => {
-      s.uniforms.uDayTime = day.u.uDayTime; s.uniforms.uLeaf = { value: leaf }
+      s.uniforms.uDayTime = day.u.uDayTime; s.uniforms.uRange = range; s.uniforms.uLeaf = { value: leaf }
       s.vertexShader = VERTEX + s.vertexShader.replace('void main() {', 'void main() {\n vec3 floorP, floorN; floorVertex(floorP, floorN);').replace('#include <beginnormal_vertex>', 'vec3 objectNormal = floorN;').replace('#include <begin_vertex>', 'vec3 transformed = floorP;')
       s.fragmentShader = 'varying vec3 vLeaf, vHue; varying float vDeep; uniform mediump sampler2DArray uLeaf;\n' + s.fragmentShader.replace('#include <lights_physical_pars_fragment>', MATT)
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal), nonPerturbedNormal = normal;')
@@ -133,7 +134,7 @@ export function floor(scene: Scene, leaf: Texture) {
     fill(p: Vector3, masks: (Mask | null)[], groundAt: (x: number, z: number) => number | null, visible: (x: number, y: number, z: number, r: number) => boolean) {
       for (const d of draws) d.clear()
       const cx = Math.floor(p.x / FLOOR), cz = Math.floor(p.z / FLOOR), R = Math.ceil(REACH / FLOOR), list: [number, number, number][] = []; let budget = 2, more = false
-      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) { const x = (cx + i) * FLOOR, z = (cz + j) * FLOOR, d = Math.hypot(Math.max(x - p.x, p.x - x - FLOOR, 0), Math.max(z - p.z, p.z - z - FLOOR, 0)); if (d < REACH) list.push([d, cx + i, cz + j]) }
+      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) { const x = (cx + i) * FLOOR, z = (cz + j) * FLOOR, d = Math.hypot(Math.max(x - p.x, p.x - x - FLOOR, 0), Math.max(z - p.z, p.z - z - FLOOR, 0)); if (d < REACH * range.value) list.push([d, cx + i, cz + j]) }
       for (const [flat, px, pz] of list.sort((a, b) => a[0] - b[0])) {
         const key = px + ',' + pz; let f = patches.get(key)
         if (f === undefined) { if (budget <= 0) { more = true; continue } f = plant(px, pz, masks, groundAt); if (f === undefined) { more = true; continue } if (f) budget--; if (f || !masks.includes(null)) patches.set(key, f) }

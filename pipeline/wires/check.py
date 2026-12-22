@@ -44,6 +44,9 @@ def check(src):
     filled = int(((Q['flags'] & 1 > 0) & (Q['kind'] == 0)).sum())
     print(f'poles added here: {len(Q)} (wood {int((Q["kind"] == 0).sum())} of which filled in {filled}, transformers {int((Q["kind"] == 1).sum())}, steel {int((Q["kind"] == 2).sum())}); in a carriageway: {int(road.sum())}; on a lane\'s driving surface: {int(drive.sum())}')
     assert not road.any() and not drive.any()
+    st = t.load('towns_streets'); st = st[st.wired.fillna(False).astype(bool)]; p = np.concatenate([shapely.get_coordinates(shapely.segmentize(shapely.intersection(g, shapely.box(t.e0, t.n0, t.e0+SRC, t.n0+SRC)), 20)) for g in st.geometry.values]+[np.zeros((0, 2))])
+    if len(p) > 50:                                                   # the towns' older streets: poles all along
+        near = (cKDTree(np.r_[F, wood, np.zeros((1, 2))]).query(p)[0] < 50).mean(); print(f'streets with overhead wires in the towns: {near:.0%} of their length within 50 m of a pole'); assert near > .8
     if not (typ == 2).any(): return
     hang = cKDTree(P[i[typ == 2], :2]); d = hang.query(S[:, :2])[0]
     print(f'contact wire to nearest hanger: median {np.median(d):.1f} m, over 25 m (a span over 50 m) {100*(d > 25).mean():.1f} %, worst {d.max():.0f} m')

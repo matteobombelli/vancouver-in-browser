@@ -87,6 +87,19 @@ def tidy(p, a=None, step=STEP):
     except (ValueError, shapely.errors.GEOSException): pass
     return orient(q, 1.)
 
+def honest(p):
+    """Without corners that are none: repeated ones, ones on a straight wall, and spikes of no width."""
+    def loop(c):
+        c = [np.asarray(x) for x in c]; k = 0; still = 0
+        while len(c) > 3 and still <= len(c):
+            k %= len(c); a, b, d = c[k-1], c[k], c[(k+1) % len(c)]; u, v = b-a, d-b; lu, lv = np.hypot(*u), np.hypot(*v); x = abs(u[0]*v[1]-u[1]*v[0])
+            if min(lu, lv) < .02 or x < .004*max(lu, lv) or u@v < 0 and x < .03*max(lu, lv): del c[k]; still = 0; k -= 1
+            else: k += 1; still += 1
+        return c
+    e = loop(np.asarray(p.exterior.coords)[:-1])
+    if len(e) < 3: return Polygon()
+    q = Polygon(e, [h for h in (loop(np.asarray(i.coords)[:-1]) for i in p.interiors if Polygon(i).area > 1) if len(h) > 2]); return orient(q if q.is_valid else biggest(shapely.make_valid(q)), 1.)
+
 def lines_of(p):
     """(corner, next corner, unit direction, length) of a polygon's outer walls."""
     c = np.asarray(p.exterior.coords); a, b = c[:-1], c[1:]; d = b-a; l = np.hypot(*d.T); return a, b, d/np.maximum(l, 1e-9)[:, None], l
@@ -120,5 +133,5 @@ def share_walls(G, reach=.7):
                 cut = g.difference(shapely.union_all(hit))
                 if cut.area < g.area-.05: cut = cut.buffer(-.25, join_style='mitre').buffer(.25, join_style='mitre').intersection(cut)
                 g = orient(biggest(cut), 1.) if not cut.is_empty and polys(cut) else Polygon()
-            G[i] = g
+            G[i] = honest(g) if not g.is_empty else g
     return G

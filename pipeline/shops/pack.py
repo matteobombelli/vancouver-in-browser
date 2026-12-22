@@ -146,15 +146,17 @@ class World:
                 if cost < 7 and (best is None or cost+max(0, least-b+a)*1.6 < best[0]): best = (cost+max(0, least-b+a)*1.6, r, c, (a, b))
         if least and (best is None or best[3][1]-best[3][0] < 2.6):   # a corner unit pinned to a sliver of wall: round the corner
             turn = None
-            for i in s.rtree.query(shapely.Point(p), predicate='dwithin', distance=9):
+            for i in s.rtree.query(shapely.Point(p), predicate='dwithin', distance=12):
                 r = s.runs[i]; dot = float(r.n@n)
                 if dot < -.2: continue
                 q = float(r.u@(p-s.o))
                 for a, b in r.open:
                     if b-a < 3.6: continue
-                    c = min(max(q, a+min(half, (b-a)/2)), b-min(half, (b-a)/2)); taken = sum(max(0, min(y, c+half)-max(x, c-half)) for k, x, y in s.let if k is r)
-                    cost = float(np.hypot(*(r.xy(min(max(q, a), b))-p)))+(1-dot)*2+taken*1.5+(2 if best and r.bid != best[1].bid else 0)
-                    if cost < 9 and (turn is None or cost < turn[0]): turn = (cost, r, c, (a, b))
+                    lo, hi = a+min(half, (b-a)/2), b-min(half, (b-a)/2); let = [(x, y) for k, x, y in s.let if k is r]
+                    for c in [q]+[x-half-.1 for x, _ in let]+[y+half+.1 for _, y in let]:                 # beside what is let already
+                        c = min(max(c, lo), hi); taken = sum(max(0, min(y, c+half)-max(x, c-half)) for x, y in let)
+                        cost = float(np.hypot(*(r.xy(c)-p)))-min(half, 3)+(1-dot)*2+taken*2+(2 if best and r.bid != best[1].bid else 0)
+                        if cost < 9 and (turn is None or cost < turn[0]): turn = (cost, r, c, (a, b))
             best = turn or best
         return best and best[1:]
 
@@ -266,7 +268,7 @@ def sign(W, x, r, a, b, style, rng):
         else:                                          # loose letters on the wall itself
             wall = r.face(q)['wall']; glassy = r.face(q)['style'] <= 2
             ink2 = WHITE if glassy or lum(wall) < 135 else (board if lum(board) < 110 else BLACK)
-            if chain: ink2 = board if abs(lum(board)-lum(wall)) > 80 and not glassy else ink2
+            if chain: ink2 = board if abs(lum(board)-lum(wall)) > 105 and not glassy else ink2
             if font in ('didot', 'type'): font = 'gill'
             text, h = fit(text, font, min(w-.2, 8.), min(float(rng.uniform(.6, .9)), room))
             if h < .2 or h*atlas.aspect(text, font) > w-.1: return None
@@ -353,6 +355,27 @@ def cafe(W, x, r, a, b, rng, out):
         if np.ptp(g) < .2: t.add(CAFE, 'cafe', q, float(g.mean()), .65, 1.5, .95, .85, c)
     if t.p: out.append((t, 'cafe'))
 
+def windows(f):
+    """The ground-floor windows that facade.ts paints on a face -> (pitch, share of the pitch from lo to hi, [(left edge of the bay, sill, head)], glass set back, look), heights above sea level; or None.
+    Same sums as in that shader: change both together."""
+    if f['wide'] <= 0: return None
+    s, W, (g0, g1), style, high = f['seed'], f['wide'], f['g'], f['style'], f['high']; r1, r2, r3, r4 = (glsl(s, a, b) for a, b in ((3, 7), (11, 5), (19, 2), (23, 13))); tall = f['top']-f['base']
+    if style <= 4:
+        fh = f['fh'] if f['fh'] > 0 else {1: 3.8, 2: 3., 3: 3.8, 4: 3.4}.get(style, 3.8); fh = min(max(fh, 2.2), 8) if f['fh'] > 0 else fh
+        B = W/max(1, np.floor(W/(3.6+1.6*r3)+.5)); k = np.arange(round(W/B)); line = high+4.6; fall = abs(g1-g0)*B/W*.5; foot = g0+(g1-g0)*np.clip((k+.5)*B/W, 0, 1)
+        top = line-np.maximum(0, np.floor((line-foot-4)/fh))*fh; head = np.minimum(99 if style <= 2 else foot+3.5, np.minimum(top-.9, tall-.7)); sill = foot+fall+.35; ok = head > foot+fall+1.5
+        out = B, .06, .94, sill, head, top, ok, .2+.4*r2, (2 if B > 4 else 1) | 3 << 2 | (0 if r4 < .5 else 1 if r4 < .75 else 2) << 4
+    elif style == 5:
+        fh = f['fh'] if f['fh'] > 0 else 2.9; fh = min(max(fh, 2.2), 8); m = fh/2.9; bay = 2.8+1.2*r3; lo, hi, y0, y1, panes, tr = .33, .67, 1., 2.25, 1, 0
+        if r4 < .35: lo, hi, panes = .2, .8, 2
+        elif r4 < .5: lo, hi, y0, y1, panes = .22, .78, .75, 2.3, 3
+        else: tr = 1 if r1 < .5 else 0
+        B = W/max(1, np.floor(W/bay+.5)); k = np.arange(round(W/B)); line = high+.3; one = np.ones(len(k)); ok = (tall-.5-line-min(y1*m, fh))/fh+1 >= 1
+        out = B, lo, hi, one*(line+y0*m), one*(line+y1*m), one*(line+fh), one.astype(bool) & ok, .05+.05*r1, panes-1 | tr << 2 | 3 << 4 | 1 << 7
+    else: return None
+    B, lo, hi, sill, head, top, ok, back, look = out; b = f['base']
+    return dict(B=B, lo=lo, hi=hi, x=f['x0']+k*B, sill=sill+b, head=head+b, top=top+b, ok=ok, back=back, look=look)
+
 # ---- doors
 ANY = .99                                               # width of a door asked for by its shop: goes on any wall
 DOORCOL = [0x6b2320, 0x1f3f5a, 0x2f4a35, 0x222326, 0xe8e4da, 0x7a5232, 0x9a2b23, 0x3b2a1f, 0x56616b, 0xc08a2e, 0x2b5f66, 0x4a2a45]
@@ -369,6 +392,7 @@ def door(W, d, i, placed, out):
     if ob-oa < w+.05:
         w = ob-oa-.05
         if w < dict(main=1.3, shop=.9, garage=1.9, home=.95, service=.95)[kind]: return 'narrow'
+    if kind == 'home': c = beside(r, c, w)
     for dq in (0, w*.6, -w*.6, w*1.1, -w*1.1):
         q = float(np.clip(c+dq, oa+w/2+.02, ob-w/2-.02))
         t = build(W, d, r, q, w, i, rng)
@@ -388,7 +412,7 @@ def build(W, d, r, q, w, i, rng):
         h = min(2.55, room-.04); double = w > 1.5
         t.add(SHOPDOOR, 'door', q, g, 0, w, h, 0, [DARK, BRONZE, STEEL, 0x23382c, 0xd8d3c8][rng.integers(5)], u=(1 if double else 0) | 2, v=int(rng.integers(20, 60)))
         at = r.xy(q); same = W.numbers.setdefault(num, [])
-        if h > 2.3 and not any(np.hypot(*(at-o)) < 30 for o in same): t.number(num, q, g+h-.16, .082, .2, WHITE); same.append(at)   # one door of a building carries the number
+        if h > 2.45 and not any(np.hypot(*(at-o)) < 30 for o in same): t.number(num, q, g+h-.215, .082, .17, WHITE); same.append(at)   # one door of a building carries the number
     elif kind == 'main':
         h = min(3.0, room-.05); side = w > 3.1; canopy = room > 3.0
         frame = [DARK, BRONZE, SILVER, 0x2d3a42][rng.integers(4)]
@@ -409,6 +433,18 @@ def build(W, d, r, q, w, i, rng):
         t.add(DOOR, 'door', q, g, 0, min(w, 1.1), min(2.25, room-.04), 0, 0x6c7175, u=(1 << 4) | (1 << 5), v=0)
     else: return home(W, d, r, q, min(w, 1.15), t, num, g, top, wall, rng)
     return t
+
+def face_seed(r, q): return r.face(q)['seed']
+def panes(r, q):
+    """The painted windows round q -> [(left, right, sill, head)]."""
+    w = windows(r.face(q)); return [] if not w else [(x+w['lo']*w['B'], x+w['hi']*w['B'], lo, hi) for x, lo, hi, ok in zip(w['x'], w['sill'], w['head'], w['ok']) if ok and abs(x+w['B']/2-q) < 8]
+def beside(r, c, w):
+    """A front door cuts no window in half: the nearest place that hides none of one, or all of it."""
+    glass = panes(r, c)
+    for dq in sorted(np.arange(-1.5, 1.51, .1), key=abs):
+        a, b = c+dq-w/2-.06, c+dq+w/2+.06
+        if any(oa <= a and b <= ob for oa, ob in r.open) and all(x1 <= a or x0 >= b or (x0 >= a and x1 <= b) for x0, x1, _, _ in glass): return float(c+dq)
+    return c
 
 def home(W, d, r, q, w, t, num, g, top, wall, rng):
     """Door at the floor the house's windows are counted from, with the steps that lead up to it on private ground."""
@@ -432,10 +468,15 @@ def home(W, d, r, q, w, t, num, g, top, wall, rng):
     style = int(rng.integers(3)); porch = int(rng.integers(3)) if top-bottom > 2.75 else 2
     mask = (1 << (style+1)) | (1 << 4) | (1 << 5) | (1 << (6+porch) if porch < 2 else 0)
     t.add(DOOR, 'door', q, bottom, 0, w, h, 0, DOORCOL[rng.integers(len(DOORCOL))], u=mask, v=int(rng.random() < .8))
-    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0x6f5a45, 0xb4afa4][rng.integers(3)], v=1 << (n-1))
-    if num:                                            # beside the door, on whichever side the wall goes on
-        for at in (q+w/2+.34, q-w/2-.34):
-            if any(a+.3 <= at <= b-.3 for a, b in r.open): t.number(num, at, bottom+1.62, .03, .27, BLACK if lum(wall) > 120 else WHITE); break
+    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0xb4afa4, STEEL, 0x6f5a45, 0x6f5a45][int(rng.integers(5)) if glsl(face_seed(r, q), 11, 5) < .65 else int(rng.integers(2))], v=1 << (n-1))   # stucco houses have concrete ones, siding also wood or grey paint
+    if num:                                            # on the wall beside the door, else above it, never on a window; else on the riser of a step, or small on the door itself
+        nh, ink = .2, BLACK if lum(wall) > 120 else WHITE; half = nh*atlas.DIGIT*len(str(num))/2; glass = panes(r, q)
+        def bare(at, z): return any(a+half+.05 <= at <= b-half-.05 for a, b in r.open) and not any(a < at+half+.06 and b > at-half-.06 and lo < z+nh/2+.06 and hi > z-nh/2-.06 for a, b, lo, hi in glass)
+        spots = [(q+k*(w/2+half+.16), bottom+z) for z in (1.62, 1.35, 1.9) for k in (1, -1)]+([(q, bottom+h+.2)] if porch == 2 and top-bottom-h > .45 else [])
+        at = next((s for s in spots if bare(*s)), None)
+        if at: t.number(num, *at, .03, nh, ink)
+        elif n: t.number(num, q, foot+(bottom-foot)/n*.45, depth-.02, .11, WHITE)
+        else: t.number(num, q, bottom+1.55, .06, .1, BRASS)
     return t
 
 # ---- building names
@@ -446,7 +487,7 @@ def title(W, s, placed, out, mains, who):
     r, c, (oa, ob) = hit; face = r.face(c); wall = face['wall']
     big = s.kind in ('hotel', 'school', 'culture', 'public', 'worship', 'health')
     font = str(rng.choice({'hotel': ['didot', 'serif', 'futura', 'gill'], 'school': ['times', 'gill', 'sans'], 'culture': ['futura', 'gill', 'narrow'], 'apartment': ['serif', 'times', 'didot', 'gill', 'script']}.get(s.kind, ['gill', 'futura', 'sans', 'times'])))
-    ink = (BRASS if rng.random() < .5 else SILVER) if lum(wall) < 140 or face['style'] <= 2 else (BRONZE if rng.random() < .7 else BLACK)
+    dark = lum(wall) < 140 or face['style'] <= 2; ink = WHITE if 85 < lum(wall) < 140 else (BRASS if rng.random() < .5 else SILVER) if dark else (BRONZE if rng.random() < .7 else BLACK)   # metal letters vanish on a wall of middling tone
     text = name.upper() if font in ('futura', 'times', 'gill') and rng.random() < .7 else name
     g = float(W.ground(r.xy(np.array([c]), .05))[0]); top = r.top(c-.5, c+.5)
     door = mains.get(s.bid)

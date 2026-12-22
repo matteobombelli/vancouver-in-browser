@@ -23,7 +23,7 @@ def check(src):
     if len(tree): (k, _), q = tree.query_nearest(shapely.points(p), max_distance=30, all_matches=False, return_distance=True); gap[k] = q
     near = W.closed.buffer(1.5)
     bad = dict(road=inside(W.closed), lane=inside(shapely.get_parts(W.lanes)), service=inside(shapely.get_parts(W.service)), trail=inside(shapely.get_parts(W.trail)), path=inside([W.path, W.bike, W.gravel, W.board, W.side]),
-               sidewalk=inside(W.paved.difference(shapely.union_all([W.busy, near]))), field=inside(shapely.buffer(play.geometry.values, -.8)), building=inside(walls), water=int(wet[i, j].sum()),
+               sidewalk=inside(W.paved.difference(near)), field=inside(shapely.buffer(play.geometry.values, -.8)), building=inside(walls), water=int(wet[i, j].sum()),
                closer_than_1_5=len(cKDTree(p).query_pairs(1.4)), crown_deep_in_wall=int((rad > np.maximum(gap+1.2, .5*rad+1.5)).sum()), old_file=int((r['kind'] < FIRST).sum()))
     s = json.loads((WORK/'C2'/f'{src}.json').read_text()); street = np.isin(np.arange(len(p)), []) if W.boulevard.is_empty else shapely.contains_xy(W.boulevard, p[:, 0], p[:, 1])
     print(src, 'trees', len(r), bad, 'conifers', int(conifer(r['kind']).sum()), 'in boulevards', int(street.sum()),

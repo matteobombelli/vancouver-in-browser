@@ -69,7 +69,8 @@ def twigs(leaves, size, sides, along, spread=52, natural=.6, whorl=1, stem=9):
             u = first+(1-first)*(i+R()*.6)/n; k = min(int(u*12), 11); p, q = line[k], line[k+1]; head = math.degrees(math.atan2(q[0]-p[0], p[1]-q[1]))
             for w in range(whorl): jobs.append((R()+.6*u, p[0], p[1], head+(0 if i == n-1 else (38+34*R())*(-1 if (i+w) % 2 else 1))+(w-whorl/2)*24, size*(.72+.45*R())))
     jobs.sort(); m = len(jobs)
-    for i, (_, x, y, a, z) in enumerate(jobs): t.put(leaves[int(R()*len(leaves))], x, y, a, z, .62+.5*i/m+.16*(R()-.5))
+    # no two leaves quite the same: some darker, some yellower
+    for i, (_, x, y, a, z) in enumerate(jobs): t.put(leaves[int(R()*len(leaves))], x, y, a, z, (.62+.5*i/m+.26*(R()-.5))*np.array([1+.34*(R()-.45), 1, 1+.2*(R()-.5)]))
     return t.done(natural)
 def bough(sprays, size, pairs, angle, shape, natural=.5, droop=0, stem=10):
     """A conifer's bough: the axis with sprays on both sides, `shape`(0 root .. 1 tip) = their length."""
@@ -125,12 +126,13 @@ def palm():
     return t.done(.3)
 
 def leaves():
-    round_, toothed, heart, long_, fir = cut('LeafSet024'), cut('LeafSet014'), cut('LeafSet009')+cut('LeafSet023', 90), cut('LeafSet022')[1:], fir_sprays(); taper = lambda u: min(1, u*6+.35)*(1-u)**.75+.12
+    round_, toothed, heart, long_, fir = cut('LeafSet024'), cut('LeafSet014'), cut('LeafSet023', 90), cut('LeafSet022')[1:], fir_sprays(); taper = lambda u: min(1, u*6+.35)*(1-u)**.75+.12
     return dict(
-        maple=twigs(maple(), 235, 5, 7), maple_far=twigs(maple(), 140, 10, 15), leaf=twigs(round_, 215, 6, 8), leaf_far=twigs(toothed, 122, 12, 18), small=twigs(narrow(round_, .8), 92, 14, 21, stem=6),
-        linden=twigs(heart[:6], 142, 10, 12, natural=.2), ash=twigs(pinnate(toothed, 5), 320, 8, 5), chestnut=twigs(palmate(long_, 7), 275, 8, 5), oak=twigs(oak(), 170, 8, 9, whorl=2), willow=twigs(narrow(long_, .42), 155, 13, 18, spread=30, natural=.3),
+        maple=twigs(maple(), 250, 4, 6), maple_far=twigs(maple(), 140, 10, 15), leaf=twigs(narrow(toothed, .85), 235, 5, 7), leaf_far=twigs(toothed, 122, 12, 18), small=twigs(narrow(round_, .8), 92, 14, 21, stem=6),
+        linden=twigs(heart, 215, 5, 7, natural=.35), ash=twigs(pinnate(toothed, 5), 320, 8, 5), chestnut=twigs(palmate(long_, 7), 275, 8, 5), oak=twigs(oak(), 170, 8, 9, whorl=2), willow=twigs(narrow(long_, .42), 155, 13, 18, spread=30, natural=.3),
         fir=bough(fir, 470, 21, 60, taper), hemlock=bough(fir, 340, 30, 68, lambda u: taper(u)*(.8+.3*math.sin(u*40)), stem=6), cedar=bough(cut('LeafSet019', -90), 460, 18, 52, taper, droop=8, natural=.3),
-        pine=pine(), laurel=twigs(long_, 215, 8, 8, spread=46, whorl=2, natural=.35), floor=floor(), palm=palm())
+        pine=pine(), laurel=twigs(long_, 215, 8, 8, spread=46, whorl=2, natural=.35), floor=floor(), palm=palm(),
+        linden_far=twigs(heart, 128, 11, 14, natural=.35))
 
 def sheet(pictures, mode, across, name, **kw):
     out = Image.new(mode, (across*T, -(-len(pictures)//across)*T), (128, 128, 128, 0)[:len(mode)])

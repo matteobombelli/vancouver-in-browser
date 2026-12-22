@@ -8,7 +8,7 @@ export const SIZE = { panel: 12, block: 16, round: 16, lump: 12, leaf: 12 } as c
 export type Part = keyof typeof SIZE
 export const PARTS = Object.keys(SIZE) as Part[]
 export interface List { data: Float32Array; n: number; /** reach of each instance, falling */ reach: Float32Array }
-export interface Cell { x: number; z: number; lo: number; hi: number; tile: Tile; raw: DataView[]; /** single bushes, 8 bytes each */ bushes?: DataView; lists?: Record<Part, List> }
+export interface Cell { id: number; x: number; z: number; /** what it holds, once opened; until then its square and the ground: x0, y0, z0, x1, y1, z1 */ box: number[]; /** since when it has been out of sight behind other things */ behind: number; tile: Tile; raw: DataView[]; /** single bushes, 8 bytes each */ bushes?: DataView; lists?: Record<Part, List> }
 
 const lin = (hex: number) => { const c = new Color(hex); return [c.r, c.g, c.b] }
 const FENCE: Record<string, number[][]> = Object.fromEntries(Object.entries({
@@ -36,7 +36,8 @@ export function reader(h: Index, at: Record<string, number>) {
   /** What a plant of each kind measures in a bed: width, height / width. */
   const usual: Record<string, [number, number]> = { hydrangea: [1.05, .8], boxball: [.62, .95], lavender: [.5, .95], hosta: [.55, .6], fern: [.7, .75], rose: [.75, 1], grass: [.65, 1.3], heather: [.48, .6], juniper: [.95, .45], flowers: [.45, .8], groundcover: [.4, .4] }
   function open(c: Cell) {
-    const B = Object.fromEntries(PARTS.map(p => [p, new Bag()])) as Record<Part, Bag>, t = c.tile
+    const B = Object.fromEntries(PARTS.map(p => [p, new Bag()])) as Record<Part, Bag>, t = c.tile, box = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]
+    const holds = (x: number, y: number, z: number, r: number, high: number) => { box[0] = Math.min(box[0], x - r); box[1] = Math.min(box[1], y - .3); box[2] = Math.min(box[2], z - r); box[3] = Math.max(box[3], x + r); box[4] = Math.max(box[4], y + high + .3); box[5] = Math.max(box[5], z + r) }
     /** one bush: cards of leaves, and a solid heart in the denser kinds, or one could see through */
     const plant = (name: string, x: number, y: number, z: number, w: number, high: number, s: number) => {
       const reach = reachOf(Math.max(high, w) * 1.05), v = plants.indexOf(name); B.leaf.add(reach, x, y, z, high, 0, 0, 0, w, v, s, reach, 0)
@@ -58,12 +59,12 @@ export function reader(h: Index, at: Record<string, number>) {
       if (look & 32) for (let at = .2, i = 0; at < L - .1; at += .33, i++) plant(seed & 1 ? 'groundcover' : 'flowers', x + ux * at - uz * (w / 2 - .15), y + dy * at / L, z + uz * at + ux * (w / 2 - .15), .34, .2, rnd(seed, i + 300))
     }
     if (c.bushes) for (let o = 0, d = c.bushes; o < d.byteLength; o += h.shrub) {
-      const a = d.getUint8(o + 6), b = d.getUint8(o + 7); plant(plants[a & 15], t.x - h.pad + d.getUint16(o, true) * xz, d.getUint16(o + 4, true) / 100 - 10, t.z - h.pad + d.getUint16(o + 2, true) * xz, h.sw[0] + (a >> 4) * h.sw[1], h.sh[0] + (b & 15) * h.sh[1], rnd(d.getUint16(o, true), b >> 4))
+      const a = d.getUint8(o + 6), b = d.getUint8(o + 7), x = t.x - h.pad + d.getUint16(o, true) * xz, y = d.getUint16(o + 4, true) / 100 - 10, z = t.z - h.pad + d.getUint16(o + 2, true) * xz, w = h.sw[0] + (a >> 4) * h.sw[1], high = h.sh[0] + (b & 15) * h.sh[1]; plant(plants[a & 15], x, y, z, w, high, rnd(d.getUint16(o, true), b >> 4)); holds(x, y, z, w / 2 + .3, high)
     }
     for (const d of c.raw) for (let o = 0; o < d.byteLength; o += h.stride) {
       const x = t.x - h.pad + d.getUint16(o + at.x, true) * xz, z = t.z - h.pad + d.getUint16(o + at.z, true) * xz, y = d.getUint16(o + at.y, true) / 100 - 10
       const dx = d.getInt16(o + at.dx, true) / 100, dz = d.getInt16(o + at.dz, true) / 100, dy = d.getInt8(o + at.dy) / 50, kind = kinds[d.getUint8(o + at.kind)], look = d.getUint8(o + at.look), w = d.getUint8(o + at.w) * .05, hb = d.getUint8(o + at.h), high = hb * .02, seed = d.getUint8(o + at.seed)
-      const L = Math.hypot(dx, dz), v = look & 31, yaw = Math.atan2(dx, dz)
+      const L = Math.hypot(dx, dz), v = look & 31, yaw = Math.atan2(dx, dz); for (const e of [0, 1]) holds(x + dx * e, y + dy * e, z + dz * e, slabs.has(kind) || kind === 'hedge' ? w / 2 + .3 : FENCE[kind] ? .2 : 1.8, slabs.has(kind) ? 1.4 : FENCE[kind] || kind === 'hedge' || kind === 'wall' ? high + .2 : 2.6)
       /** a block in the frame of a thing at x, y, z that looks along yaw: right, up, forward; its size; colour, surface */
       const block = (part: 'block' | 'round', r: number, u: number, f: number, sx: number, sy: number, sz: number, c3: number[], mat: number, taper = 0, reach = reachOf(Math.max(sx, sy, sz))) =>
         B[part].add(reach, x + Math.sin(yaw) * f + Math.cos(yaw) * r, y + u, z + Math.cos(yaw) * f - Math.sin(yaw) * r, yaw, sx, sy, sz, 0, c3[0], c3[1], c3[2], mat + seed / 256, 0, taper, 0, reach)
@@ -77,6 +78,9 @@ export function reader(h: Index, at: Record<string, number>) {
       } else if (slabs.has(kind)) {
         const bed = kind === 'bed', deep = kind === 'step' ? .42 : bed ? .14 : .3, mat = bed ? 7 + (look & 1) : v, c3 = PAVE[mat], f = .88 + .2 * rnd(seed, 5), reach = kind === 'step' ? 200 : Math.max(130, reachOf(Math.max(L, w) * .55))
         B.block.add(reach, x + dx / 2, y - deep + dy / 2, z + dz / 2, yaw, w, deep, L + (kind === 'step' ? .03 : .004), dy, c3[0] * f, c3[1] * f, c3[2] * f, mat + seed / 256, (hb - 128) / 200, bed ? -.1 : 0, 1, reach); if (bed) grow(look, seed, x, y, z, dx, dy, dz, w)
+      } else if (kind === 'wall') { // a low garden wall with a coping
+        const c3 = [[.33, .3, .27], [.24, .1, .07], [.42, .4, .37]][v % 3], mat = [STONE, 3, 0][v % 3] + seed / 256, reach = REACH, f = .85 + .3 * rnd(seed, 6)
+        B.block.add(reach, x + dx / 2, y - .3 + dy / 2, z + dz / 2, yaw, w, high + .3, L + .004, dy, c3[0] * f, c3[1] * f, c3[2] * f, mat, 0, 0, 0, reach); B.block.add(150, x + dx / 2, y + high + dy / 2, z + dz / 2, yaw, w + .07, .06, L + .03, dy, .44, .42, .385, seed / 256, 0, 0, 0, 150)
       } else if (kind === 'pot') {
         const c3 = [[.36, .13, .06], [.05, .055, .06], [.3, .29, .27], [.12, .115, .11]][v % 4], clay = v % 4 === 0
         block(clay ? 'round' : 'block', 0, 0, 0, w, w * (clay ? .95 : 1.15), w, c3, clay ? CLAY : PLAIN, clay ? .28 : .12); B.leaf.add(60, x, y + w * (clay ? .9 : 1.1), z, high * .75, 0, 0, 0, w * 1.35, plants.indexOf(['flowers', 'grass', 'boxball', 'hosta'][seed % 4]), rnd(seed), 60, 0)
@@ -105,7 +109,7 @@ export function reader(h: Index, at: Record<string, number>) {
         for (let i = 0; i < 6; i++) block('block', (i / 5 - .5) * (w + .3), 2.24, 0, .045, .07, .95, c3, WOOD); for (const r of [-1, 1]) B.leaf.add(130, x + Math.cos(yaw) * r * w / 2, y, z - Math.sin(yaw) * r * w / 2, 2.2, 0, 0, 0, .55, plants.indexOf('rose'), rnd(seed, r), 130, 0)
       }
     }
-    c.lists = Object.fromEntries(PARTS.map(p => [p, B[p].list(SIZE[p])])) as Record<Part, List>
+    c.box = box; c.lists = Object.fromEntries(PARTS.map(p => [p, B[p].list(SIZE[p])])) as Record<Part, List>
   }
   return { place, open }
 }

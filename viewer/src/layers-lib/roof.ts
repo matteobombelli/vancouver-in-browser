@@ -1,11 +1,13 @@
 /** GLSL for a roof pixel, pasted into facade.ts. In: base (the roof's real colour, linear), vKind.y (seed), vUv (map metres, v north), vDay, vNormal,
- *  noise(), hash(), band(), pulse(), surf(). Out: diffuseColor.rgb, rough, bump.
+ *  noise(), hash(), band(), pulse(), surf(), wear(), runs(). Out: diffuseColor.rgb, rough, bump.
  *  Flat roofs are laid out on the downtown street grid (45 degrees off north; the shader has no per-building direction), sloped ones along their own contour.
  *  Lines are box-filtered; everything else fades to its mean before it is a few pixels wide. */
 export const ROOF = /* glsl */`
   vec3 wn = inverseTransformDirection(normalize(vNormal), viewMatrix);
   float sd = vKind.y, r1 = hash(vec3(sd, 37., 1.)), r2 = hash(vec3(sd, 53., 9.));
   bool sloped = wn.y < .96;
+  int look = int(vColor.a * 255. + .5), type = look / 10, age = look % 10; // as in facade.ts
+  if (look > 99) { type = sloped && base.r < .4 ? 1 : 0; age = 1 + int(r2 * 5.99); }
   // A, B: world directions of the pattern axes; q: metres along them (on a slope: along the contour, up the slope)
   vec3 A, B; vec2 q;
   if (sloped) {
@@ -24,9 +26,10 @@ export const ROOF = /* glsl */`
   bool warm = base.r > base.b * 1.25, teal = base.g > base.r * 1.2, sedum = !sloped && base.g > base.r * 1.08 && base.g > base.b * 1.7;
   base = mix(base, lum * mix(vec3(1.03, .995, .95), vec3(.98, 1.002, 1.025), smoothstep(.06, .3, lum)), .85 * (1. - smoothstep(.22, .45, sat)));
 
-  // 0 gravel, 1 torch-on, 2 single-ply, 3 sedum, 4 pavers, 5 standing seam, 6 shingles, 7 tar and felt
+  // 0 gravel, 1 torch-on, 2 single-ply, 3 sedum, 4 pavers, 5 standing seam, 6 shingles, 7 tar and felt, 8 cedar shakes
   int kind;
-  if (sloped) kind = teal || (lum > .3 && r1 < .5) ? 5 : (lum < .3 && r1 < .75 ? 6 : 7);
+  if (sloped && type > 0) kind = teal || (age == 6 && r1 < .15) ? 5 : (age < 5 && r1 > .8 ? 8 : 6); // houses: asphalt shingles, some cedar, hardly any metal
+  else if (sloped) kind = teal || (lum > .3 && r1 < .5) ? 5 : (lum < .3 && r1 < .75 ? 6 : 7);
   else if (sedum) kind = 3;
   else if (teal) kind = 5;
   else if (vDay.y < 32. && lum > .1 && lum < .45 && r1 > .84) kind = 4; // low roofs: podium terraces
@@ -34,12 +37,21 @@ export const ROOF = /* glsl */`
   else if (lum > .11) kind = r1 < (warm ? .8 : .45) ? 0 : 1;
   else kind = 1;
 
-  int mat = kind == 0 ? SURF_GRAVEL : kind == 1 ? SURF_MEMBRANE : kind == 2 ? SURF_CONCRETE : kind == 3 ? SURF_GRASS : kind == 4 ? SURF_PAVER : kind == 5 ? SURF_METAL : SURF_ASPHALT;
-  vec4 sf = surf(mat, q);
-  float tone = mix(1., sf.x, kind == 0 ? .75 : (kind == 2 || kind == 5 ? .5 : 1.));
-  bump = -(A * sf.y + B * sf.z) * .5;
-  rough = kind == 5 ? .5 : (kind == 2 ? .68 : .9);
-  vec3 col = base;
+  int mat = kind == 0 ? SURF_DASH : kind == 1 ? (r2 < .7 ? SURF_MEMBRANE : SURF_TAR) : kind == 2 ? SURF_PLASTER : kind == 3 ? SURF_GRASS : kind == 4 ? SURF_PAVER : kind == 5 ? SURF_STUCCO : kind == 6 ? SURF_SHINGLE : kind == 7 ? SURF_TAR : SURF_SHINGLE_WALL;
+  float tone = 1.; vec3 col = base;
+  rough = kind == 5 ? .5 : kind == 2 ? .68 : .9;
+  float seen = 0.; vec2 stain = vec2(.5);
+#ifndef FAR
+  float near = 1. - smoothstep(.1, .2, px);
+  vec2 gx = dFdx(q), gy = dFdy(q);
+  if (near > 0.) {
+    vec2 e = vec2(dot(gx, gx), dot(gy, gy)); float up = sqrt(e.y / max(e.x, 1e-12)) * .25, over = sqrt(e.x / max(e.y, 1e-12)) * .25; // at a slant: four taps, not eight
+    vec3 tint; vec4 sf = surfGrad(mat, q, gx * max(1., up), gy * max(1., over), tint); float con = near * (kind == 2 || kind == 5 ? .5 : kind == 0 ? .8 : 1.);
+    col *= mix(vec3(1.), tint, con); bump = -(A * sf.y + B * sf.z) * .6 * con;
+  }
+  seen = 1. - smoothstep(.45, 1., px); // stains are metres wide
+  if (seen > 0.) stain = mix(stain, wear(q * .37 + sd * 1.3, gx * .37, gy * .37), seen);
+#endif
 
   if (kind <= 2) {
     // sheets and areas laid at different times
@@ -68,11 +80,11 @@ export const ROOF = /* glsl */`
     // a lighter walkway to the plant, in straight runs
     float lane = floor(q.x / 14.);
     tone *= 1. + .16 * band(q.x - lane * 14., w.x, 6.6, 7.5) * step(.62, hash(vec3(lane, floor((q.y + 5. * r2) / 11.), sd + 23.)));
-    // water stands in the low spots and leaves dirt
-    float pond = px < 2.8 ? smoothstep(.6, .72, noise(q * .15 + sd)) * (1. - smoothstep(1.4, 2.8, px)) : 0.;
-    tone *= 1.015 - .15 * pond;
+    // water stands in the low spots and leaves a dark stain with a pale rim
+    float pond = smoothstep(.74, .97, stain.x) * seen, rim = smoothstep(.66, .76, stain.x) * (1. - smoothstep(.76, .84, stain.x)) * seen;
+    tone *= 1.02 - .17 * pond + .03 * rim;
     // raked and scoured gravel; on membranes, streaks that run with the fall
-    if (px < .9) tone *= 1. + (noise(q * (kind == 0 ? vec2(.45) : vec2(1.1, .14)) + sd) - .5) * .15 * (1. - smoothstep(.25, kind == 0 ? .9 : .45, px));
+    if (px < .9) tone *= 1. + ((kind == 0 ? stain.x : runs(q.yx * vec2(.6, .2) + sd).x) - .5) * .2 * (1. - smoothstep(.25, kind == 0 ? .9 : .45, px));
     rough = mix(rough, .5, pond * .6);
     tone = 1. + (tone - 1.) * (1. + .7 * smoothstep(.3, .65, lum)); // the film curve flattens pale roofs
   } else if (kind == 3) { // sedum: clumps of green, yellow and rust with gravel strips for drainage
@@ -100,13 +112,21 @@ export const ROOF = /* glsl */`
     tone *= .995 + .35 * pulse(q.x - .18, w.x, .8, 0., .05) - .35 * pulse(q.x - .18, w.x, .8, .05, .1);
     tone *= 1. - .15 * pulse(q.y + 2.4 * hash(vec3(pan, sd, 8.)), w.y, 2.4, 0., .05);
     tone *= 1. + (noise(vec2(q.x * 2.1, q.y * .17) + sd) - .5) * .25 * (1. - smoothstep(.15, .35, px)) + (noise(q * .3 + sd) - .5) * .18 * (1. - smoothstep(.7, 1.6, px));
-  } else { // courses level along the slope: shingles, or metre-wide felt
-    float P = kind == 6 ? .28 : .9, row = floor(q.y / P);
-    tone *= 1. + .03 * (.28 / P) - .3 * pulse(q.y, w.y, P, 0., .05);
-    tone *= 1. + (hash(vec3(floor(q.x / (kind == 6 ? .35 : 3.) + .37 * row), row, sd)) - .5) * .3 * (1. - smoothstep(.07, .18, px));
-    tone *= 1. + (hash(vec3(row, sd, 3.)) - .5) * .1 * (1. - smoothstep(.3 * P, .7 * P, w.y));
-    if (px < 1.3) tone *= 1. + (noise(q * vec2(.5, .25) + sd) - .5) * .18 * (1. - smoothstep(.5, 1.3, px)); // moss and wear
-    if (kind == 6) bump += B * .25 * pulse(q.y, w.y, P, 0., .05);
+  } else { // shingles, cedar shakes; felt in metre-wide strips
+    if (kind == 7) { float row = floor(q.y / .9); tone *= 1.01 - .3 * pulse(q.y, w.y, .9, 0., .05); tone *= 1. + (hash(vec3(row, sd, 3.)) - .5) * .1 * (1. - smoothstep(.27, .63, w.y)); }
+    if (kind == 8) col = mix(col, lum * vec3(1.12, 1., .86), .6);
+    // repairs: a square of newer shingles
+    if (px < .4) {
+      vec2 c = floor(q / 5.), l = q - c * 5.; float h = hash(vec3(c, sd + 5.)), h2 = fract(h * 97.);
+      if (h < .07) tone *= 1. + (h2 < .7 ? -.2 : .16) * band(l.x, w.x, .6 + h2, 1.8 + 2. * h2) * band(l.y, w.y, .7, 1.26 + .84 * h2) * (1. - smoothstep(.2, .4, px));
+    }
+    // weather: grit washed down in streaks; black algae and moss on slopes that see no sun, more the older the house
+    float north = smoothstep(.1, -.45, wn.z / max(1. - wn.y * .7, .05)), old = age < 4 ? 1. : age < 5 ? .55 : age < 6 ? .25 : 0.;
+    if (seen > 0.) {
+      float run = px < .6 ? mix(.5, runs(q * vec2(.6, .3) + sd).x, 1. - smoothstep(.3, .6, px)) : .5;
+      tone *= 1. + (stain.x - .5) * .22 * seen - (.1 + .22 * north * old) * smoothstep(.5, .95, run);
+      if (kind != 7) { float moss = smoothstep(.62, .85, stain.x + .25 * (run - .5)) * north * old * seen; col = mix(col, vec3(.075, .1, .028) * (.7 + .6 * run), moss * .8); }
+    }
   }
   diffuseColor.rgb = col * tone;
 `

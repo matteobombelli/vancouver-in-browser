@@ -24,7 +24,7 @@ def sea(src):
 
 if __name__ == '__main__':
     from .grid import WORK
-    from .scan import city
+    from .scan import inside as city
     t = {'city': city(), **json.loads((WORK/'lead/towns.json').read_text())}; c = set(t['city'])
     for k in t:
         if k != 'city': t[k] = [s for s in t[k] if s not in c]; wet = [s for s in t[k] if sea(s)]; t[k] = [s for s in t[k] if s not in wet]; print(k, len(t[k]), 'tiles; only sea:', wet)

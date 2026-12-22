@@ -7,6 +7,7 @@ from skimage.measure import find_contours
 from rasterio.features import shapes, rasterize
 from rasterio.transform import Affine
 from shapely.affinity import translate
+from shapely.ops import nearest_points
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import ROOT, RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
@@ -34,11 +35,21 @@ def wet(water, src):
     return w | thin & raster(D, 3)
 
 @lru_cache
+def walk(src):
+    """The made paths along the water (streets/level.py knows which): -> their outline, and the cells on them."""
+    from pipeline.streets.ways import U, area, of
+    f = WORK/'ways'/f'{src}_levels.parquet'; e0, n0 = parse(src)
+    if not f.exists(): return shapely.Polygon(), raster([])
+    l = gpd.read_parquet(f); l = l[l.kind.eq('seawall')]; W = of(src)
+    if not len(l): return shapely.Polygon(), raster([])
+    g = area(U([W.path, W.bike, W.gravel, W.plaza, W.side]).intersection(U(shapely.buffer(shapely.force_2d(l.geometry.values), l.half.to_numpy()+2.5)))); g = translate(g, -e0, -n0); return g, raster([g])
+
+@lru_cache
 def terrace(src):
-    """-> (outline, height) of the Convention Centre West's water terrace, read from the landmark's own code (it is a deck too)."""
+    """-> (outline, height) of the Convention Centre West's water terrace, read from the landmark's own code (it is a deck too), and what walk() gives."""
     s = (ROOT/'landmarks/convention-centre-west/build.py').read_text(); e0, n0 = parse(src)
     pix = re.findall(r'\((\d+), (\d+)\)', s.split('terrace = shapely.Polygon(')[1].split('\n')[0])
-    return shapely.Polygon([(491429.07+int(X)/4-e0, 5459707.55-int(Y)/4-n0) for X, Y in pix]), float(re.search(r'TERRACE, ?BASE|BACK, BASE, TERRACE = [\d.]+, [\d.]+, ([\d.]+)', s).group(1))
+    return shapely.Polygon([(491429.07+int(X)/4-e0, 5459707.55-int(Y)/4-n0) for X, Y in pix]), float(re.search(r'TERRACE, ?BASE|BACK, BASE, TERRACE = [\d.]+, [\d.]+, ([\d.]+)', s).group(1)), *walk(src)
 
 @lru_cache
 def openwater(src):
@@ -126,6 +137,8 @@ def walls(G, water, level, under=None):
     -> [(points, seaward normals, top heights)], max smoothing error, signed distance to the foot of the high ground (+ seaward)"""
     near = nd.distance_transform_edt(~water) <= 12; low = water | (near & (G < level+1.3))
     lab, _ = nd.label(low); low = water | np.isin(lab, np.unique(lab[water])) & low & (lab > 0)       # ledges open to the sea, not inland hollows
+    path = under[2] if under else None      # a made path is high ground out to its edge, whatever the scan says of the metre beside the drop
+    if path is not None and not path.is_empty: low &= ~(under[3] & (nd.distance_transform_edt(low) < 3.5)); rim = shapely.boundary(path); shapely.prepare(rim)
     sd = nd.gaussian_filter(np.where(low, nd.distance_transform_edt(low)-.5, .5-nd.distance_transform_edt(~low)), 1.)
     H = np.where(water, level, G)
     gy, gx = np.gradient(sd); out = []; err = 0.
@@ -134,6 +147,8 @@ def walls(G, water, level, under=None):
         if line.length < 8: continue
         s = np.linspace(0, line.length, int(line.length/1.)+2); P = shapely.get_coordinates(shapely.line_interpolate_point(line, s)); closed = np.allclose(P[0], P[-1])
         Q = nd.gaussian_filter1d(P, 1.5, axis=0, mode='wrap' if closed else 'nearest'); d = np.linalg.norm(Q-P, axis=1); Q = P+(Q-P)*np.minimum(1, .45/np.maximum(d, 1e-9))[:, None]
+        if path is not None and not path.is_empty:                                     # and there the wall is the path's own clean edge
+            p = shapely.points(Q); k = shapely.distance(p, rim); q = shapely.get_coordinates(shapely.line_interpolate_point(rim, shapely.line_locate_point(rim, p))) if rim.geom_type == 'LineString' else np.array([nearest_points(rim, x)[0].coords[0] for x in p]); w = nd.gaussian_filter1d((k < 1.3).astype(float), 2, mode='nearest')[:, None]; Q = Q+(q-Q)*np.where(k < 1.3, 1, 0)[:, None]*np.clip(w*2-.6, 0, 1)
         N = np.c_[at(gx, Q), at(gy, Q)]; N = nd.gaussian_filter1d(N, 2, axis=0); N /= np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
         h1, h3 = at(G, Q-N), at(G, Q-3*N); foot = at(H, Q+1.5*N); steep = (h3-foot > 1.2) & (h1-foot > .8) & (nd.distance_transform_edt(~water)[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] < 9) & (Q > 2).all(1) & (Q < SRC-2).all(1)
         steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)

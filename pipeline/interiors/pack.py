@@ -6,7 +6,7 @@ import sys, re, time, zlib, pickle, numpy as np, pandas as pd, shapely
 from pipeline.common.grid import WORK, parse, world
 from pipeline.common.footprints import footprints
 from pipeline.common import parts
-from pipeline.shops.pack import glsl
+from pipeline.shops.pack import windows
 
 KINDS = '''cafe restaurant noodle fastfood bar bakery grocery supermarket clothes shoes books pharmacy bank salon barber florist hardware electronics gallery clinic
 gym laundry office goods optician hotel flats offices hall library worship house vacant garage pets cannabis liquor travel'''.split()
@@ -16,12 +16,13 @@ SIZE = dict(cafe=(11, 13), restaurant=(13, 16), noodle=(10, 14), fastfood=(11, 1
             hotel=(16, 14), flats=(9, 9), offices=(14, 12), hall=(12, 14), library=(20, 22), worship=(16, 24), house=(9.5, 7), vacant=(12, 14), garage=(14, 12), pets=(10, 13), cannabis=(8, 9), liquor=(13, 16), travel=(8, 10))
 # the first pattern that fits the name decides; then the recorded trade
 NAMED = [(k, re.compile(p, re.I)) for k, p in [
+    ('goods', r'\bgifts?\b|souvenir|cigar|miniso|\bdollar'), ('shoes', r'\bshoes?\b'),
     ('supermarket', r'\biga\b|safeway|save.on|whole foods|no frills|superstore|costco|t ?& ?t super|supermarket|stong|choices market|nesters|real canadian|h.?mart|urban fare|fresh ?st'),
     ('liquor', r'liquor|\bwines?\b|beer (and|&)|brewery store|spirits'), ('cannabis', r'cannabis|dispensar|\bvape|smoke shop|\bcannt|\bweed'),
     ('noodle', r'pho\b|phở|ramen|noodle|sushi|izakaya|wok\b|szechuan|sichuan|dumpling|dim sum|wonton|hot ?pot|udon|bbq house|congee'),
     ('cafe', r'bubble|boba|\btea\b|gelat|ice cream|creamery|juice|coffee|espresso|caf[eé]\b|starbucks|tim horton|blenz'),
     ('fastfood', r'mcdonald|subway|a&w|burger|pizza|slice|donair|shawarma|falafel|falafal|taco|kfc|wendy|popeyes|dairy queen|five guys|japadog|quesada|freshii|chicken|sandwich|poke\b|hot dog|fries'),
-    ('barber', r'barber'), ('salon', r'hair|nails?\b|salon|beauty|lash|brow|\bspa\b|wax|aesthet|tattoo'), ('florist', r'flor(al|ist|a\b)|flower|garden|plant shop|bouquet'),
+    ('barber', r'barber'), ('salon', r'hair|nails?\b|salon|beauty|lash|\bbrows?\b|\bspa\b|wax|aesthet|tattoo'), ('florist', r'flor(al|ist|a\b)|flower|garden|plant shop|bouquet'),
     ('books', r'books?\b|bookstore|comics?|records\b|vinyl'), ('shoes', r'shoe|footwear|sneaker|boots?\b|adidas|nike|foot locker|softmoc|fluevog|new balance'),
     ('optician', r'optic|eyewear|eye ?care|glasses|vision|clearly|jewel|watch|gold\b|diamond|birks|tiffany|cartier'), ('electronics', r'telus|rogers|\bbell\b|\bfido\b|freedom mobile|mobile|wireless|phone|computer|electronic|best buy|apple store|camera|audio|the source|digital|koodo|virgin plus|gadget'),
     ('hardware', r'hardware|home depot|rona\b|paint|lumber|tools?\b|plumb|electric(al)? supply|lighting|lock ?smith|locks\b'), ('laundry', r'laundr|dry ?clean|cleaners|tailor|alteration'),
@@ -41,30 +42,9 @@ def kind_of(name, trade):
 
 REC = np.dtype([('x', '<u4'), ('z', '<u4'), ('y', '<u2'), ('yaw', '<u2'), ('w', '<u2'), ('d', '<u2'), ('h', 'u1'), ('kind', 'u1'), ('seed', '<u2'),
                 ('px', '<i2'), ('pitch', '<u2'), ('n', 'u1'), ('lo', 'u1'), ('hi', 'u1'), ('y0', '<i2'), ('y1', '<i2'), ('s0', 'i1'), ('s1', 'i1'), ('back', 'u1'), ('look', 'u1'),
-                ('dx', '<u2'), ('dw', 'u1'), ('dh', 'u1'), ('dcol', '<u2'), ('dkind', 'u1'), ('dform', 'u1'), ('wall', '<u2'), ('num', '<u2'), ('name', 'u1')])
+                ('dx', '<u2'), ('dw', 'u1'), ('dh', 'u1'), ('dcol', '<u2'), ('dkind', 'u1'), ('dform', 'u1'), ('wall', '<u2'), ('num', '<u2'), ('sl', 'u1'), ('sr', 'u1'), ('name', 'u1')])
 PAD, WALL, STEP = 60, .1, .25                          # reach beyond the tile; half a party wall; grid in which the free floor is looked for
 NODOOR, SINGLE, DOUBLE, MAIN, HOME = range(5)
-
-def windows(f):
-    """The ground-floor windows that facade.ts paints on a face -> (pitch, share of the pitch from lo to hi, [(left edge of the bay, sill, head)], glass set back, look), heights above sea level; or None.
-    Same sums as in that shader: change both together."""
-    if f['wide'] <= 0: return None
-    s, W, (g0, g1), style, high = f['seed'], f['wide'], f['g'], f['style'], f['high']; r1, r2, r3, r4 = (glsl(s, a, b) for a, b in ((3, 7), (11, 5), (19, 2), (23, 13))); tall = f['top']-f['base']
-    if style <= 4:
-        fh = f['fh'] if f['fh'] > 0 else {1: 3.8, 2: 3., 3: 3.8, 4: 3.4}.get(style, 3.8); fh = min(max(fh, 2.2), 8) if f['fh'] > 0 else fh
-        B = W/max(1, np.floor(W/(3.6+1.6*r3)+.5)); k = np.arange(round(W/B)); line = high+4.6; fall = abs(g1-g0)*B/W*.5; foot = g0+(g1-g0)*np.clip((k+.5)*B/W, 0, 1)
-        top = line-np.maximum(0, np.floor((line-foot-4)/fh))*fh; head = np.minimum(99 if style <= 2 else foot+3.5, np.minimum(top-.9, tall-.7)); sill = foot+fall+.35; ok = head > foot+fall+1.5
-        out = B, .06, .94, sill, head, top, ok, .2+.4*r2, (2 if B > 4 else 1) | 3 << 2 | (0 if r4 < .5 else 1 if r4 < .75 else 2) << 4
-    elif style == 5:
-        fh = f['fh'] if f['fh'] > 0 else 2.9; fh = min(max(fh, 2.2), 8); m = fh/2.9; bay = 2.8+1.2*r3; lo, hi, y0, y1, panes, tr = .33, .67, 1., 2.25, 1, 0
-        if r4 < .35: lo, hi, panes = .2, .8, 2
-        elif r4 < .5: lo, hi, y0, y1, panes = .22, .78, .75, 2.3, 3
-        else: tr = 1 if r1 < .5 else 0
-        B = W/max(1, np.floor(W/bay+.5)); k = np.arange(round(W/B)); line = high+.3; one = np.ones(len(k)); ok = (tall-.5-line-min(y1*m, fh))/fh+1 >= 1
-        out = B, lo, hi, one*(line+y0*m), one*(line+y1*m), one*(line+fh), one.astype(bool) & ok, .05+.05*r1, panes-1 | tr << 2 | 3 << 4 | 1 << 7
-    else: return None
-    B, lo, hi, sill, head, top, ok, back, look = out; b = f['base']
-    return dict(B=B, lo=lo, hi=hi, x=f['x0']+k*B, sill=sill+b, head=head+b, top=top+b, ok=ok, back=back, look=look)
 
 def share(run, claims):
     """Party walls: where one room ends and the next begins, on the painted pier nearest the middle of what lies between two fronts."""
@@ -87,17 +67,26 @@ def share(run, claims):
                 m = snap(m, *sorted((edge-side*.3, m+side*.8))) if abs(m-edge) > .8 else m
                 m = max(m, end) if side < 0 else min(m, end)
             c['l' if side < 0 else 'r'] = m
+    for _ in range(12):                                # two shops pinned to one spot: the wall between them moves until neither is a corridor, as far as their doors allow
+        for a, b in zip(claims, claims[1:]):
+            if b['l']-a['r'] > .5 or min(a['r']-a['l'], b['r']-b['l']) > 2.8: continue
+            lo = max(a['l'], a['door'][1]+.2 if a['door'] else -1e9); hi = min(b['r'], b['door'][0]-.2 if b['door'] else 1e9)
+            if lo < hi: a['r'] = b['l'] = float(np.clip((a['l']+b['r'])/2, lo, hi))
 
 def room(poly, others, run, c):
-    """The largest rectangle behind the front l..r that stays in the building and out of the other rooms, and holds the door. -> (left, right, depth) or None."""
-    deep = SIZE[c['kind']][1]; q = np.arange(c['l']+WALL+.02, c['r']-WALL, STEP); q = np.append(q, c['r']-WALL-.02); d = np.arange(.2 if 'thin' in c else .45, deep+WALL, STEP); n = len(q)
+    """The largest rectangle behind the front l..r that stays in the building and out of the other rooms, and holds the door. -> (left, right, depth) or None. A door too near a corner loses up to 0.4 m on that side."""
+    if not c['door']: return fit(poly, others, run, c, (c['q']-.6, c['q']+.6))
+    a, b = c['door']; w = min(.4, (b-a-.85)/2)
+    return next((got for u, v in ((0, 0), (w, 0), (0, w), (w, w)) if (u+v < b-a-.8) and (got := fit(poly, others, run, c, (a+u, b-v)))), None)
+def fit(poly, others, run, c, need):
+    deep = SIZE[c['kind']][1]; l, r = min(c['l']+WALL+.02, need[0]-.05), max(c['r']-WALL-.02, need[1]+.05)
+    q = np.append(np.arange(l, r-.1, STEP), r); d = np.arange(.2, deep+WALL, STEP); n = len(q)
     if n < 6: return None
     P = run['o']+np.multiply.outer(q, run['u'])[:, None]-np.multiply.outer(d, run['n'])[None]; free = shapely.contains_xy(poly, P[..., 0], P[..., 1])
     for (o, u, nn, l, r, dd) in others:
         v = P-o; a, b = v@u, -(v@nn); free &= ~((a > l-WALL) & (a < r+WALL) & (b > -.1) & (b < dd+2*WALL))
-    reach = np.where(free.all(1), len(d), (~free).argmax(1))*STEP; need = c['door'] or (c['q']-.6, c['q']+.6); best = None
-    i0, i1 = np.searchsorted(q, need[0]+.05), np.searchsorted(q, need[1]-.05)-1; i0, i1 = min(i0, n-1), max(min(i1, n-1), 0)
-    if i0 > i1: i0 = i1
+    reach = np.where(free.all(1), len(d), (~free).argmax(1))*STEP; best = None
+    i0, i1 = max(np.searchsorted(q, need[0], 'right')-1, 0), min(np.searchsorted(q, need[1]), n-1)   # the last place left of the door, the first right of it
     left = np.minimum.accumulate(reach[:i1+1][::-1])[::-1]; right = np.minimum.accumulate(reach[i0:])
     for i in range(i0+1):
         for j in range(i1, n):
@@ -106,7 +95,7 @@ def room(poly, others, run, c):
             s = wide*min(dep, deep*.6)+.15*wide*dep
             if best is None or s > best[0]: best = (s, i, j, dep)
     if best is None: return None
-    _, i, j, dep = best; rng = np.random.default_rng(c['seed']); dep = min(dep-.05, deep*rng.uniform(.75, 1.))
+    _, i, j, dep = best; rng = np.random.default_rng(c['seed']); dep = min(dep-.05, deep*rng.uniform(.75, 1.), max(rng.uniform(2.2, 2.6)*(q[j]-q[i]), 6.))   # deeper than that is a tunnel: the rest is back of house
     return float(q[i]), float(q[j]), float(max(dep, 2.2))
 
 def place(poly, todo):
@@ -133,15 +122,23 @@ def lobby(b, titles, shops):
     """What a building's main door leads into."""
     t = titles.get(b.Index); tall = np.nan_to_num(b.roof_max-b.ground); cls = b._asdict().get('cls') or ''
     if t is not None:
-        k = 'library' if re.search('library', t.name_, re.I) else dict(hotel='hotel', apartment='flats', office='offices', school='hall', public='hall', worship='worship', culture='gallery', health='clinic').get(t.kind)
+        k = 'library' if re.search('library', t.name_, re.I) else 'worship' if re.search(r'cathedral|church\b|synagogue|temple\b|mosque', t.name_, re.I) else dict(hotel='hotel', apartment='flats', office='offices', school='hall', public='hall', worship='worship', culture='gallery', health='clinic').get(t.kind)
         if k: return k
     k = dict(hotel='hotel', apartments='flats', residential='flats', dormitory='flats', house='flats', detached='flats', terrace='flats', office='offices', commercial='offices', retail='offices', industrial='offices', school='hall', university='hall', college='hall', church='worship', hospital='clinic', civic='hall', public='hall').get(cls)
     return k or ('flats' if b.style in (2, 5) or b.style in (3, 4) and tall > 7.5 and not shops else 'offices')
 
+def outlines(src):
+    """The ground each building takes up as it is drawn: what lies under its roofs. The footprint can be larger (a porch, a notch that the simplified walls left out), and a room there would stand in the street. -> {bid: polygon}"""
+    foot = footprints(src); poly = {}
+    for b, g in zip(foot.bid, foot.geometry): poly[b] = g if b not in poly else poly[b].union(g)
+    for b in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')):
+        roof = [shapely.polygons(p[:, :2][np.asarray(t).reshape(-1, 3)]) for w, p, t, n in b['lod']['2.2'] if not w and n[2] > .05]
+        if roof and b['bid'] in poly: g = np.concatenate(roof); poly[b['bid']] = shapely.unary_union(g[shapely.area(g) > 1e-4]).intersection(poly[b['bid']].buffer(.1))
+    return poly
+
 def run(src):
     T = time.time(); e0, n0 = parse(src); names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); f = WORK/'C6'/f'{src}_fronts.pkl'
-    F = pickle.load(open(f, 'rb')); runs = F['runs']; foot = footprints(src); poly = {}
-    for b, g in zip(foot.bid, foot.geometry): poly[b] = g if b not in poly else poly[b].union(g)
+    F = pickle.load(open(f, 'rb')); runs = F['runs']; poly = outlines(src)
     B = pd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet', columns=['bid', 'class', 'ground', 'roof_max']).drop_duplicates('bid').set_index('bid').rename(columns={'class': 'cls'})
     st = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').drop_duplicates('bid').set_index('bid'); B['style'] = st['style'].reindex(B.index).fillna(3).astype(int); B = {b.Index: b for b in B.itertuples()}
     titles = {b.bid: b for b in names[names.role == 'building'].rename(columns={'name': 'name_'}).itertuples()}
@@ -158,7 +155,7 @@ def run(src):
             if c is None: lost += 1; continue
         else:
             t = titles.get(bid); c = dict(a=q-w/2-.35, b=q+w/2+.35, q=q, kind='house' if kind == 'home' else lobby(B[bid], titles, tenants.get(bid)) if bid in B else 'flats', name=t.name_ if t is not None and kind == 'main' else '', num=int(num), seed=zlib.crc32(f'{bid}{q:.0f}{k}'.encode()) & 65535, rank=2 if kind == 'main' else 3); here.append(c)
-        c['door'] = (q-w/2, q+w/2); c['d'] = d; c['a'] = min(c['a'], q-w/2-.1); c['b'] = max(c['b'], q+w/2+.1)
+        c['door'] = (q-w/2, q+w/2); c['d'] = d; c['num'] = int(num); c['a'] = min(c['a'], q-w/2-.1); c['b'] = max(c['b'], q+w/2+.1)   # num: 0 where another door of the building carries the number
     todo = []
     for k, cs in claims.items():
         r = runs[k]; r['win'] = {id(f): w for f in r['faces'] if (w := windows(f))}
@@ -172,10 +169,10 @@ def run(src):
         for c in cs: c['q'] = (c['a']+c['b'])/2 if c['rank'] < 2 else c['q']
         share(r, cs); todo += [(c, r) for c in cs]
         if len(cs) == 1 and r['b']-r['a'] < 3.6:       # a door in a sliver of wall: the room behind may be wider than what one sees of it
-            c = cs[0]; c['l'], c['r'] = min(c['l'], c['q']-2.4), max(c['r'], c['q']+2.4); c['thin'] = True
+            c = cs[0]; c['l'], c['r'] = min(c['l'], c['q']-2.4), max(c['r'], c['q']+2.4)
     todo.sort(key=lambda t: (t[0]['rank'], t[0]['seed']))
 
-    out, blob, why, left = [], [], {}, []; cx, cy, cz = parts.corner(src); area, wait = {}, {}
+    out, blob, why, left, front = [], [], {}, [], {}; cx, cy, cz = parts.corner(src); area, wait = {}, {}
     for t in todo: wait.setdefault(t[1]['bid'], []).append(t)
     for c, r in todo:
         bid = r['bid']; g = poly.get(bid)
@@ -185,7 +182,7 @@ def run(src):
             for (o, _), rect in zip(wait[bid], place(area[bid], wait[bid])): o['got'] = rect
         got = c['got']
         if not got: why['no space'] = why.get('no space', 0)+1; left.append((c['rank'], c['name'], c['kind'], 'no space', c['b']-c['a'], r['b']-r['a'], bool(c['door']), *(r['o']+r['u']*c['q']))); continue
-        l, rr, deep = got; W = rr-l; mid = sum(c['door'])/2 if c['door'] else c['q']
+        l, rr, deep = got; W = rr-l; c['door'] = c['door'] and (max(c['door'][0], l+.03), min(c['door'][1], rr-.03)); mid = sum(c['door'])/2 if c['door'] else c['q']
         # the face that carries the door, and its painted windows inside this room
         face = min(r['faces'], key=lambda f: (max(f['a']-mid, mid-f['b'], 0), -f['top'])); w = r['win'].get(id(face)); ks = []
         if w:
@@ -210,11 +207,19 @@ def run(src):
         name = c['name'].encode()[:60].decode(errors='ignore').encode(); put['name'] = len(name); blob.append(name)
         for key, v in put.items():
             info = np.iinfo(REC[key]); rec[key] = int(np.clip(round(float(v)), info.min, info.max))
-        out.append(rec)
+        out.append(rec); front.setdefault(id(r), []).append((l, rr, len(out)-1, w if len(ks) else None))
+    for row in front.values():                         # a room ends in the middle of a painted window: a pier as wide as what would stay painted between two shops
+        row.sort(key=lambda t: t[0])
+        for i, (l, rr, k, w) in enumerate(row):
+            if w is None: continue
+            xa, xb = w['x']+w['lo']*w['B'], w['x']+w['hi']*w['B']
+            for key, at, side, near in (('sl', l, -1, l-row[i-1][1] if i else 9), ('sr', rr, 1, row[i+1][0]-rr if i+1 < len(row) else 9)):
+                cut = [(at-a if side < 0 else b-at) for a, b, ok in zip(xa, xb, w['ok']) if ok and a+.02 < at < b-.02]
+                if cut: out[k][key] = int(np.clip(round(100*(min(cut[0], near/2+.01) if near < 1.6 else min(cut[0], .3))), 0, 255))
     rec = np.array(out, REC) if out else np.zeros(0, REC); names_ = b''.join(blob)
     head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], pad=PAD, kinds=KINDS)
     size = parts.publish('interiors', src, rec.tobytes()+names_ if len(rec) else b'', head, dict(n=len(rec)))
-    pd.DataFrame(left, columns='rank name kind why wide wall door x y'.split()).to_parquet(WORK/'I1'/f'{src}_left.parquet') # fronts that stay painted, for check.py
+    (WORK/'I1').mkdir(exist_ok=True); pd.DataFrame(left, columns='rank name kind why wide wall door x y'.split()).to_parquet(WORK/'I1'/f'{src}_left.parquet') # fronts that stay painted, for check.py
     count = pd.Series([KINDS[k] for k in rec['kind']]).value_counts().to_dict() if len(rec) else {}
     print(f'{src}: {len(rec)} rooms of {len(todo)} fronts, {size//1024} KB ({REC.itemsize} bytes each + names), {(rec["dkind"] > 0).sum()} with a door, {(rec["n"] > 0).sum()} with glass, {why}, {lost} spare doors, {time.time()-T:.1f} s\n  {count}')
 

@@ -100,7 +100,9 @@ const CROWNS: Partial<Record<Form, Crown>> = {
   flame: { wide: y => Math.sqrt(clamp(y * 7 + .3)) * (1 - y ** 2.2) ** .8, bunches: 34, size: .5, sprays: 15, long: .62, limbs: 0, from: [0, 0], leader: .9, hang: -1.2 },
   shrub: { wide: y => egg(.35)(y), bunches: 20, size: .42, sprays: 17, long: .42, limbs: 5, from: [-1, -.9], leader: .1, stems: 1 },
 }
-function broadleaf(form: Form, near: boolean) {
+/** Shapes that have a closest level, with every twig in its true size; and how many twigs that is. */
+export const TWIGGY: Form[] = ['round', 'dome', 'vase', 'oval', 'column', 'airy', 'tall'], TWIGS = 4200
+function broadleaf(form: Form, near: boolean, close = false) {
   const c = CROWNS[form]!, b = new Builder(form.length * 31 + form.charCodeAt(0)), tall = ASPECT[form], hang = c.hang ?? 0
   // bunches: spread out over the crown's outside, the best of a dozen tries each
   const at: Vector3[] = []
@@ -113,6 +115,7 @@ function broadleaf(form: Form, near: boolean) {
     }
     at.push(best)
   }
+  if (close) return twigs(c, b, at, tall)
   // trunk: it leans and winds a little
   const w1 = b.rand(0, 6), lean = b.rand(.02, .06), trunk = (y: number) => { const t = (y + 1) / 2; return V(Math.cos(w1) * lean * t * 2 + Math.sin(t * 7 + w1) * .03 * t, y, Math.sin(w1) * lean * t * 2 + Math.cos(t * 6 + w1) * .03 * t) }
   const thick = (y: number) => y < 0 ? mix(1.06, .86, y + 1) : .86 * (1 - .92 * clamp(y / Math.max(c.leader, .1))) ** .8
@@ -149,6 +152,29 @@ function broadleaf(form: Form, near: boolean) {
       const nn = d.clone().multiplyScalar(.6).addScaledVector(crown, .55).add(V(0, .22, 0)).normalize(), size = long * (.4 + .6 * big) * b.rand(.8, 1.18)
       if (hang > 0) base.y += size * .3 / tall
       b.spray(base.addScaledVector(V(out.x, out.y / tall, out.z), -size * .3), out, face, size, size * (hang > 0 ? .8 : 1), nn, light, id)
+    }
+  })
+  return b.done()
+}
+
+/** The foliage of the closest level. `aOff` of a twig is in twig lengths, so a big crown has more twigs, not longer ones: the shader takes as many as it needs, by their random number. */
+function twigs(c: Crown, b: Builder, at: Vector3[], tall: number) {
+  const big = at.map((_, i) => .72 + .6 * ((i * .618) % 1)), all = big.reduce((s, x) => s + x * x, 0), hang = c.hang ?? 0
+  at.forEach((p, i) => {
+    const n = Math.round(TWIGS * big[i] ** 2 / all), phase = b.rand(0, 6), crown = V(p.x, (p.y - .42) * 1.5, p.z).normalize(), depth = Math.hypot(p.x, p.z) / Math.max(c.wide(p.y), .2), id = b.rand()
+    for (let s = 0; s < n; s++) {
+      const y = 1 - 1.8 * (s + .5) / n, q = Math.sqrt(1 - y * y), a = s * 2.39996 + phase, d = V(Math.cos(a) * q, y, Math.sin(a) * q), far = b.rand(.3, 1.12) * c.size * big[i]
+      const base = p.clone().add(V(d.x, d.y / tall, d.z).multiplyScalar(far)), any = V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1))
+      const out = d.clone().multiplyScalar(.6).addScaledVector(crown, .35).addScaledVector(any, .75); out.y -= .15 + hang; out.normalize()
+      const face = V(0, .7, 0).addScaledVector(d, .55).addScaledVector(crown, .3).addScaledVector(V(b.rand(-1, 1), b.rand(-1, 1), b.rand(-1, 1)), .5).normalize()
+      const light = clamp((.5 + .5 * smooth(.25, .95, Math.max(depth, p.y * 1.05))) * mix(.62, 1.04, .5 + .5 * (d.y * .7 + d.dot(crown) * .5)) * mix(.72, 1.04, far / (1.12 * c.size * big[i])))
+      const nn = d.clone().multiplyScalar(.45).addScaledVector(crown, .4).addScaledVector(face, .55).normalize(), long = b.rand(.8, 1.2)
+      b.spray(base, out, face, long, long, nn, light, mix(id, b.rand(), .35))
+    }
+    // the thin branches they sit on
+    for (let s = 0; s < 6; s++) {
+      const y = b.rand(-.5, .95), q = Math.sqrt(1 - y * y), a = b.rand(0, 7), l = c.size * big[i] * b.rand(.7, 1), e = p.clone().add(V(Math.cos(a) * q * l, y * l / tall, Math.sin(a) * q * l))
+      b.stick([p, p.clone().lerp(e, .5).add(V(b.rand(-.03, .03), b.rand(0, .02), b.rand(-.03, .03))), e], [.05, .03, .012], 3, .7)
     }
   })
   return b.done()
@@ -194,6 +220,8 @@ function palm(near: boolean) {
   }
   return b.done()
 }
+/** Leaves and twigs only: the near shape goes on drawing the trunk and the limbs. */
+export const foliage = (form: Form) => broadleaf(form, true, true)
 export const grow = (form: Form, near: boolean) => form in FIRS ? conifer(form, near) : form === 'palm' ? palm(near) : broadleaf(form, near)
 
 /** What casts the shadow of a tree that is not close: a solid of few sides, holed by the shader. */

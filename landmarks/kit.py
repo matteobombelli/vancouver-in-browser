@@ -226,3 +226,28 @@ def heap(m, box, col, mat, cell=5., low=1.2, high=30., keep=None, seed=1):
             if h[i:i+2, j:j+2].max() <= low: continue
             q = [X(i, j), X(i, j+1), X(i+1, j+1), X(i+1, j)]
             for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])): k = .93+.1*rng.random(); m.tri(*t, tuple(min(255, int(c*k)) for c in col), mat, (0, 0, 1))
+def lathe(m, c, prof, col, mat=0, sides=32, a0=0., a1=360.):
+    """A smooth round thing about the upright line through map point c: prof = [(radius, height), ...] from the bottom up (outside), or from the top down (inside of a bowl)."""
+    P = np.array(prof, float); d = np.diff(P, axis=0); f = np.c_[d[:, 1], -d[:, 0]]; f /= np.maximum(np.hypot(*f.T), 1e-9)[:, None]; k = m.name.index(mat) if isinstance(mat, str) else mat; t = np.radians(np.linspace(a0, a1, sides+1)); D = np.c_[np.cos(t), np.sin(t)]
+    at = lambda i, j: np.r_[np.asarray(c)[:2]+D[j]*P[i, 0], P[i, 1]]; no = lambda i, j: np.r_[D[j]*f[i, 0], f[i, 1]]
+    for i in range(len(d)):
+        lo, hi = (f[i]+f[q] if 0 <= q < len(d) and f[i]@f[q] > .8 else f[i] for q in (i-1, i+1)); n = [np.stack([np.r_[D[j]*v[0], v[1]]/np.hypot(*v) for v in (lo, hi)]) for j in range(sides+1)]
+        for j in range(sides):
+            A, B, C, E = at(i, j), at(i, j+1), at(i+1, j+1), at(i+1, j)
+            for tri, nn in (((A, B, C), (n[j][0], n[j+1][0], n[j+1][1])), ((A, C, E), (n[j][0], n[j+1][1], n[j][1]))):
+                if np.linalg.norm(np.cross(tri[1]-tri[0], tri[2]-tri[0])) > 1e-7: m.T[k].append((*tri, np.array(nn), col))
+def smooth(m, angle=50., mats=None, roofs=False):
+    """Call just before write: corners that meet at less than `angle` degrees share one averaged normal, so round things look round and are stored once. Ridges of low roofs stay sharp unless roofs=True (domes, heaps)."""
+    lim = np.cos(np.radians(angle))
+    for i, T in enumerate(m.T):
+        if not T or mats is not None and m.mat[i][0] not in mats: continue
+        P = np.array([t[:3] for t in T], float); N = np.array([np.broadcast_to(t[3], (3, 3)) for t in T], float); N /= np.maximum(np.linalg.norm(N, axis=-1, keepdims=True), 1e-9); area = np.linalg.norm(np.cross(P[:, 1]-P[:, 0], P[:, 2]-P[:, 0]), axis=1); f = N.reshape(-1, 3); w = np.repeat(np.maximum(area, 1e-9), 3)
+        _, key = np.unique(P.reshape(-1, 3).round(3), axis=0, return_inverse=True); key = key.ravel(); o = np.argsort(key, kind='stable'); cut = np.flatnonzero(np.diff(key[o]))+1; out = f.copy()
+        for g in np.split(o, cut):
+            if len(g) < 2: continue
+            n = f[g]; near = n@n.T > lim
+            if not roofs: k = abs(n[:, 2]) < .9; near &= np.outer(k, k) | (n@n.T > .99999)
+            if near.sum() == len(g): continue
+            s = near@(n*w[g, None]); out[g] = s/np.maximum(np.linalg.norm(s, axis=1, keepdims=True), 1e-9)
+        out = out.reshape(-1, 3, 3); m.T[i] = [(t[0], t[1], t[2], out[j], *t[4:]) for j, t in enumerate(T)]
+    return m

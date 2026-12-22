@@ -1,13 +1,16 @@
 // How trees are drawn. All levels share one light: the sun is dimmed along its way through the crown (sunPath), so a crown is bright on its sunny side and dark
 // inside, and leaves let some of it through. Far trees are pictures taken of the near ones at start-up (bake.ts), lit in the same way.
+import { TWIGS } from './geometry'
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, ShaderMaterial, Vector3, type IUniform, type Material } from 'three'
 import { day, share } from '../../core/day'
 import { SURFACES } from '../../core/surfaces'
 import { RANKS } from './data'
 import { BARK, BARKS, FORMS, FORM_OF, KINDS, type Form } from './species'
 
-/** Levels: full tree, simple tree, card, then two that only cast shadows (leaves, a solid with holes), then the photographer. */
-export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3, SOLID = 4, BAKE = 5
+/** Levels: full tree (CLOSE: the twigs that replace its big sprays close up), simple tree, card, then two that only cast shadows (leaves, a solid with holes), then the photographer. */
+export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3, SOLID = 4, BAKE = 5, CLOSE = 6
+/** The nearest few broadleaf trees have twigs of the true size instead of big sprays: metres from the edge of the crown between which one gives way to the other. */
+export const TWIG = [9, 13] as const
 /** Cross-fade bands in metres: full tree -> simple tree -> card; then cards -> groves, and groves -> nothing (the ground picture has trees painted in from there). */
 export const BAND = [[38, 50], [130, 165]] as const
 export const CARD_END = [1900, 2300] as const, CLUMP_END = [6500, 8000] as const
@@ -17,7 +20,7 @@ export const THIN = 1000, KEEP = .25, CLUMP_THIN = 4000, CLUMP_KEEP = .3      //
 export const VIEWS = 16, ROWS = [[6, 6, 0], [38, 6, 6], [78, 4, 12]] as const // degrees up, directions, first column
 /** where the crown begins in the pictures, of the height */
 export const BASE = Object.fromEntries(FORMS.map(q => [q, q === 'palm' ? .75 : q === 'pine' ? .35 : ['cedar', 'flame', 'shrub'].includes(q) ? .05 : ['grove', 'firs'].includes(q) ? .06 : .22])) as Record<Form, number>
-export type Uniforms = Record<'uLeaf' | 'uKinds' | 'uShots' | 'uEye' | 'uSunDir', IUniform>
+export type Uniforms = Record<'uLeaf' | 'uKinds' | 'uShots' | 'uRange' | 'uEye' | 'uSunDir', IUniform>
 
 const f = (x: number) => x.toFixed(4)
 const COMMON = /* glsl */`
@@ -30,7 +33,8 @@ float sunPath(vec3 p, vec3 R, vec3 s, out float end) {
 `
 const PARS = /* glsl */`
 attribute ivec4 aTree; // x and z / 0.05 m, y / 0.05 m << 16 | height / 0.5 m << 8 | radius / 0.1 m, kind << 24 | stem << 16 | rank << 11 (data.ts)
-uniform vec3 uEye; uniform highp sampler2D uKinds;
+uniform vec3 uEye; uniform float uRange; // share of the usual distances (core/quality.ts)
+ uniform highp sampler2D uKinds;
 #if LEVEL != 2
 attribute vec3 aOff; attribute vec2 aUv; attribute vec4 aTag;
 varying vec3 vLeafUv; // z = tile
@@ -60,18 +64,20 @@ void treeVertex(out vec3 P, out vec3 N) {
 #if LEVEL == 5
   float d = 0.;
 #else
-  float d = distance(uEye, base);
+  float d = distance(uEye, base) / uRange;
 #endif
+  float f0 = smoothstep(${f(TWIG[0])}, ${f(TWIG[1])}, d - r);
   float f1 = smoothstep(${f(BAND[0][0])}, ${f(BAND[0][1])}, d), f2 = smoothstep(${f(BAND[1][0])}, ${f(BAND[1][1])}, d), f3 = smoothstep(${f(CARD_END[0])}, ${f(CARD_END[1])}, d);
   bool gone = h <= 0.; treePush = 0.;
   vec3 own = (.78 + .5 * rb) * mix(vec3(1.09, 1.02, .86), vec3(.94, 1., 1.08), fract(ra * 5.7 + rb)); // no two of a kind quite the same green
-  // autumn: some trees of some kinds have begun to turn, a bunch here and there; few are far on
-  float turning = fract(ra * 7.3 + rb * 3.1) < k2.w ? .15 + .8 * rb * rb * rb : 0.;
+  // autumn: some trees of some kinds have begun to turn, each as a whole; few are far on
+  float far_ = fract(ra * 13.7 + rb * 5.3), turning = fract(ra * 7.3 + rb * 3.1) < k2.w ? .2 + .7 * far_ * far_ : 0.;
 #if LEVEL == 2
   vTree = vec4(rc, f3, min(f2 * 2., 1.), conifer); float wider = 1.;
 #ifdef CLUMP
   float shrink = 1. - smoothstep(${f(CLUMP_END[0])}, ${f(CLUMP_END[1])}, d), keep = clamp(pow(${f(CLUMP_THIN)} / d, 1.5), ${f(CLUMP_KEEP)}, 1.);
-  vTree.yz = vec2(0., f3); wider = inversesqrt(keep); h *= shrink; r *= shrink; cb = .06; form = conifer > .5 ? 15. : 14.;
+  vTree.yz = vec2(0., f3); wider = min(inversesqrt(keep), 1.35); // wider still, and groves on the shore would stand in the water
+  h *= shrink; r *= shrink; cb = .06; form = conifer > .5 ? 15. : 14.;
   gone = gone || f3 <= 0. || shrink <= 0. || rank >= keep * ${f(RANKS)};
 #else
   float keep = clamp(pow(${f(THIN)} / d, 1.5), ${f(KEEP)}, 1.); wider = inversesqrt(keep);
@@ -94,10 +100,22 @@ void treeVertex(out vec3 P, out vec3 N) {
   float there = 1.;
 #if LEVEL == 0
   there = 1. - f1; gone = gone || f1 >= 1.;
+#ifdef TWIGGY
+  if (aTag.z > .5) { there = min(there, f0); gone = gone || f0 <= 0.; }
+#endif
+#elif LEVEL == 6
+  // as many twigs as cover the crown; if there are not enough, longer ones
+  float twig = texelFetch(uKinds, ivec2(4, kind), 0).x, high = (1. - cb) * h * .5, need = 1.7 * 12.57 * r * (r + 2. * high) / 3. / (twig * twig * .45) / ${f(TWIGS)};
+  if (need > 1.) twig *= min(sqrt(need), 1.6);
+  there = min(need, 1.) * (1. - f0); gone = gone || f0 >= 1.;
 #elif LEVEL == 1
   there = min(f1, 2. - 2. * f2); gone = gone || there <= 0. || (aTag.z < .5 && f1 < .5);
 #endif
+#if LEVEL == 6
+  there = smoothstep(0., .1, there * 1.1 - aTag.w);
+#else
   there = aTag.z > .5 ? smoothstep(0., .25, there * 1.25 - aTag.w) : 1.;
+#endif
   float an = rc * 6.2832, co = cos(an), si = sin(an), squash = .88 + .24 * rb;
 #if LEVEL == 5
   co = 1.; si = 0.; squash = 1.;
@@ -105,6 +123,10 @@ void treeVertex(out vec3 P, out vec3 N) {
   mat2 turn = mat2(co, si, -si, co);
   bool leaf = aTag.z > .5; float y = position.y, thin = leaf ? r : trunk;
   vec3 wide = vec3(squash, 1., 1. / squash), q = vec3(position.x * r, y < 0. ? (1. + y) * cb * h : (cb + (1. - cb) * y) * h, position.z * r) * wide, o = aOff * thin * there * (leaf ? wide : vec3(1.));
+#if LEVEL == 6
+  if (leaf) o = aOff * twig * there;
+#endif
+ 
   if (leaf && conifer > .5) o.y *= clamp((1. - cb) * h / r / 5., 1., 1.8); // a narrow crown has steeper boughs, or one would see through it
 #if LEVEL != 4
   if (!leaf && y < -.98) o.y -= .25; // roots go into the ground, also on a slope
@@ -118,19 +140,21 @@ void treeVertex(out vec3 P, out vec3 N) {
   R.xz *= mix(1., mix(1.3, .4, clamp(y, 0., 1.)), conifer);
   if (leaf) { sun = exp(-sunPath(at, R, uSunDir, end) * thick); treePush = end + .6; }
   float id = fract(aTag.y * 7.31 + rc * 3.7);
-  vec3 tint = mix(k0.rgb, k1.rgb, clamp(.1 + .45 * ra + .55 * id, 0., 1.)) * own; tint = mix(tint, k2.rgb * (.8 + .4 * id), turning > 0. ? smoothstep(1. - turning, 1.5 - turning, id) * .72 : 0.);
+  vec3 tint = mix(k0.rgb, k1.rgb, clamp(.1 + .45 * ra + .55 * id, 0., 1.)) * own; tint = mix(tint, k2.rgb * (.8 + .4 * id), turning * (.85 + .3 * id));
   vTint = leaf ? tint : k3.rgb * (.8 + .4 * rb); vTurned = vTint;
   vLit = vec4(aTag.x, sun, aTag.z, up);
   // bark in metres, a whole number of tiles round the stick so that no seam shows
   float around = max(aTag.w * 2. * trunk * 6.2832, .05), style = floor(k3.w), tile = SIZE[int(style)], turns = max(1., floor(around / tile + .5));
   if (leaf) {
     vLeafUv = vec3(id > .5 ? 1. - aUv.x : aUv.x, 1. - aUv.y,
-#if LEVEL == 0
-      r < 2.4 ? k0.w : k1.w);
-    // a light wind: the tips move a centimetre or three
-    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15);
+#if LEVEL == 6
+      k0.w);
 #else
       k1.w);
+#endif
+#if LEVEL == 0 || LEVEL == 6
+    // a light wind: the tips move a centimetre or three
+    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15);
 #endif
   } else vLeafUv = vec3(vec2(aUv.x, length(q) / around) * turns * tile, style);
 #if LEVEL == 5
@@ -170,8 +194,8 @@ const LIGHT = /* glsl */`
 float gSun = 1., gAo = 1., gLeaf = 0.;
 void leafSun(const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight r) {
   float nl = dot(n, l.direction), front = mix(saturate(nl), saturate((nl + .4) / 1.4), gLeaf), into = pow(saturate(-dot(v, l.direction)), 4.);
-  vec3 through = gLeaf * vec3(1.15, 1.2, .35) * (.22 * saturate(.35 - nl) + .55 * into);
-  r.directDiffuse += l.color * m.diffuseContribution * RECIPROCAL_PI * (front + through) * gSun;
+  vec3 through = gLeaf * vec3(.8, 1.1, .3) * (.18 + .4 * into) * saturate(-nl); // only on the side away from the sun
+  r.directDiffuse += l.color * m.diffuseContribution * mix(vec3(1), vec3(.76, .91, 1.02), gLeaf) * RECIPROCAL_PI * (front + through) * gSun; // a waxy leaf takes the yellow off the sun
 }
 #undef RE_Direct
 #define RE_Direct leafSun
@@ -193,9 +217,9 @@ vec3 treeN;
   float edge = shot.a * (1. + lod * .16); edge = clamp((edge - .5) / max(fwidth(edge), .05) + .5, 0., 1.); if (edge < .05) discard;
   gLeaf = smoothstep(.24, .34, shot.r); float lum = max(shot.r - .3, 0.) * 2.;
   vec2 tilt = shot.gb * 2. - 1.; float toEye = sqrt(max(1. - dot(tilt, tilt), .05)); treeN = vRight * tilt.x + vUp * tilt.y + vToEye * toEye;
-  // some bunches lighter, some turning: the way they face tells them apart
-  float wave = .5 + .5 * sin(tilt.x * 5. + cq.x * 3. + vTree.x * 40.) * sin(tilt.y * 6. + cq.y * 4. + vTree.x * 23.), late = vLit.y > 0. ? smoothstep(1. - vLit.y, 1.4 - vLit.y, wave) * .7 : 0.;
-  vec3 leafy = mix(vTint, vTurned, late) * lum * (.82 + .36 * wave); diffuseColor.rgb = mix(vWood * shot.r * 3.3, leafy, gLeaf);
+  // some bunches lighter: the way they face tells them apart
+  float wave = .5 + .5 * sin(tilt.x * 5. + cq.x * 3. + vTree.x * 40.) * sin(tilt.y * 6. + cq.y * 4. + vTree.x * 23.);
+  vec3 leafy = mix(vTint, vTurned, vLit.y) * lum * (.82 + .36 * wave); diffuseColor.rgb = mix(vWood * shot.r * 3.3, leafy, gLeaf);
   float tallness = vHalf.z, cb = vCard.z; vec3 R = vec3(vHalf.x * .79, (1. - cb) * tallness * .53, vHalf.x * .79), p = vRight * cq.x * vHalf.x + vUp * cq.y * vHalf.y; p.y -= (cb * .5 - .03) * tallness;
   float up = saturate(.5 + .5 * p.y / R.y), end; R.xz *= mix(1., mix(1.3, .4, up), vTree.w); p += vToEye * toEye * R.x * .7;
   gSun = mix(.6, exp(-sunPath(p * .97, R, uSunDir, end) * vLit.x), gLeaf); gAo = mix(.55, 1., up) * mix(.7, 1., gLeaf);
@@ -209,7 +233,7 @@ vec3 treeN;
     diffuseColor.rgb = vTint * t.rgb * 2.; diffuseColor.a = edge; gSun = vLit.y;
   } else {
     vec3 t = vec3(1.); float low = 1. - smoothstep(0., 3., vLit.w); int style = int(vLeafUv.z + .5);
-#if LEVEL == 0
+#if LEVEL == 0 || LEVEL == 6
     { vec2 m = vLeafUv.xy; vec4 q = surfGrad(BARKS[style], m, dFdx(m), dFdy(m), t);
       if (style == 1 || style == 6) { // cherry and birch: short dark lines round the stem
         vec2 g = m * vec2(9., 34.); g.x += fract(sin(floor(g.y) * 12.9898) * 43758.5) * 9.; float r = fract(sin(dot(floor(g), vec2(78.233, 12.9898))) * 43758.5);
@@ -235,12 +259,12 @@ const LAMP = /* glsl */`
 totalEmissiveRadiance += (mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .55) * .4 - diffuseColor.rgb) * lampLight(vDay) * gLeaf;
 `
 
-export function treeMaterial(level: number, u: Uniforms, clump = false): Material {
+export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy = false): Material {
   const depth = level === CASTER || level === SOLID
   const m = depth ? new MeshDepthMaterial() : new MeshStandardMaterial({ roughness: 1, envMapIntensity: .8 })
   m.side = m.shadowSide = level === FAR ? FrontSide : DoubleSide
   m.alphaToCoverage = !depth // soft leaf edges, also in the canvas's own alpha: layers/trees.ts puts black behind the canvas. (Blending that kept it opaque cost 5 ms.)
-  m.defines = { ...m.defines, LEVEL: level, ...(clump && { CLUMP: 1 }) }
+  m.defines = { ...m.defines, LEVEL: level, ...(clump && { CLUMP: 1 }), ...(twiggy && { TWIGGY: 1 }) }
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime })
     s.vertexShader = 'uniform vec3 uSunDir; uniform float uDayTime;\n' + PARS + s.vertexShader
@@ -261,7 +285,7 @@ export function treeMaterial(level: number, u: Uniforms, clump = false): Materia
       .replace('#include <emissivemap_fragment>', LAMP)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectDiffuse *= gAo;')
   }
-  m.customProgramCacheKey = () => `trees ${level} ${clump}`
+  m.customProgramCacheKey = () => `trees ${level} ${clump} ${twiggy}`
   return share(m)
 }
 

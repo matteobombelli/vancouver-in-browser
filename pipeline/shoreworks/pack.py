@@ -10,23 +10,24 @@ from pipeline.water.mask import masks
 def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
 CONCRETE, FASCIA, UNDER, PILE = rgb(166, 162, 152), rgb(128, 124, 115), rgb(48, 46, 42), rgb(62, 52, 42)
 TIMBER, TIMBER_SIDE, WALL, CAP = rgb(150, 132, 108), rgb(84, 72, 58), rgb(132, 127, 116), rgb(170, 166, 156)
+GRANITE = rgb(142, 139, 132); STONE = ['Stanley Park']      # whose seawall is laid in cut granite; elsewhere it is cast. The alpha of the vertex colour tells the viewer: 1 stone face, 2 stone coping, 3 cast face, 4 cast coping, 255 plain
 LOGS = [rgb(*c) for c in ((122, 98, 74), (104, 82, 62), (138, 114, 88), (90, 74, 60), (126, 112, 96))]
 HULLS = [rgb(235, 236, 232), rgb(200, 204, 206), rgb(150, 156, 162)]
 
 class Mesh:
-    def __init__(s): s.P, s.N, s.C = [], [], []
-    def tri(s, a, b, c, out, col):
+    def __init__(s): s.P, s.N, s.C, s.M = [], [], [], []
+    def tri(s, a, b, c, out, col, m=((0, 0),)*3, kind=255):
         """Corners (x, y, height); wound to face `out`."""
         n = np.cross(np.subtract(b, a), np.subtract(c, a)); l = np.linalg.norm(n)
         if l < 1e-6: return
-        if np.dot(n, out) < 0: b, c = c, b; n = -n
-        s.P += [a, b, c]; s.N += [n/l]*3; s.C += [col]*3
-    def quad(s, a, b, c, d, out, col): s.tri(a, b, c, out, col); s.tri(a, c, d, out, col)
+        if np.dot(n, out) < 0: b, c = c, b; m = (m[0], m[2], m[1]); n = -n
+        s.P += [a, b, c]; s.N += [n/l]*3; s.C += [(*col, kind)]*3; s.M += m
+    def quad(s, a, b, c, d, out, col, m=((0, 0),)*4, kind=255): s.tri(a, b, c, out, col, m[:3], kind); s.tri(a, c, d, out, col, (m[0], m[2], m[3]), kind)
     def prim(s, name, src):
         o = np.subtract(parse(name), parse(src)); P = np.array(s.P)-[o[0], o[1], 0]; N = np.array(s.N)
-        rows = np.c_[P[:, 0], P[:, 2], -P[:, 1], (N[:, [0, 2, 1]]*[1, 1, -1]*127).round(), np.array(s.C).round()]
+        rows = np.c_[P[:, 0], P[:, 2], -P[:, 1], (N[:, [0, 2, 1]]*[1, 1, -1]*127).round(), np.array(s.C).round(), np.array(s.M, float)]
         u, I = np.unique(rows.round(3), axis=0, return_inverse=True)
-        return {'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4')}
+        return {'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': u[:, 6:10].astype('u1'), 'TEXCOORD_0': u[:, 10:].astype('f4'), 'indices': I.ravel().astype('u4')}
 
 def fill(m, poly, h, out, col):
     for p in parts(poly):
@@ -133,7 +134,7 @@ def run(src):
     ground = lambda x, y: float(at(G, np.array([[x, y]]))[0])
     D = decks(src); F, stats = floats(src); piles = 0
     all_decks = shapely.union_all([p for p, _ in D]); wet = water | raster([all_decks])
-    T, top_z = terrace(src); smooth = nd.gaussian_filter(G, 4); under = top_z-1.2
+    T, top_z, path, _ = terrace(src); smooth = nd.gaussian_filter(G, 4); under = top_z-1.2
     def level_with(x, y, h):        # beside the terrace, and near its height, a pile deck is flush with it
         return top_z-.03 if abs(h-top_z) < 1.5 and T.distance(shapely.Point(x, y)) < 10 else h
     for poly, z in D:
@@ -153,17 +154,19 @@ def run(src):
     for poly, z in F:
         if parse(src)[1] < 5452000 and poly.area > 80 and not poly.intersects(pier): boom += logs(M, poly, level)      # no float on the map, on the Fraser
         else: slab(M, poly, lambda x, y, z=z: z, z-level+.25, TIMBER, TIMBER_SIDE)
-    W, err, _ = walls(G, openwater(src), level, (T, top_z)); wall_m = 0; near_deck = raster([all_decks], 2.5)
+    W, err, _ = walls(G, openwater(src), level, terrace(src)); wall_m = 0; near_deck = raster([all_decks], 2.5)
+    parks = vec('city_parks_polygon_representation', src); stone = shapely.union_all(parks.geometry[parks.park_name.isin(STONE)].values).buffer(30); rim = path.buffer(.12); shapely.prepare(stone); shapely.prepare(rim); capped = 0
     for Q, N, top in W:
-        wall_m += np.linalg.norm(np.diff(Q, axis=0), axis=1).sum()
-        face = Q+.45*N; back = Q-1.5*N; bz = at(G, back)+.05
+        along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))]; wall_m += along[-1]; cut = shapely.contains_xy(stone, Q[:, 0], Q[:, 1]); by = shapely.contains_xy(rim, Q[:, 0], Q[:, 1])
+        # along a path: a coping half a metre wide that starts at the path's edge, level with it; elsewhere the old broad one that covers the bank's edge
+        out = np.where(by, .5, .45); face = Q+out[:, None]*N; back = np.where(by[:, None], Q-.05*N, Q-1.5*N); z = top+np.where(by, .03, .05); bz = np.where(by, z, at(G, back)+.05)
         for k in range(len(Q)-1):
-            m = leaf(M, (Q[k]+Q[k+1])/2); a, b = (*face[k], top[k]+.05), (*face[k+1], top[k+1]+.05); o = (*(N[k]+N[k+1]), 0)
-            m.quad((*face[k], -1.5), (*face[k+1], -1.5), b, a, o, WALL)
+            m = leaf(M, (Q[k]+Q[k+1])/2); a, b = (*face[k], z[k]), (*face[k+1], z[k+1]); o = (*(N[k]+N[k+1]), 0); s0, s1 = along[k], along[k+1]; granite = cut[k] and cut[k+1]; capped += by[k]*(s1-s0)
+            m.quad((*face[k], -1.5), (*face[k+1], -1.5), b, a, o, GRANITE if granite else WALL, ((s0, -1.5), (s1, -1.5), (s1, z[k+1]), (s0, z[k])), 1 if granite else 3)
             i = ((Q[k]+Q[k+1])/2).round().astype(int).clip(0, SRC)
-            if not near_deck[i[1], i[0]]: m.quad(a, b, (*back[k+1], bz[k+1]), (*back[k], bz[k]), (0, 0, 1), CAP)
+            if not near_deck[i[1], i[0]]: w = np.linalg.norm(face-back, axis=1); m.quad(a, b, (*back[k+1], bz[k+1]), (*back[k], bz[k]), (0, 0, 1), GRANITE if granite else CAP, ((s0, 0), (s1, 0), (s1, w[k+1]), (s0, w[k])), 2 if granite else 4)
         for k, d in ((0, Q[0]-Q[1]), (len(Q)-1, Q[-1]-Q[-2])):      # close the ends
-            leaf(M, Q[k]).quad((*face[k], -1.5), (*back[k], -1.5), (*back[k], bz[k]), (*face[k], top[k]+.05), (*d, 0), WALL)
+            leaf(M, Q[k]).quad((*face[k], -1.5), (*back[k], -1.5), (*back[k], bz[k]), (*face[k], z[k]), (*d, 0), GRANITE if cut[k] else WALL, ((0, -1.5), (.5, -1.5), (.5, bz[k]), (0, z[k])), 1 if cut[k] else 3)
     B = boats(src, [p for p, _ in F]); rng = np.random.default_rng(1)
     for p, u, length in B: hull(leaf(M, p), p, u, length, rng)
     tris = 0
@@ -180,5 +183,5 @@ def run(src):
         return tiles.node(lo, hi, 1000, None, kids, 'ADD')
     tiles.publish('shoreworks', src, write)
     print(json.dumps(dict(tris=tris, decks=[(round(p.area), z if z is None else round(z, 2)) for p, z in D], floats=len(F), logs=boom, float_m2=round(sum(p.area for p, _ in F)),
-                          **stats, piles=piles, wall_m=round(float(wall_m)), wall_smooth_err=round(err, 2), boats=len(B))))
+                          **stats, piles=piles, wall_m=round(float(wall_m)), beside_path_m=round(float(capped)), wall_smooth_err=round(err, 2), boats=len(B))))
 if __name__ == '__main__': run(sys.argv[1])

@@ -2,23 +2,25 @@ import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Frustum, Matrix4, 
 import type { LayerFactory } from '../core/types'
 import { day } from '../core/day'
 import { parts, offsets } from '../core/parts'
+import { hidden } from '../core/hidden'
+import { quality } from '../core/quality'
 import { rooms, walker, type Room } from '../core/solid'
-import { look, isOpen, type Look, type Shop } from '../layers-lib/interiors/look'
-import { INDICES, Maker, VERTS, type Block, type Chunk } from '../layers-lib/interiors/maker'
+import { ceilingOf, look, isOpen, type Look, type Shop } from '../layers-lib/interiors/look'
+import { INDICES, Maker, UNIT, VERTS, type Block, type Chunk } from '../layers-lib/interiors/maker'
 import { coverMaterial, roomData, roomMaterial, roomTex, SHADE, shadeData, shadeTex, TEXELS } from '../layers-lib/interiors/material'
 import type { Plan } from '../layers-lib/interiors/plan'
-import { furnish, glassAt, lamps, leafTop, leaves, openings } from '../layers-lib/interiors/shell'
+import { furnish, glassAt, lamps, leafTop, leaves, openings, piers } from '../layers-lib/interiors/shell'
 import { openDoors, ROOMS } from '../layers-lib/interiors/state'
 import { lettering } from '../layers-lib/interiors/text'
 // Rooms behind shopfronts and front doors, from pipeline/interiors/pack.py. Nothing of a room exists until the camera is near: then it is built from its record, 2 ms a frame, and forgotten again.
 // How the wall opens: rooms are drawn before the city; then covers that draw only depth go over each opening, so the painted wall behind them stays away. From inside, the room lies in front of everything and its openings show the city.
 const SEEN = 60, GONE = 67, CLOSE = 16, FAR = 23          // metres: open a room, forget it; add the small things, drop them
-const CHUNKS = 152, QUADS = 24, SLICE = 2, FADE = .5      // pieces of geometry for all rooms; covers a room; ms a frame for building; seconds to cross over
+const CHUNKS = 208, QUADS = 24, SLICE = 2, FADE = .5      // pieces of geometry for all rooms; covers a room; ms a frame for building; seconds to cross over
 const WALK = 25, DOOR = 2.5                               // solid walls for someone on foot; doors open by themselves
 
 interface Place extends Shop { cx: number; cz: number; c: number; s: number }
 interface Half { ids: number[]; state: 'no' | 'made' | 'yes' }
-interface Slot { i: number; rec: Place; look: Look; base: Half; fine: Half; name?: ReturnType<ReturnType<typeof lettering>['name']>; fade: number; open: number; inside: boolean; far: number; plan?: Plan; blocks: Block[]; solid?: Room; lit: number }
+interface Slot { i: number; rec: Place; look: Look; base: Half; fine: Half; name?: ReturnType<ReturnType<typeof lettering>['name']>; fade: number; open: number; inside: boolean; far: number; plan?: Plan; blocks: Block[]; solid?: Room; lit: number; /** its front, a little proud of the wall: a room shows only where this does */ box: number[]; seen: number; key: string }
 
 const make: LayerFactory = async ctx => {
   const { scene, camera: cam, renderer } = ctx, tiles = new Map<string, Place[]>()
@@ -31,7 +33,8 @@ const make: LayerFactory = async ctx => {
         for (let i = 0; i < n; i++) {
           const o = i * head.stride, u1 = (k: string) => d.getUint8(o + at[k]), u2 = (k: string) => d.getUint16(o + at[k], true), i2 = (k: string) => d.getInt16(o + at[k], true) / 100, i1 = (k: string) => d.getInt8(o + at[k]) / 100
           const yaw = u2('yaw') / 65536 * Math.PI * 2, c = Math.cos(yaw), s = Math.sin(yaw), W = u2('w') / 100, D = u2('d') / 100, x = tile.x - head.pad + d.getUint32(o + at.x, true) / 1000, z = tile.z - head.pad + d.getUint32(o + at.z, true) / 1000, l = u1('look'), len = u1('name')
-          out.push({ x, y: u2('y') / 100 - 10, z, yaw, W, D, H: u1('h') * .03, kind: kinds[u1('kind')], seed: u2('seed'), name: text.decode(new Uint8Array(d.buffer, d.byteOffset + p, len)), num: u2('num'), wall: rgb(u2('wall')), back: u1('back') / 100, panes: (l & 3) + 1, transom: l >> 2 & 3, frame: l >> 4 & 7, house: l > 127,
+          const kind = kinds[u1('kind')], seed = u2('seed'), full = u1('h') * .03, H = Math.min(full, ceilingOf(kind, W * D, seed)), glass = Math.max(u1('n') ? i2('y1') + Math.max(0, i1('s1') * (u1('n') - 1)) : 0, u1('dkind') ? u1('dh') * .02 : 0)
+          out.push({ x, y: u2('y') / 100 - 10, z, yaw, W, D, H, top: glass > H - .05 ? full : H, kind, seed, name: text.decode(new Uint8Array(d.buffer, d.byteOffset + p, len)), num: u2('num'), wall: rgb(u2('wall')), back: u1('back') / 100, panes: (l & 3) + 1, transom: l >> 2 & 3, frame: l >> 4 & 7, house: l > 127, sl: 'sl' in at ? u1('sl') / 100 : 0, sr: 'sr' in at ? u1('sr') / 100 : 0,
             bays: { px: i2('px'), pitch: Math.max(u2('pitch') / 100, .01), n: u1('n'), lo: u1('lo') / 250, hi: u1('hi') / 250, y0: i2('y0'), y1: i2('y1'), s0: i1('s0'), s1: i1('s1') }, door: { x: u2('dx') / 100, w: u1('dw') * .02, h: u1('dh') * .02, colour: rgb(u2('dcol')), kind: u1('dkind'), form: u1('dform') }, cx: x + c * W / 2, cz: z - s * W / 2, c, s })
           p += len; if (i % 300 === 299) yield
         }
@@ -68,35 +71,40 @@ const make: LayerFactory = async ctx => {
   }
   function finish(s: Slot, p: Plan, m: Maker) {
     s.plan = p; s.blocks = m.blocks; shade(s); let n = s.i * QUADS * 12; at.fill(-1e4, n, n + QUADS * 12)
-    for (const h of openings(s.rec).slice(0, QUADS)) { for (const [x, y] of [[h.x0, h.y0], [h.x1, h.y0], [h.x1, h.y1], [h.x0, h.y1]]) { at[n++] = x; at[n++] = y; at[n++] = s.i } } corners.needsUpdate = true
+    for (const h of [...openings(s.rec), ...piers(s.rec)].slice(0, QUADS)) { for (const [x, y] of [[h.x0, h.y0], [h.x1, h.y0], [h.x1, h.y1], [h.x0, h.y1]]) { at[n++] = x; at[n++] = y; at[n++] = s.i } } corners.needsUpdate = true
   }
   function build(until: number) {
     if (!job) {
-      let best: Slot | undefined; const fine = (s: Slot) => s.base.state === 'yes' && s.fine.state === 'no' && s.far < CLOSE
+      let best: Slot | undefined; const fine = (s: Slot) => s.base.state === 'yes' && s.fine.state === 'no' && s.seen > 0 && s.far < CLOSE * quality.range
       for (const s of slots) if (s && (s.base.state === 'no' || fine(s)) && (!best || s.far + (s.base.state === 'no' ? 0 : 8) < best.far + (best.base.state === 'no' ? 0 : 8))) best = s
       if (!best) return
-      const first = best.base.state === 'no', maker = new Maker(best.i, !first, best.rec.seed * 7919 + 13); if (first) { best.look = look(best.rec.kind, new Maker(0, false, best.rec.seed * 104729 + 7).r); const n = best.rec.name; best.name = n ? words.name(best.i, n, best.look.font) : undefined }
+      const first = best.base.state === 'no', maker = new Maker(best.i, !first, best.rec.seed * 7919 + 13); if (first) { best.look = look(best.rec.kind, new Maker(0, false, best.rec.seed * 104729 + 7).r, best.rec.name); const n = best.rec.name; best.name = n ? words.name(best.i, n, best.look.font) : undefined }
       job = { s: best, half: first ? best.base : best.fine, maker, work: furnish(maker, best.rec, best.look, words.at, best.name), send: null }
     }
     const { s, half, maker } = job
     while (!job.send) { const r = job.work.next(); if (r.done) { maker.flush(); job.send = maker.chunks; if (half === s.base) finish(s, r.value, maker) } if (performance.now() > until) return }
     while (job.send.length) { // one piece at a time to the graphics card
-      const id = spare.pop(); if (id === undefined) { const far = slots.reduce((a, b) => b && b !== s && b.fine.state === 'yes' && (!a || b.far > a.far) ? b : a, undefined); if (far) { drop(far.fine); continue } job.send.length = 0; break }
+      const id = spare.pop(); if (id === undefined) { const worst = (ok: (b: Slot) => boolean) => slots.reduce<Slot | undefined>((a, b) => b && b !== s && ok(b) && (!a || b.far > a.far) ? b : a, undefined)
+        const small = worst(b => b.fine.ids.length > 0); if (small && (half === s.base || small.far > s.far)) { drop(small.fine); continue }
+        const last = half === s.base ? worst(b => b.far > s.far && b.base.ids.length > 0) : undefined; if (last) { room4 = last.far; free(last); continue } // the nearest rooms go first; nothing beyond the one given up opens until there is space again
+        job.send.length = 0; break }
       mesh.setGeometryAt(id, geometry(job.send.shift()!)); half.ids.push(id); if (performance.now() > until) return
     }
     half.state = 'yes'; job = null
   }
 
   // ---- which rooms, and what they look like now
-  const p = new Vector3(), ball = new Sphere(), view = new Frustum(), m4 = new Matrix4(), colour = new Color(); let choose = 0
+  const p = new Vector3(), ball = new Sphere(), view = new Frustum(), m4 = new Matrix4(), colour = new Color(); let choose = 0, room4 = SEEN
   const local = (r: Place): [number, number, number] => { const dx = p.x - r.x, dz = p.z - r.z; return [dx * r.c - dz * r.s, -(dx * r.s + dz * r.c), p.y - r.y] } // x along the front, d into the room, height over the floor
   const away = (r: Place) => { const [x, d, y] = local(r); return Math.hypot(Math.max(-x, 0, x - r.W), Math.max(-d, 0, d - r.D), Math.max(0, y - r.H, -y)) }
   function pick() {
+    if (spare.length > CHUNKS / 5) room4 = SEEN
     const list: { r: Place; f: number; s?: Slot }[] = [], held = new Map(slots.filter(s => s !== undefined).map(s => [s.rec, s]))
-    for (const t of tiles.values()) for (const r of t) { const s = held.get(r); if (Math.abs(r.cx - p.x) > GONE + 20 || Math.abs(r.cz - p.z) > GONE + 20) continue; const f = away(r), [, d] = local(r), facing = d < 0 || f === 0 || walker.on && f < WALK; if (f < (s ? GONE : SEEN) && (facing || s && f < 12)) list.push({ r, f: f - (s ? 4 : 0), s }) }
+    for (const t of tiles.values()) for (const r of t) { const s = held.get(r); if (Math.abs(r.cx - p.x) > GONE + 20 || Math.abs(r.cz - p.z) > GONE + 20) continue; const f = away(r), [, d] = local(r), facing = d < 0 || f === 0 || walker.on && f < WALK; if (f < (s ? GONE : room4) * quality.range && (facing || s && f < 12)) list.push({ r, f: f - (s ? 4 : 0), s }) }
     list.sort((a, b) => a.f - b.f); const keep = new Set(list.slice(0, ROOMS).map(e => e.r)); for (const s of slots) if (s && !keep.has(s.rec)) free(s)
-    for (const e of list.slice(0, ROOMS)) if (!e.s) { const i = slots.indexOf(undefined); if (i < 0) break; slots[i] = { i, rec: e.r, look: null!, base: { ids: [], state: 'no' }, fine: { ids: [], state: 'no' }, fade: 0, open: 0, inside: false, far: e.f, blocks: [], lit: -1 } }
+    for (const e of list.slice(0, ROOMS)) if (!e.s) { const i = slots.indexOf(undefined); if (i < 0) break; slots[i] = { i, rec: e.r, look: null!, base: { ids: [], state: 'no' }, fine: { ids: [], state: 'no' }, fade: 0, open: 0, inside: false, far: e.f, blocks: [], lit: -1, seen: 1, box: front(e.r), key: `room ${e.r.x.toFixed(1)},${e.r.z.toFixed(1)}` } }
   }
+  const front = (r: Place) => { const a = [r.x, r.z], b = [r.x + r.c * r.W, r.z - r.s * r.W], o = [r.s * .35, r.c * .35]; return [Math.min(a[0], b[0], a[0] + o[0], b[0] + o[0]), r.y, Math.min(a[1], b[1], a[1] + o[1], b[1] + o[1]), Math.max(a[0], b[0], a[0] + o[0], b[0] + o[0]), r.y + r.top, Math.max(a[1], b[1], a[1] + o[1], b[1] + o[1])] }
   const linear = (c: number, k = 1): [number, number, number] => { colour.setHex(c, SRGBColorSpace); return [colour.r * k, colour.g * k, colour.b * k] }
   function write(s: Slot) {
     const { rec: r, look: l } = s, d = roomData, o = s.i * TEXELS * 4, set = (t: number, ...v: number[]) => d.set(v, o + t * 4), g = lamps(r, l), wide = r.bays, hall = r.kind === 'house' || r.kind === 'flats'
@@ -127,9 +135,9 @@ const make: LayerFactory = async ctx => {
         s.inside = x > 0 && x < r.W && d < r.D && y > -.3 && y < r.H && d > (inDoor ? -.12 : was ? -.02 : .01); s.fade = s.inside ? 1 : Math.min(1, s.fade + dt / FADE)
         if (s.inside && !walker.on) { const g = ctx.groundAt(p.x, p.z); if (g !== null && Math.abs(p.y - g - 1.7) < .06) { p.y = cam.position.y = r.y + 1.7; cam.updateMatrixWorld() } }
         const want = k.kind && Math.hypot(x - k.x, d) < DOOR && y > -1 && y < 3.5 ? 1 : 0; s.open += Math.min(Math.max(want - s.open, -dt / .7), dt / .5)
-        ball.center.set(r.x + r.c * r.W / 2 - r.s * r.D / 2, r.y + r.H / 2, r.z - r.s * r.W / 2 - r.c * r.D / 2); ball.radius = Math.hypot(r.W, r.D, r.H) / 2; const show = (s.inside || d < 0) && view.intersectsSphere(ball); any ||= show; close ||= s.far < 3
+        ball.center.set(r.x + r.c * r.W / 2 - r.s * r.D / 2, r.y + r.H / 2, r.z - r.s * r.W / 2 - r.c * r.D / 2); ball.radius = Math.hypot(r.W, r.D, r.H) / 2; s.seen = s.far > 6 && hidden(ctx, s.key, s.box) ? s.seen - dt : 1; const show = (s.inside || d < 0 && s.seen > 0) && view.intersectsSphere(ball); any ||= show; close ||= s.far < 3
         for (const id of s.base.ids) if (mesh.getVisibleAt(id) !== show) mesh.setVisibleAt(id, show); for (const id of s.fine.ids) { const on = show && s.fine.state === 'yes'; if (mesh.getVisibleAt(id) !== on) mesh.setVisibleAt(id, on) }
-        write(s); openDoors.value[s.i].set(r.x + r.c * k.x, r.y, r.z - r.s * k.x, k.kind ? s.fade : 0)
+        write(s); openDoors.value[s.i].set(r.x + r.c * k.x, r.y, r.z - r.s * k.x, k.kind ? s.fade + (k.kind < 3 ? 2 : 0) : 0)
         if (s.far < WALK && !s.solid) rooms.add(s.solid = solid(s)); else if (s.far > WALK + 5 && s.solid) { rooms.delete(s.solid); s.solid = undefined }
       }
       roomTex.needsUpdate = true; mesh.visible = covers.visible = any
@@ -141,12 +149,15 @@ const make: LayerFactory = async ctx => {
   }
   /** Lays a room out without drawing it: is the way from the door free, does everything stand inside, how much is it? */
   function audit(r: Place) {
-    const l = look(r.kind, new Maker(0, false, r.seed * 104729 + 7).r), run = (fine: boolean) => { const m = new Maker(0, fine, r.seed * 7919 + 13), t = performance.now(), g = furnish(m, r, l, words.at, undefined); let worst = 0, t1 = t, e; do { e = g.next(); const now = performance.now(); worst = Math.max(worst, now - t1); t1 = now } while (!e.done); m.flush(); return { m, plan: e.value, ms: performance.now() - t, worst } }
+    const l = look(r.kind, new Maker(0, false, r.seed * 104729 + 7).r, r.name), run = (fine: boolean) => { const m = new Maker(0, fine, r.seed * 7919 + 13), t = performance.now(), g = furnish(m, r, l, words.at, undefined); let worst = 0, t1 = t, e; do { e = g.next(); const now = performance.now(); worst = Math.max(worst, now - t1); t1 = now } while (!e.done); m.flush(); return { m, plan: e.value, ms: performance.now() - t, worst } }
     const a = run(false), b = run(true), S = .1, nx = Math.ceil(r.W / S), nd = Math.ceil(r.D / S), full = new Uint8Array(nx * nd); let out = 0
     for (const q of a.m.blocks) { const c = Math.abs(Math.cos(q.yaw)), n = Math.abs(Math.sin(q.yaw)), ex = q.hx * c + q.hd * n, ed = q.hx * n + q.hd * c; if (q.x - ex < -.06 || q.x + ex > r.W + .06 || q.d + ed > r.D + .06 || q.d - ed < .1) out++; if (q.y1 < .3 || q.y0 > 1.7) continue; const B = .28; for (let j = Math.max(0, Math.floor((q.d - ed - B) / S)); j < Math.min(nd, (q.d + ed + B) / S); j++) for (let i = Math.max(0, Math.floor((q.x - ex - B) / S)); i < Math.min(nx, (q.x + ex + B) / S); i++) full[j * nx + i] = 1 }
+    let proud = 0, blank = 0, what = ''; for (const { pos, nor, col, info, index } of a.m.chunks) for (let k = 0; k < index.length; k += 3) { // the front: how far anything stands out into the street, and how wide the widest plain face is that could show there
+      const t = [index[k], index[k + 1], index[k + 2]].map(i => i * 4), z = t.map(i => pos[i + 2] / UNIT), x = t.map(i => pos[i] / UNIT), y = t.map(i => pos[i + 1] / UNIT); if (Math.max(...z) > Math.max(proud, .05)) { proud = Math.max(...z); what = [info[t[0] + 2], col[t[0]] << 16 | col[t[0] + 1] << 8 | col[t[0] + 2], x[0].toFixed(2), y[0].toFixed(2)].join('/') }
+      if (nor[t[0] + 2] > 120 && Math.min(...z) > -.05 && Math.max(...y) - Math.min(...y) > .3) blank = Math.max(blank, Math.max(...x) - Math.min(...x)) }
     const start = [Math.floor(r.door.x / S), 4], seen = new Uint8Array(nx * nd), stack = [start[1] * nx + Math.min(Math.max(start[0], 0), nx - 1)], goal = a.plan.goal; let reach = 0
     while (stack.length) { const k = stack.pop()!; if (seen[k] || full[k]) continue; seen[k] = 1; reach++; const i = k % nx; if (i) stack.push(k - 1); if (i < nx - 1) stack.push(k + 1); if (k >= nx) stack.push(k - nx); if (k < nx * (nd - 1)) stack.push(k + nx) }
-    return { kind: r.kind, name: r.name, W: r.W, D: r.D, H: r.H, blocks: a.m.blocks.length, out, way: !r.door.kind || !goal || seen.some((v, k) => v > 0 && Math.hypot((k % nx + .5) * S - goal[0], (Math.floor(k / nx) + .5) * S - goal[1]) < .65), reach: reach * S * S, tris: a.m.tris, fine: b.m.tris, chunks: a.m.chunks.length, fineChunks: b.m.chunks.length, ms: a.ms + b.ms, worst: Math.max(a.worst, b.worst) }
+    return { kind: r.kind, name: r.name, W: r.W, D: r.D, H: r.H, blocks: a.m.blocks.length, out, way: !r.door.kind || !goal || seen.some((v, k) => v > 0 && Math.hypot((k % nx + .5) * S - goal[0], (Math.floor(k / nx) + .5) * S - goal[1]) < .65), proud, blank, what, reach: reach * S * S, tris: a.m.tris, fine: b.m.tris, chunks: a.m.chunks.length, fineChunks: b.m.chunks.length, ms: a.ms + b.ms, worst: Math.max(a.worst, b.worst) }
   }
 }
 export default make

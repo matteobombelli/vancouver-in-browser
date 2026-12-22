@@ -1,4 +1,5 @@
-"""The scan as rasters, and the complete footprint set of a source tile: OSM, then City 2015, then found in the scan."""
+"""The scan as rasters, and the complete footprint set of a source tile: OSM, then the town's own record (City 2015, District of North Vancouver, UBC), then found in the scan.
+Each building keeps the outline that fits the scan best, moved onto it where all of it is off, squared up, and with one wall between neighbours that touch."""
 import numpy as np, geopandas as gpd, pandas as pd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
@@ -7,13 +8,14 @@ from shapely.geometry.polygon import orient
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
+from pipeline.buildings.shape import tidy, share_walls, polys
 R, M = 0.5, 60
 FOOT = ['footway', 'path', 'steps', 'pedestrian', 'cycleway', 'corridor']
 N = int((SRC+2*M)/R)
 
-def raster(geoms, values=None, n=N, tr=None, dtype='int32'):
+def raster(geoms, values=None, n=N, tr=None, dtype='int32', touched=False):
     pairs = [(g, v) for g, v in zip(geoms, values if values is not None else np.ones(len(geoms))) if not g.is_empty]
-    return rf.rasterize(pairs, out_shape=(n, n), transform=tr, dtype=dtype) if pairs else np.zeros((n, n), dtype)
+    return rf.rasterize(pairs, out_shape=(n, n), transform=tr, dtype=dtype, all_touched=touched) if pairs else np.zeros((n, n), dtype)
 
 def load(src):
     """Points of the tile plus a 60 m margin where the neighbouring LiDAR exists, and per-cell rasters (row 0 = north)."""
@@ -63,10 +65,6 @@ def trace(mask, s, i0=0, j0=0):
     """Raster mask -> squared polygons."""
     tr = from_origin(s['x0']+j0*R, s['y1']-i0*R, R, R)
     return [square(shape(g)) for g, v in rf.shapes(mask.astype('uint8'), mask, transform=tr) if v]
-
-def polys(g):
-    """Every polygon inside any geometry."""
-    return [q for p in getattr(g, 'geoms', [g]) for q in (polys(p) if hasattr(p, 'geoms') else [p]) if q.geom_type == 'Polygon' and not q.is_empty]
 
 def read(name, box):
     g = gpd.read_parquet(WORK/'vec'/f'{name}.parquet'); return g[g.intersects(box)]
@@ -125,20 +123,85 @@ def tall(s, known, box):
         if c.sum()*R*R >= 80 and s['mf'][sl][c].mean() < .25: found += [p for p in trace(np.pad(c, 2), s, sl[0].start-2, sl[1].start-2) if p.area >= 80]
     return found
 
+CLASS = {'Housing': 'residential', 'Residence': 'dormitory', 'Academic': 'university', 'Parking': 'parking', 'Operations': 'industrial'}
+def local(box):
+    """What the towns themselves have on record, one row per outline: id, name, class, floors, height, built."""
+    out = []; make = lambda g, **k: out.append(gpd.GeoDataFrame(dict(dict(name=None, floors=np.nan, height=np.nan, cls=None, built=np.nan), **k), geometry=shapely.make_valid(g.geometry.values), crs=26910)) if len(g) else None
+    g = read('city_building_footprints_2015', box).explode(index_parts=False); make(g, id=['city:'+str(i) for i in g.outline_id], source='city2015')
+    if (WORK/'vec/dnv_buildings.parquet').exists():
+        g = read('dnv_buildings', box).explode(index_parts=False); sub = g['subtype'].fillna(''); cls = np.select([sub.isin(['detached', 'cabin', 'coach']), sub == 'duplex', sub == 'townhouse', sub.str.contains('apartment|multi family')], ['detached', 'semidetached_house', 'terrace', 'apartments'], None)
+        make(g, id=['dnv:'+str(i) for i in g.uid], source='dnv', name=g['name'].values, floors=g.floors.values, built=g.built.astype(float).values, cls=cls)
+    if (WORK/'vec/ubc_buildings.parquet').exists():
+        g = read('ubc_buildings', box).explode(index_parts=False); g = g[g.status != 'PreConstruction']
+        make(g, id=['ubc:'+str(i) for i in g.uid], source='ubc', name=g['name'].values, floors=g.floors.values, height=g.height.values, built=g.built.astype(float).values, cls=[('apartments' if 'Apt' in str(f) else 'terrace' if 'Town' in str(f) else CLASS.get(str(u).split()[0], None) if u else None) for f, u in zip(g.form, g.usage)])
+    return pd.concat(out, ignore_index=True) if out else gpd.GeoDataFrame(dict(id=[], name=[], floors=[], height=[], cls=[], built=[], source=[]), geometry=[], crs=26910)
+
+SHIFTS = [(i, j) for i in range(-3, 4) for j in range(-3, 4)]          # steps of one cell, half a metre
+def contrast(geoms, s):
+    """How well outlines sit on what the scan has standing there, for every shift: share of high cells inside minus the share in a ring round it. -> (n, 49)"""
+    if not len(geoms): return np.zeros((0, 49))
+    n = len(geoms)+1; ids = np.arange(1, n); high = ((s['hgt'] > 2.2) & ~s['veg']).astype('f4').ravel(); A = raster(geoms, ids, tr=s['tr']).ravel(); B = raster(list(shapely.buffer(geoms, 1.7)), ids, tr=s['tr']).ravel(); C = raster(list(shapely.buffer(geoms, .45)), tr=s['tr'], dtype='uint8').ravel()
+    B = np.where(C > 0, 0, B); a, b = np.flatnonzero(A), np.flatnonzero(B); la, lb = A[a], B[b]; ca, cb = np.maximum(np.bincount(la, minlength=n), 1), np.maximum(np.bincount(lb, minlength=n), 1); out = np.zeros((n-1, 49))
+    for k, (i, j) in enumerate(SHIFTS): d = i*N+j; out[:, k] = (np.bincount(la, high[np.clip(a+d, 0, N*N-1)], n)/ca-np.bincount(lb, high[np.clip(b+d, 0, N*N-1)], n)/cb)[1:]
+    return out
+
+def refine(t, L, s):
+    """Swaps in the town's own outline where that fits the scan better, moves outlines onto the scan, cleans them. Rows keep their order and identity."""
+    G = t.geometry.values.copy(); src = t.source.values.astype(object); area = shapely.area(G); whole = ~t.id.astype(str).str.contains('#').values
+    if len(L):
+        lg = L.geometry.values; i, j = shapely.STRtree(lg).query(G, 'intersects'); I = shapely.area(shapely.intersection(G[i], lg[j])); u = I/(area[i]+shapely.area(lg[j])-I); k = (u > .45) & whole[i] & (src[i] == 'osm') & (u < .9999); m = pd.DataFrame(dict(i=i[k], j=j[k], u=u[k])).sort_values('u').drop_duplicates('i', keep='last')
+        a, b = contrast(G[m.i.values], s)[:, 24], contrast(lg[m.j.values], s)[:, 24]; k = b > a-.02; i, j = m.i.values[k], m.j.values[k]; G[i] = lg[j]; src[i] = L.source.values[j]
+        print('outlines from the town instead of OSM:', len(i), f'({a[k].mean() if k.any() else 0:.2f} -> {b[k].mean() if k.any() else 0:.2f} contrast with the scan)')
+        for c in ('name', 'floors', 'height', 'cls', 'built'): v, w = t[c].values.astype(object), L[c].values.astype(object); q = m.i.values; new = w[m.j.values]; k = pd.isna(v[q]) & ~pd.isna(new); v[q[k]] = new[k]; t[c] = pd.to_numeric(v) if c in ('floors', 'height', 'built') else v
+    c = contrast(G, s); fee = np.array([.035*np.hypot(i, j)*(1 if (i, j) != (0, 0) else 0)+(.05 if (i, j) != (0, 0) else 0) for i, j in SHIFTS]); k = (c-fee).argmax(1); k = np.where((shapely.area(G) < 1500) & (src != 'scan'), k, 24); d = np.array(SHIFTS)[k]*R
+    G = shapely.transform(G, lambda x: x) if not len(G) else np.array([shapely.affinity.translate(g, x, -y) if x or y else g for g, (y, x) in zip(G, d)], object); print('outlines moved onto the scan:', int((d != 0).any(1).sum()), 'of', len(G), f'contrast {c[:, 24].mean():.3f} -> {c[np.arange(len(k)), k].mean():.3f}' if len(k) else '')
+    G = np.array([tidy(g) if g.area > 8 else g for g in G], object); order = np.lexsort((-shapely.area(G), np.isin(src, ['osm', 'scan']))); H = share_walls(list(G[order])); out = G.copy(); out[order] = H
+    t = t.assign(source=src); t['geometry'] = gpd.GeoSeries(list(out), index=t.index, crs=t.crs); return t[~t.geometry.is_empty & (t.area > 6)].reset_index(drop=True)
+
+HALF = dict(motorway=5.5, trunk=7., primary=7., secondary=6., tertiary=5.5, residential=4.2, unclassified=4.2, living_street=3.5)          # half a carriageway
+def cleared(t, box, s):
+    """No building stands on a street: what the scan alone found there is a ramp or a deck and goes; a mapped building gives the street up, and if it really spans it, that part floats (`base`: metres from the ground to its underside)."""
+    r = read('osm_roads', box); near = r[r.is_bridge.fillna(False).astype(bool) & r['class'].isin(HALF)].geometry.values; r = r[r['class'].isin(HALF) & ~r.is_bridge.fillna(False).astype(bool) & ~r.is_tunnel.fillna(False).astype(bool) & ~(r.is_link & (r['class'] == 'residential')) & (r.level.fillna(0) == 0)]
+    G = t.geometry.values.copy(); i, j = shapely.STRtree(r.geometry.values).query(shapely.buffer(G, -1.5, join_style='mitre'), 'intersects'); L = shapely.length(shapely.intersection(shapely.buffer(G[i], -1.5, join_style='mitre'), r.geometry.values[j])); k = L > 5; i, j = i[k], j[k]; drop, more = [], []; decks = shapely.STRtree(near)
+    for b in np.unique(i):
+        g, row = G[b], t.iloc[b]; road = r.iloc[j[i == b]]; C = shapely.union_all([x.buffer(HALF[c]+.8, cap_style='flat') for x, c in zip(road.geometry, road['class'])]).intersection(g); y0, y1 = [int((s['y1']-v)/R) for v in (g.bounds[3], g.bounds[1])]; x0, x1 = [int((v-s['x0'])/R) for v in (g.bounds[0], g.bounds[2])]
+        y0, x0 = max(y0, 0), max(x0, 0); n = max(y1-y0, x1-x0)+2; w = np.s_[y0:y0+n, x0:x0+n]; m = raster([C.buffer(-1)], n=n, tr=from_origin(s['x0']+x0*R, s['y1']-y0*R, R, R), dtype='uint8')[:s['hgt'][w].shape[0], :s['hgt'][w].shape[1]] > 0; h = s['hgt'][w][m]; over = (h > 4.4).mean() if len(h) else 0
+        if row.source == 'scan':
+            wide = 2*g.area/g.length
+            if wide > 5 or over < .5 or len(decks.query(g, 'dwithin', distance=60)) or road['class'].isin(['motorway', 'trunk']).any(): drop.append(b)
+            continue
+        if row.base > 2: continue
+        left = sorted((q for q in polys(g.difference(C).buffer(-.4, join_style='mitre').buffer(.4, join_style='mitre')) if q.area > 20), key=lambda q: -q.area)
+        for q in left[1:]: more.append(row.to_dict() | dict(geometry=q))
+        if over > .5: more += [row.to_dict() | dict(geometry=q, base=4.7, lid=True) for q in polys(C) if q.area > 25]
+        if left: G[b] = left[0]
+        else: drop.append(b)
+    if len(i): print('on a street:', len(np.unique(i)), 'dropped', len(drop), 'spanning', sum('lid' in x for x in more), 'further parts', sum('lid' not in x for x in more))
+    t = t.assign(lid=False); t['geometry'] = gpd.GeoSeries(list(G), index=t.index, crs=t.crs); t = t.drop(index=t.index[drop])
+    return gpd.GeoDataFrame(pd.concat([t, gpd.GeoDataFrame(more, geometry='geometry', crs=t.crs)], ignore_index=True) if more else t, geometry='geometry', crs=t.crs).reset_index(drop=True)
+
+def number(t, used):
+    """Building numbers, stable: from where the building is, before anything is cleaned."""
+    out = []
+    for p in t.geometry.representative_point():
+        k = int(p.x-480000)%100000*50000+int(p.y-5440000)
+        while k in used: k += 1
+        used.add(k); out.append(k)
+    return np.array(out, 'int64')
+
 def footprints(s):
     """All footprints around the tile, then the ones whose centroid is in it. -> (tile's footprints, every footprint)"""
     e0, n0 = parse(s['src']); box = shapely.box(e0-M, n0-M, e0+SRC+M, n0+SRC+M)
     o = read('osm_buildings', box); o = o[~o.is_underground.fillna(False).astype(bool)].explode(index_parts=False)
     o = gpd.GeoDataFrame(dict(id=o.id, name=o['name'], source='osm', height=o.height, floors=o.num_floors, cls=o['class'].fillna(o.subtype), base=o.min_height.fillna(o.min_floor*3.2)), geometry=shapely.make_valid(o.geometry.values), crs=o.crs)
-    c = read('city_building_footprints_2015', box).explode(index_parts=False)
-    cg = shapely.make_valid(c.geometry.values); tree = shapely.STRtree(o.geometry.values); a, b = tree.query(cg, 'intersects')
+    L = local(box); cg = L.geometry.values; tree = shapely.STRtree(o.geometry.values); a, b = tree.query(cg, 'intersects')
     over = np.bincount(a, shapely.area(shapely.intersection(cg[a], o.geometry.values[b])), len(cg))
-    keep = (over <= .2*shapely.area(cg)) & (evidence(list(cg), s) > .3)
-    c = gpd.GeoDataFrame(dict(id=['city:'+str(i) for i in c.outline_id[keep]], name=None, source='city2015', height=np.nan, floors=np.nan, cls=None, base=np.nan), geometry=cg[keep], crs=o.crs)
+    new = (L.built.fillna(0) > 2022).values if len(L) else np.zeros(0, bool); keep = (over <= .2*shapely.area(cg)) & ((evidence(list(cg), s) > .3) | new)
+    c = L[keep].assign(base=np.nan)
     by_area = lambda t: t.iloc[np.lexsort((t.geometry.centroid.x.values, t.area.values))]
     t = pd.concat([by_area(o), by_area(c)], ignore_index=True)
     found = detect(s, list(t.geometry), box)
-    extra = lambda g, deck: gpd.GeoDataFrame(dict(id=None, name=None, source='scan', height=np.nan, floors=np.nan, cls=None, base=np.nan, deck=deck), index=range(len(g)), geometry=g, crs=o.crs)
+    extra = lambda g, deck: gpd.GeoDataFrame(dict(id=None, name=None, source='scan', height=np.nan, floors=np.nan, cls=None, base=np.nan, built=np.nan, deck=deck), index=range(len(g)), geometry=g, crs=o.crs)
     t = pd.concat([t.assign(deck=False), extra(found, False)], ignore_index=True)
     t = pd.concat([t, extra(tall(s, list(t.geometry), box), True)], ignore_index=True)
     # a mapped roof with nothing but trees in the scan is not a building
@@ -146,11 +209,6 @@ def footprints(s):
     share = lambda m: np.bincount(solid, m.ravel(), len(t)+1)[1:]/np.maximum(np.bincount(solid, minlength=len(t)+1)[1:], 1)
     t = t[~((t.cls == 'roof') & (share((s['hgt'] > 2.5) & s['planar'] & ~s['veg']) < .1) & (share(s['veg']) > .25))].reset_index(drop=True)
     t = no_overlap(t)
-    used, bid = set(), []
-    for p in t.geometry.representative_point():                                     # stable: from where the building is
-        k = int(p.x-480000)*50000+int(p.y-5440000)
-        while k in used: k += 1
-        used.add(k); bid.append(k)
-    t['bid'] = np.array(bid, 'int64')
-    c = t.geometry.centroid
-    return t[(c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)].reset_index(drop=True), t
+    used = set(); t['bid'] = number(t, used); c = t.geometry.centroid; t['mine'] = (c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)
+    t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
+    return t[t.mine.astype(bool)].drop(columns='mine').reset_index(drop=True), t.drop(columns='mine')

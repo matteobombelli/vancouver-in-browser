@@ -4,7 +4,8 @@ Writes data/work/audit.parquet: point, what, class, name, amount (metres), src. 
   broken    the way is mapped but nothing is drawn there, for `amount` metres (tunnels and indoor ways don't count)
   pinched   a carriageway narrower than 2.5 m                     step     its surface jumps by `amount` within a metre, also where it meets a bridge
   jump      it gets wider or narrower by `amount` within 4 m, away from junctions
-  seam      two tiles draw it with widths that differ by `amount`  building it runs through a house      water   it runs into water
+  seam      two tiles draw it with widths that differ by `amount`  building it runs through a house
+  lump      the ground of the carriageway rises or drops by `amount` against the road's own cross-section (a smeared loading dock, a bank, a hole)
   gap       two ends of the map itself, `amount` apart and facing each other, that nothing joins"""
 import os, pickle, sys, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from multiprocessing import get_context
@@ -63,12 +64,18 @@ def tile(src):
                 for a, b in runs(free & (j > 3)):
                     q = shapely.Point(p[(a+b)//2]); near = cars.query(q, predicate='dwithin', distance=16)
                     if not any(r.geometry.values[i] is not row['geometry'] for i in near): add(p[(a+b)//2], 'jump', row, j[a:b].max())      # not where a second carriageway or a parking lot joins in
-                for a in np.flatnonzero(np.diff(((p-[e0, n0])//SRC).sum(1)) != 0): seams.append((*np.round(p[a]), wide[a]))
+                if height is not None:                                 # seven points across, up to 40 cm from the kerbs, against the line through the middle five
+                    u = np.linspace(-1, 1, 7)*np.maximum(np.minimum(np.minimum(left, right)*RES, np.median(wide)/2)-.4, .5)[:, None]; c = p[:, None]+np.c_[-t[:, 1], t[:, 0]][:, None]*u[..., None]; h = np.asarray(height(c[..., 0], c[..., 1]), float)
+                    x = u[:, 1:6]; m = (h[:, 1:6]*x).sum(1)/np.maximum((x*x).sum(1), 1e-6); o = np.median(h[:, 1:6]-m[:, None]*x, 1); worst = np.abs(h-m[:, None]*u-o[:, None]).max(1)
+                    for a, b in runs(inside & ok & (worst > .15)):
+                        if b-a >= 2: add(p[(a+b)//2], 'lump', row, worst[a:b].max())
+                for a in np.flatnonzero(np.diff((p//SRC).sum(1)) != 0):
+                    if np.all((p[a] > [e0-3, n0-3]) & (p[a] < [e0+SRC+3, n0+SRC+3])): seams.append((*np.round(p[a]/2)*2, wide[a]))
         if height is not None and row['class'] != 'steps':
             # on the ground or on a deck, whichever makes the smoother way: a road passes under one bridge and over the next
             z = np.stack([np.asarray(height(p[:, 0], p[:, 1]), float), np.full(len(p), np.nan)], 1)
             if deck_z is not None: a, b = deck_z.query_nearest(shapely.points(p), max_distance=2.5, all_matches=False); z[a, 1] = Z[b]
-            z = np.where(np.isfinite(z), z, 1e4+np.arange(2)*1e4); cost = z[0]*0+(z[0] > 9e3)*1e3; back = []
+            z = np.where(np.isfinite(z), z, 1e4+np.arange(2)*1e4); cost = (z[0] > 9e3)*1e3+(np.array([3., 0]) if row['bridge'] else np.array([0, 3.])); back = []
             for a in range(1, len(z)): c = cost[:, None]+np.minimum(np.abs(z[a]-z[a-1][:, None]), 50)+(z[a] > 9e3)*1e3; back.append(c.argmin(0)); cost = c.min(0)
             w = [int(cost.argmin())]
             for b in back[::-1]: w.append(int(b[w[-1]]))
@@ -103,7 +110,7 @@ def main(names, jobs=2):
     for s, (_, _, seams) in zip(names, res):
         for x, y, w in seams: S.setdefault((x, y), []).append((w, s))
     for (x, y), w in S.items():
-        if len(w) > 1 and max(w)[0]-min(w)[0] > 1: found.append((x, y, 'seam', '', '', max(w)[0]-min(w)[0], w[0][1]))
+        if len({t for _, t in w}) > 1 and max(w)[0]-min(w)[0] > 1: found.append((x, y, 'seam', '', '', max(w)[0]-min(w)[0], w[0][1]))
     d = pd.DataFrame(found, columns=['e', 'n', 'what', 'class', 'name', 'amount', 'src']); gpd.GeoDataFrame(d, geometry=gpd.points_from_xy(d.e, d.n), crs=CRS).to_parquet(WORK/'audit.parquet')
     km = pd.DataFrame([(c, *v) for _, k, _ in res for c, v in k.items()], columns=['class', 'mapped', 'missing']).groupby('class').sum()/1000
     print(km.round(2).to_string()); print(f'all: {km.mapped.sum():.0f} km mapped, {km.missing.sum():.2f} km missing'); print(d.assign(of=np.where(d['class'].isin(CAR), 'road', 'path')).groupby(['what', 'of']).amount.agg(['size', 'max']).to_string()); print(f'{len(names)} tiles, {time.time()-t:.0f} s')

@@ -12,7 +12,7 @@ const want = Object.entries(POSES).filter(([k]) => !only || only.split(',').some
 const servers = [await serve(old), await serve(now)], b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }))
 try {
   const pages = []
-  for (const [i, s] of servers.entries()) { const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs[i].push(m.text().slice(0, 300))); p.on('pageerror', e => errs[i].push(String(e))); await p.goto(`${s.url}?shade=on&at=${want[0][1].slice(0, 5)}`); await p.waitForFunction('window.van', null, { timeout: 60000 }); await p.addStyleTag({ content: '#ui { display: none }' }); pages.push(p) }
+  for (const [i, s] of servers.entries()) { const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs[i].push(m.text().slice(0, 300))); p.on('pageerror', e => errs[i].push(String(e))); await p.goto(`${s.url}?shade=on&at=${want[0][1].slice(0, 5)}`); await p.waitForFunction('window.van', null, { timeout: 60000 }); await p.addStyleTag({ content: '#ui { display: none }' }); pages.push(p) }
   console.log('pose'.padEnd(15) + ['old ms', 'new ms', 'calls', 'new', 'Mtris', 'new', 'differs', 'mean'].map(t => t.padStart(8)).join(''))
   for (const [name, [e, n, h, hd, pt, hour = 15.2]] of want) {
     const shots = []

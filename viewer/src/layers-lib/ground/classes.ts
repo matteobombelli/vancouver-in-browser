@@ -1,5 +1,6 @@
 import { Box2, DataTexture, LinearFilter, NearestFilter, RedFormat, RepeatWrapping, Vector2, type Texture, type Vector3, type WebGLRenderer } from 'three'
 import { ORIGIN } from '../../core/types'
+import { KINDS } from './detail'
 /** What the ground is, pixel by pixel, round the camera: the class picture (0.25 m, an index into KINDS of detail.ts) and how light or dark the material is there (1 m, `weather`),
  *  written by pipeline/ground/pack.py as tiles/ground/class/E_N.webp and tiles/ground/weather/E_N.webp per 500 m leaf.
  *  The four leaves nearest the camera live in one texture, each in the quarter given by its number modulo 2, so nothing moves when the camera does. */
@@ -36,6 +37,8 @@ export function followClasses(renderer: WebGLRenderer, p: Vector3) {
   }
 }
 export const classesBusy = () => jobs.size > 0
+/** kinds without a straight edge: they run into each other */
+const NATURAL = ['yard', 'grass', 'wood', 'sand', 'ballast', 'sea', 'pond', 'dirt', 'gravel', 'trail', 'boulevard', 'shoulder', 'mulch', 'lawn', 'rough', 'bed', 'pit']
 /** Goes after GROUND. gGround(picture colour) -> the ground's colour here, sharp and with its material's detail close up; the picture alone from where a pixel covers a metre of it. */
 export const CLASSES = /* glsl */`
 uniform sampler2D uClass, uWeather; uniform vec2 uLeaf[4];
@@ -43,8 +46,8 @@ bool gKnown(vec2 p) { vec2 l = floor(p / ${LEAF.toFixed(1)}), h = mod(l, 2.); re
 int gAt(vec2 p) { return int(texelFetch(uClass, ivec2(mod(floor(p * 4.), ${(2 * PX).toFixed(1)})), 0).r * 255. + .5); }
 /** how much lighter or darker than its material the ground is here */
 float gTone(vec2 p) { return gKnown(p) ? pow(1. + (textureLod(uWeather, p / ${(2 * LEAF).toFixed(1)}, 0.).r * 255. - 128.) / 400., 2.2) : 1.; }
-const int gNatural = (1 << K_YARD) | (1 << K_GRASS) | (1 << K_WOOD) | (1 << K_SAND) | (1 << K_BALLAST) | (1 << K_SEA) | (1 << K_POND) | (1 << K_DIRT) | (1 << K_GRAVEL) | (1 << K_TRAIL) | (1 << K_BOULEVARD) | (1 << K_SHOULDER) | (1 << K_MULCH);
-int gSoft(int k) { return (gNatural >> k) & 1; }
+const int gNatural[${KINDS.length}] = int[${KINDS.length}](${KINDS.map(([k]) => +NATURAL.includes(k)).join(', ')});
+int gSoft(int k) { return k < ${KINDS.length} ? gNatural[k] : 0; }
 /** the two kinds that meet nearest p, and the share t (.5 to 1) of the first: edges run smoothly between the picture's squares. d: 0 on the edge, 1 a quarter metre off it */
 void gEdge(vec2 p, float px, out int a, out int b, out float t, out float d) {
   vec2 q = p * 4. - .5, f = fract(q); p = (floor(q) + .5) * .25; ivec4 c = ivec4(gAt(p), gAt(p + vec2(.25, 0)), gAt(p + vec2(0, .25)), gAt(p + .25)); a = b = c.x; t = d = 1.;

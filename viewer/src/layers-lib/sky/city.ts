@@ -1,15 +1,17 @@
-// What mirrors see (day.u.uDayCity): the real neighbours, drawn into a cube from about 40 m up near the camera.
+// What mirrors see (day.u.uDayCity): the real neighbours, drawn into a cube from the camera itself in a street, or from about 40 m up near it.
 // A stand-in scene of its own, made of the coarsest tiles and one simple material that never reads the cube.
-// One face a frame, only after moving 60 m or when the light has changed, then a 1 s fade from the old cube.
-import { BufferAttribute, BufferGeometry, Color, CubeCamera, DoubleSide, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, OctahedronGeometry, PlaneGeometry, ShaderMaterial, SRGBColorSpace, Texture, Vector3, WebGLCubeRenderTarget, type Camera, type DirectionalLight, type HemisphereLight, type Object3D, type Scene } from 'three'
+// One face a frame, only after moving 60 m (12 m in a street) or when the light has changed, then a 1 s fade from the old cube.
+import { BufferAttribute, BufferGeometry, Color, CubeCamera, DoubleSide, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, IcosahedronGeometry, PlaneGeometry, ShaderMaterial, SRGBColorSpace, Texture, Vector3, WebGLCubeRenderTarget, type Camera, type DirectionalLight, type HemisphereLight, type Object3D, type Scene } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type Ctx } from '../../core/types'
 import { cityCube, day } from '../../core/day'
+import { absent } from '../../core/files'
+import { bright } from './light'
 import { offsets, parts, type Tile } from '../../core/parts'
 
-const UP = 40, MOVE = 60, REACH = 1200, TREES = 500, CELL = 10
+const UP = 40, MOVE = 60, LOW = 25, STEP = 12, REACH = 1200, TREES = 500, CELL = 10
 
 export function cityMirror(ctx: Ctx, scene: Scene, sun: DirectionalLight, hemi: HemisphereLight) {
   const { renderer } = ctx
@@ -66,7 +68,7 @@ void main() {
     glow = vec3(.75, .5, .25) * uNight * mix(.12, lit * glass, soft);
   }
 #elif KIND == 2
-  c = texture2D(uMap, (vP.xz - uBox.xy) / uBox.z).rgb * uTint;
+  c = texture2D(uMap, (vP.xz - uBox.xy) / uBox.z).rgb * uTint; c = mix(c, vec3(dot(c, vec3(.3, .6, .1))), .5); // lawns this coarse would run green into the road
 #else
   c = vec3(.015, .04, .05); gloss = .5;
 #endif
@@ -84,7 +86,7 @@ void main() {
   // ---- what stands in it ----
   let loading = 0, dirty = false, fresh = false
   const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), ktx = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
-  const job = (p: Promise<unknown>) => { loading++; p.catch(e => console.error('mirror city', e)).finally(() => { loading--; dirty = fresh = true }) }
+  const job = (p: Promise<unknown>) => { loading++; p.catch(e => { if (!absent(e)) console.error('mirror city', e) }).finally(() => { loading--; dirty = fresh = true }) }
   const add = (url: string, mat: (m: Mesh) => ShaderMaterial, then?: (m: Mesh) => void) => job(gltf.loadAsync(url).then(g => {
     g.scene.updateMatrixWorld(true)
     g.scene.traverse((o: Object3D) => { const m = o as Mesh; if (m.isMesh) { m.material = mat(m); then?.(m) } })
@@ -111,7 +113,7 @@ void main() {
     return mine
   }
   // coarse buildings and ground come as the camera nears their 1.5 km tile, and go again behind it
-  const far: { uri: string; x: number; z: number; run: (uri: string) => Promise<() => void>; drop?: () => void; busy?: boolean }[] = []
+  const far: { uri: string; x: number; z: number; run: (uri: string) => Promise<() => void>; drop?: () => void; busy?: boolean /* coming, or failed: not asked for again */ }[] = []
   const later = (name: string, run: (uri: string) => Promise<() => void>) => uris(name, uri => uri.startsWith('2/'), uri => {
     const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!
     far.push({ uri, x: +e + 750 - ORIGIN.e, z: ORIGIN.n - +n - 750, run })
@@ -142,7 +144,7 @@ void main() {
 
   // trees: one octahedron each, the ones within 500 m
   const cells = new Map<number, number[]>()
-  const crown = new OctahedronGeometry(1, 0)
+  const crown = new IcosahedronGeometry(1, 1)
   crown.setAttribute('color', new BufferAttribute(new Float32Array(crown.getAttribute('position').count * 3).map((_, i) => [.05, .095, .025][i % 3]), 3))
   let trees: InstancedMesh | undefined
   // x, y, z, height, radius by 250 m square, for the tiles near the camera only
@@ -193,13 +195,13 @@ void main() {
   }
 
   // ---- drawing it ----
-  const spare = new WebGLCubeRenderTarget(128, { type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter })
+  const spare = new WebGLCubeRenderTarget(256, { type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter })
   const camera = new CubeCamera(1, 60000, cityCube)
   let front = cityCube, back = spare
   camera.coordinateSystem = renderer.coordinateSystem; camera.updateCoordinateSystem()
   scene.add(camera)
   const anchor = new Vector3(1e9, 0, 0), sig = new Float32Array(16), drawn = new Float32Array(16).fill(-9), col = new Color()
-  let face = -1, fading = false, ground = 30
+  let face = -1, fading = false, ground = 30, low = false
   function signature() {
     const s = day.u
     sig.set([...s.uDaySun.value.toArray(), ...s.uDayTop.value.toArray(), ...s.uDayLow.value.toArray(), s.uDayNight.value])
@@ -208,8 +210,8 @@ void main() {
   }
   /** Freeze the light for all six faces. */
   function light() {
-    const s = day.u, top = s.uDayTop.value, low = s.uDayLow.value
-    u.uSun.value.copy(s.uDaySun.value); u.uTop.value.copy(top); u.uLow.value.copy(low); u.uNight.value = s.uDayNight.value
+    const s = day.u, top = s.uDayTop.value, low = s.uDayLow.value, k = bright(s.uDayNight.value)
+    u.uSun.value.copy(s.uDaySun.value); u.uTop.value.copy(top).multiplyScalar(k); u.uLow.value.copy(low).multiplyScalar(k); u.uNight.value = s.uDayNight.value
     // as the standard materials would light it (hemisphere over pi, plus the sky's picture); less sun, since a city shades itself
     col.copy(sun.color).multiplyScalar(sun.intensity * .7 / Math.PI)
     u.uSunCol.value.set(col.r, col.g, col.b)
@@ -233,6 +235,7 @@ void main() {
         if (++face < 6) return
         face = -1; fading = true
         day.u.uDayCityOld.value = front.texture; day.u.uDayCity.value = back.texture; day.u.uDayCityMix.value = 0
+        day.u.uDayCityWas.value.copy(day.u.uDayCityAt.value); day.u.uDayCityAt.value.set(camera.position.x, camera.position.y, camera.position.z, low ? 28 : 160)
         ;[front, back] = [back, front]
         return
       }
@@ -240,7 +243,7 @@ void main() {
       for (const t of far) {
         const d = Math.hypot(t.x - eye.x, t.z - eye.z)
         if (t.drop && d > REACH + 2500) { t.drop(); t.drop = undefined }
-        else if (!t.drop && !t.busy && d < REACH + 750) { t.busy = true; job(t.run(t.uri).then(f => { t.drop = f }).finally(() => { t.busy = false })) }
+        else if (!t.drop && !t.busy && d < REACH + 750) { t.busy = true; job(t.run(t.uri).then(f => { t.drop = f; t.busy = false })) }
       }
       if (loading || nearby?.busy()) return
       // new things: have their shaders built in the background, so that the first face does not stall
@@ -250,12 +253,13 @@ void main() {
         return
       }
       signature()
-      const moved = Math.hypot(eye.x - anchor.x, eye.z - anchor.z) > MOVE
+      ground = ctx.groundAt(eye.x, eye.z) ?? ground
+      const near = eye.y - ground < LOW, moved = near !== low || Math.hypot(eye.x - anchor.x, eye.z - anchor.z) > (near ? STEP : MOVE)
       if (!moved && !dirty && !sig.some((x, i) => Math.abs(x - drawn[i]) > .03)) return
       // this frame only gets ready; the faces follow, one each
       dirty = false; drawn.set(sig); light(); anchor.copy(eye)
-      ground = ctx.groundAt(eye.x, eye.z) ?? ground
-      clear(eye.x, eye.z, ground + UP, camera.position); camera.updateMatrixWorld(true)
+      if (low = near) camera.position.set(eye.x, Math.max(eye.y, ground + 2.5), eye.z); else clear(eye.x, eye.z, ground + UP, camera.position)
+      camera.updateMatrixWorld(true)
       plant(camera.position)
       face = 0
     },

@@ -11,7 +11,8 @@ from pipeline.common import parts
 from pipeline.common.grid import WORK, SRC, parse, world
 from pipeline.common.landmarks import outline
 from pipeline.buildings.build import landmark_bids
-from pipeline.streets.pack import Ground, vectors, surfaces
+from pipeline.streets.pack import Ground
+from pipeline.streets.ways import of
 from pipeline.style import assign
 
 R, M = .25, 60                                   # raster of drawn roof heights
@@ -69,7 +70,7 @@ class Site:
         s.bid = np.r_[fp.bid.values, around.bid.values, -1]; s.geo = np.r_[fp.geometry.values, around.geometry.values, [outline()]]
         # neighbours outside the tile have no roof here: take them as tall
         s.top = np.r_[[top.get(b, 999.) for b in fp.bid], np.full(len(around), 999.), 999.]; s.tree = shapely.STRtree(s.geo)
-        load, r = vectors(src); s.road = surfaces(load, r)[1]; shapely.prepare(s.road); s.G = Ground(src)
+        s.road = of(src).closed; shapely.prepare(s.road); s.G = Ground(src)
     def height(s, xy):
         j = ((xy[..., 0]-s.x0)/R).astype(int).clip(0, s.N-1); i = ((s.y1-xy[..., 1])/R).astype(int).clip(0, s.N-1); return s.H[i, j]
     def free(s, w, bid, u0, u1, d):

@@ -2,6 +2,7 @@ import { DoubleSide, ExternalTexture, InstancedBufferAttribute, InstancedMesh, M
   RGBADepthPacking, Vector2, Vector3, Quaternion, Color, SRGBColorSpace, type Material, type WebGLProgramParametersWithUniforms } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { quality } from '../core/quality'
 import { parts, offsets, type Tile } from '../core/parts'
 import { models } from '../layers-lib/shops/models'
 import { openDoors, ROOMS, SPECKLE } from '../layers-lib/interiors/state'
@@ -19,6 +20,7 @@ interface Bin { n: number; m: number[]; size: number[]; extra: number[]; col: nu
 const bin = (): Bin => ({ n: 0, m: [], size: [], extra: [], col: [], rect: [], num: [] })
 const ATTR = [['iSize', 'size', 3], ['iExtra', 'extra', 2], ['iCol', 'col', 3], ['iRect', 'rect', 4], ['iNum', 'num', 2]] as const
 
+const range = { value: 1 }                             // core/quality.ts: a slow machine sees shops from less far
 const px = { value: .001 }                              // metres per screen pixel, one metre away
 /** The vertex code every shape shares: stretch to the instance's size, hide the parts not asked for, shrink away in the distance. */
 const stretch = (reach: number, kind: number) => `
@@ -26,22 +28,22 @@ const stretch = (reach: number, kind: number) => `
   transformed += aFrac * iSize;
   if (part >= 0 && (int(iExtra.x) >> part & 1) == 0) transformed = vec3(0.);
   float far = distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz);
-  float reach = ${kind === BOX ? `clamp(max(iSize.x, iSize.y) * 220., 110., ${reach}.)` : `${reach}.`};
+  float reach = uRange * ${kind === BOX ? `clamp(max(iSize.x, iSize.y) * 220., 110., ${reach}.)` : `${reach}.`};
   transformed *= 1. - smoothstep(reach * .8, reach, far); }`
-const PARS = 'attribute vec3 aFrac, iSize; attribute vec4 aInfo; attribute vec2 iExtra;\n'
+const PARS = 'uniform float uRange; attribute vec3 aFrac, iSize; attribute vec4 aInfo; attribute vec2 iExtra;\n'
 
 function shapeMaterial(kind: number, reach: number) {
   const door = kind === SHOPDOOR || kind === MAIN || kind === DOOR // gives way to the real one where layers/interiors.ts has a room open
   const m = new MeshStandardMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
   if (kind === AWNING) m.side = DoubleSide
   m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    if (door) s.uniforms.uOpen = openDoors
+    s.uniforms.uRange = range; if (door) s.uniforms.uOpen = openDoors
     s.vertexShader = PARS + (door ? `uniform vec4 uOpen[${ROOMS}]; varying float vGone;\n` : '') + 'attribute vec3 iCol; varying float vGlow, vLit, vRough, vStripe;\n' + s.vertexShader
       .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = normalize(vec3(objectNormal.x, objectNormal.y * max(iSize.z, .01), objectNormal.z * max(iSize.y, .01)));')
       .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb = mix(color.rgb, color.rgb * iCol, aInfo.x);')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 ${stretch(reach, kind)}
-${door ? `vGone = 0.; for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (e.x < .35 && e.z < .35 && e.y < .7) vGone = uOpen[i].w; } if (vGone > .999) transformed = vec3(0.);` : ''}
+${door ? `vGone = 0.; for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (e.x < .35 && e.z < .35 && e.y < .7) vGone = mod(uOpen[i].w, 2.); } if (vGone > .999) transformed = vec3(0.);` : ''}
 vGlow = aInfo.y; vRough = aInfo.w;
 vLit = ${kind === AWNING ? '0.' : 'iExtra.y'} * aInfo.x;
 vStripe = ${kind === AWNING ? 'iExtra.y > 0. ? (position.x + aFrac.x * iSize.x) / .5 : -1.' : '-1.'};`)
@@ -58,7 +60,7 @@ ${kind === AWNING ? 'if (vStripe > -.9) { float w = fwidth(vStripe); diffuseColo
 }
 function depthMaterial(kind: number, reach: number) {
   const m = new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide })
-  m.onBeforeCompile = s => { s.vertexShader = PARS + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${stretch(reach, kind)}`) }
+  m.onBeforeCompile = s => { s.uniforms.uRange = range; s.vertexShader = PARS + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${stretch(reach, kind)}`) }
   m.customProgramCacheKey = () => 'shopsdepth' + kind
   return m
 }
@@ -66,13 +68,14 @@ function depthMaterial(kind: number, reach: number) {
 function textMaterial(atlas: ExternalTexture | null, head: any, row: number) {
   const m = new MeshStandardMaterial({ roughness: .55, alphaToCoverage: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })
   m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    s.uniforms.uPx = px; s.uniforms.uText = { value: atlas }
-    s.vertexShader = `attribute vec3 iSize, iCol; attribute vec2 iExtra, iNum; attribute vec4 iRect; uniform float uPx; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
+    s.uniforms.uPx = px; s.uniforms.uRange = range; s.uniforms.uText = { value: atlas }; s.uniforms.uOpen = openDoors
+    s.vertexShader = `attribute vec3 iSize, iCol; attribute vec2 iExtra, iNum; attribute vec4 iRect; uniform float uPx, uRange; uniform vec4 uOpen[${ROOMS}]; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
 ` + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
 { float far = distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz);
-  float reach = iSize.y > .5 ? 600. : 350.;
+  float reach = uRange * (iSize.y > .5 ? 600. : 350.);
   transformed.xy *= iSize.xy; vQ = vec2(uv.x, 1. - uv.y); vRect = iRect; vNum = iNum; vInk = iCol; vLit = iExtra.y;
   vShow = smoothstep(1.3, 2.4, iSize.y * ${head.cap.toFixed(3)} / (far * uPx)) * (1. - smoothstep(reach * .85, reach, far));
+  if (iNum.y > 0.) for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (uOpen[i].w > 2.5 && e.x < .35 && e.z < .35 && e.y < 3.2) vShow = 0.; }
   transformed *= step(.001, vShow); }`)
     s.fragmentShader = `uniform sampler2D uText; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
 ` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
@@ -228,12 +231,12 @@ const make: LayerFactory = async ctx => {
     const margin = CELL / 4 * Math.SQRT2
     for (const s of shapes) {
       const list: [number, Bin][] = []
-      for (const t of tiles.values()) for (const [key, map] of t.shapes) { const b = map.get(s.kind); if (!b) continue; const d = near(key); if (Math.hypot(d, Math.max(0, p.y - b.m[13] - 20)) < s.reach + margin) list.push([d, b]) }
-      fill(s.mesh, list, 3, p, s.reach + margin)
+      for (const t of tiles.values()) for (const [key, map] of t.shapes) { const b = map.get(s.kind); if (!b) continue; const d = near(key); if (Math.hypot(d, Math.max(0, p.y - b.m[13] - 20)) < s.reach * range.value + margin) list.push([d, b]) }
+      fill(s.mesh, list, 3, p, s.reach * range.value + margin)
     }
     for (const t of tiles.values()) if (t.mesh) {
       const list: [number, Bin][] = []
-      for (const [key, b] of t.text) { const d = near(key); if (d < 600 + CELL / 2 && p.y < 800) list.push([d, b]) }
+      for (const [key, b] of t.text) { const d = near(key); if (d < 600 * range.value + CELL / 2 && p.y < 800) list.push([d, b]) }
       fill(t.mesh, list, 5)
     }
     day.shadows++
@@ -243,7 +246,7 @@ const make: LayerFactory = async ctx => {
     update(_dt, camera) {
       px.value = 2 / (camera.projectionMatrix.elements[5] * ctx.renderer.getDrawingBufferSize(size).y)
       if (source.update(camera)) dirty = true
-      const p = camera.position
+      const p = camera.position; if (range.value !== quality.range) { range.value = quality.range; dirty = true }
       for (const t of tiles.values()) {
         const d = Math.hypot(Math.max(t.tile.x - p.x, 0, p.x - t.tile.x - 1500), Math.max(t.tile.z - p.z, 0, p.z - t.tile.z - 1500), Math.max(0, p.y - 300))
         if (t.state === 'away' && d < ATLAS) atlas(t)

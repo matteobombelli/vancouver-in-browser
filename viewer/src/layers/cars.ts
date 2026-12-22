@@ -1,9 +1,11 @@
 import { BatchedMesh, Vector4, BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Quaternion, ShapeUtils, Sphere, Vector2, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { hidden, news } from '../core/hidden'
 import { parts, offsets, type Tile } from '../core/parts'
+import { quality } from '../core/quality'
 // Parked vehicles from pipeline/cars/pack.py, streamed per source tile. Every model stands on y = 0 with its front along -z, wheels at z = -/+ .31 length.
-const CLOSE = 45, NEAR = 120, FAR = 900, CELL = 100, SLOTS = 700
+const HERO = 14, CLOSE = 45, NEAR = 120, FAR = 900, CELL = 100, SLOTS = 700
 // most drawn at once, whatever the city holds: cells are filled nearest first, so the farthest are the ones left out
 const MOST = 7000, SHADOWS = 4000
 const PAINT = 0, GLASS = 1, TRIM = 2, HEAD = 3, TAIL = 4, PLATE = 5, HUB = 6   // PAINT takes the instance colour, the rest their own
@@ -24,8 +26,8 @@ function builder() {
     quad(p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0), k, hex); quad(p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1), k, hex)
   }
   /** A road wheel at side x: rounded tyre, rim, five spokes (near) or a plain disc (far). */
-  const wheel = (x: number, z: number, r: number, w: number, fine: boolean) => {
-    const s = Math.sign(x) || 1, sides = fine ? 16 : 8, o = x + s * w / 2
+  const wheel = (x: number, z: number, r: number, w: number, fine: number) => {
+    const s = Math.sign(x) || 1, sides = [8, 16, 28][fine], o = x + s * w / 2
     const at = (i: number, px: number, rr: number): P => { const t = i / sides * 2 * Math.PI * s; return [px, r + Math.sin(t) * rr, z + Math.cos(t) * rr] }
     for (let i = 0; i < sides; i++) {
       const a = (px: number, rr: number) => at(i, px, rr), b = (px: number, rr: number) => at(i + 1, px, rr)
@@ -38,6 +40,16 @@ function builder() {
     }
     if (!fine) { for (let i = 0; i < sides; i++) tri([o + s * .006, r, z], at(i + 1, o + s * .006, r * .55), at(i, o + s * .006, r * .55), HUB); return }
     const X = o + s * .006
+    if (fine > 1) { // brake disc deep behind five forked spokes, a cap over the nuts, a ridge round the tyre
+      const ring = (x: number, r0: number, r1: number, k: number, hex?: number) => { for (let i = 0; i < sides; i++) quad(at(i, x, r1), at(i, x, r0), at(i + 1, x, r0), at(i + 1, x, r1), k, hex) }
+      ring(o - s * .018, .05, r * .44, HUB, 0x5a5d60); ring(o - s * .004, r * .8, r * .82, TRIM, 0x1c1d1f); ring(X + s * .012, 0, r * .15, HUB); ring(X + s * .013, 0, r * .07, TRIM)
+      for (let k = 0; k < 5; k++) for (const e of [-1, 1]) {
+        const t = k / 5 * 2 * Math.PI, p = (rr: number, da: number, out: number): P => [X + s * out, r + Math.sin(t + da * s) * rr, z + Math.cos(t + da * s) * rr], c = e * .2, d = .062
+        const q = [p(r * .13, c * 1.5 - .3, .01), p(r * .61, c - d, 0), p(r * .61, c + d, 0), p(r * .13, c * 1.5 + .3, .01)]; quad(q[0], q[1], q[2], q[3], HUB)
+        for (const [a, b] of [[0, 1], [3, 2]]) quad(q[a], q[b], [q[b][0] - s * .022, q[b][1], q[b][2]], [q[a][0] - s * .022, q[a][1], q[a][2]], HUB, 0x4a4d50)
+      }
+      return
+    }
     for (let k = 0; k < 5; k++) {
       const t = k / 5 * 2 * Math.PI, p = (rr: number, da: number): P => [X, r + Math.sin(t + da * s) * rr, z + Math.cos(t + da * s) * rr]
       quad(p(r * .12, -.9), p(r * .6, -.16), p(r * .6, .16), p(r * .12, .9), HUB)
@@ -81,6 +93,7 @@ interface Body {
   quarter?: boolean           // a third side window
   blind?: boolean             // no side glass behind the doors' first window (van)
   bed?: boolean; clad?: boolean
+  taper?: number              // how much narrower the ends are
 }
 const BODY: Record<string, Body> = {
   hatchback: { L: 4.3, W: 1.8, H: 1.5, r: .33, sill: .2, belt: [.96, 1.08], ws: -.24, rf: -.05, rr: .37, rb: .475, doors: [-.19, .06, .29], quarter: true,
@@ -91,12 +104,12 @@ const BODY: Record<string, Body> = {
     top: [[-.5, .76], [-.485, .9], [-.45, .99], [-.35, 1.06], [-.23, 1.13], [-.15, 1.46], [-.07, 1.66], [.05, 1.72], [.22, 1.71], [.4, 1.63], [.485, 1.22], [.493, 1.08], [.5, .82]] },
   pickup: { L: 5.6, W: 2, H: 1.92, r: .39, sill: .34, belt: [1.24, 1.28], ws: -.25, rf: -.14, rr: .065, rb: .09, doors: [-.21, -.06, .07], bed: true, clad: true,
     top: [[-.5, .88], [-.485, 1.08], [-.45, 1.17], [-.34, 1.21], [-.25, 1.25], [-.19, 1.66], [-.14, 1.87], [-.05, 1.92], [.065, 1.89], [.09, 1.28], [.105, 1.19], [.485, 1.19], [.5, 1.02]] },
-  van: { L: 5.2, W: 2, H: 2.2, r: .36, sill: .28, belt: [1.22, 1.3], ws: -.36, rf: -.23, rr: .47, rb: .49, doors: [-.32, -.13, .14], blind: true,
-    top: [[-.5, .78], [-.485, .98], [-.44, 1.12], [-.36, 1.22], [-.3, 1.7], [-.23, 2.08], [-.12, 2.2], [.3, 2.2], [.47, 2.13], [.49, 1.5], [.5, .9]] },
+  van: { L: 5.2, W: 2, H: 2.2, r: .36, sill: .28, belt: [1.22, 1.3], ws: -.36, rf: -.23, rr: .48, rb: .497, doors: [-.32, -.13, .14], blind: true, taper: .07,
+    top: [[-.5, .78], [-.485, .98], [-.44, 1.12], [-.36, 1.22], [-.3, 1.7], [-.23, 2.08], [-.12, 2.2], [.3, 2.2], [.48, 2.16], [.489, 2.1], [.497, 1.3], [.5, .9]] },
 }
 
 /** A car body lofted nose to tail through cross-sections; `fine` for the close version. */
-function loft(b: B, d: Body, fine: boolean, end = .5) {
+function loft(b: B, d: Body, fine: number, end = .5) {
   const { L, W, r, sill } = d, axle = .31, ra = r + .065, hw = W / 2
   const belt = (f: number) => d.belt[0] + (d.belt[1] - d.belt[0]) * Math.min(1, Math.max(0, (f - d.ws) / (d.rb - d.ws)))
   const zb = d.doors[1], quarterEnd = d.rr + (d.rb - d.rr) * .3, pillar = .045 / L
@@ -108,14 +121,14 @@ function loft(b: B, d: Body, fine: boolean, end = .5) {
     if (d.quarter) windows.push([back + .11 / L, quarterEnd])
   }
   // stations: the roof line's own points, window edges, and the wheel arches
-  const arch = (fine ? [-1, -.7, 0, .7, 1] : [-1, 0, 1]).flatMap(u => [-axle + u * ra / L, axle + u * ra / L]).filter(f => f < end)
-  const must = [...arch, ...windows.flat().filter(f => f <= end), d.ws, d.rf, d.rr, d.rb, -.5, end]
+  const arch = ([[-1, 0, 1], [-1, -.7, 0, .7, 1], [-1, -.89, -.68, -.36, 0, .36, .68, .89, 1]][fine]).flatMap(u => [-axle + u * ra / L, axle + u * ra / L]).filter(f => f < end)
+  const must = [...arch, ...windows.flat().filter(f => f <= end), d.ws, d.rf, d.rr, d.rb, -.5, end, ...(fine > 1 && !d.blind ? [d.ws - .1 / L] : [])]
   const fs = [...must]
   for (const [f] of d.top) if (!fs.some(g => Math.abs(g - f) * L < (fine ? .2 : .6))) fs.push(f)
   fs.sort((a, c) => a - c)
   for (let i = fs.length - 2; i > 0; i--) if ((fs[i + 1] - fs[i]) * L < .035) fs.splice(i, 1)   // slivers
   const station = (f: number): { p: P[]; arched: boolean } => {
-    const z = f * L, top = curve(d.top, f), e = Math.max(0, (Math.abs(f) - .36) / .14), w = hw * (1 - .2 * e ** 2.6)
+    const z = f * L, top = curve(d.top, f), e = Math.max(0, (Math.abs(f) - .36) / .14), w = hw * (1 - (d.taper ?? .2) * e ** 2.6)
     let yb = sill, arched = false
     for (const a of [-axle, axle]) { const u = (z - a * L) / ra; if (Math.abs(u) <= 1.001) { yb = Math.max(sill, r + ra * Math.sqrt(Math.max(0, 1 - u * u))); arched = true } }
     const bl = Math.min(belt(f), top - .045), glassed = f > d.ws && f < d.rb
@@ -125,7 +138,7 @@ function loft(b: B, d: Body, fine: boolean, end = .5) {
     const p: [number, number][] = [[0, sill], [w * .965, yb], [w * .99, y2], [w, y3], [w * .985, y4], [w * .925, y5], [gx, gy], [glassed ? gx * .87 : w * .56, Math.max(top - .025, gy + .003)], [0, Math.max(top, gy + .006)]]
     return { p: p.map(([x, y]) => [x, y, z] as P), arched }
   }
-  const st = fs.map(station), ring = fine ? [0, 1, 2, 4, 5, 6, 7, 8] : [0, 1, 4, 5, 6, 8]
+  const st = fs.map(station), ring = [[0, 1, 4, 5, 6, 8], [0, 1, 2, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5, 6, 7, 8]][fine]
   const mirror = (p: P): P => [-p[0], p[1], p[2]]
   for (let i = 0; i + 1 < fs.length; i++) {
     const A = st[i], C = st[i + 1], f = (fs[i] + fs[i + 1]) / 2, arched = A.arched && C.arched
@@ -135,12 +148,17 @@ function loft(b: B, d: Body, fine: boolean, end = .5) {
       if (j === 0) kind = TRIM
       else if (j === 1 && (arched || d.clad)) kind = TRIM
       else if (j === 5 && windows.some(([u, v]) => f > u && f < v)) kind = GLASS
+      else if (j === 5 && fine && f > d.ws && f < windows[windows.length - 1][1]) kind = TRIM // the posts between the doors are black
+      else if (fine > 1 && j >= 6 && !d.blind && f < d.ws && f > d.ws - .1 / L) kind = TRIM // louvres at the foot of the windscreen
       else if (j >= 6) {
         if (d.bed && f > d.rb) { kind = TRIM; hex = 0x1b1d1f }
         else if (n === 8 && ((f > d.ws && f < d.rf) || (!d.blind && !d.bed && f > d.rr && f < d.rb) || (d.bed && f > d.rr && f < d.rb))) kind = GLASS
       }
       const quad = (u: P, v: P, x: P, y: P) => b.quad(u, v, x, y, kind, hex)
       quad(A.p[j], A.p[n], C.p[n], C.p[j]); quad(mirror(A.p[j]), mirror(C.p[j]), mirror(C.p[n]), mirror(A.p[n]))
+      if (fine > 1 && j === 4 && f > d.ws && f < windows[windows.length - 1][1]) for (const s of [-1, 1]) { // rubber along the foot of the windows
+        const e = (p: P, y: number): P => [s * (p[0] + .007), p[1] + y, p[2]], q = [e(A.p[5], -.012), e(C.p[5], -.012), e(C.p[5], .008), e(A.p[5], .008)]; b.quad(q[0], q[1], q[2], q[3], TRIM); b.quad(q[3], q[2], [q[2][0] - s * .03, q[2][1] + .004, q[2][2]], [q[3][0] - s * .03, q[3][1] + .004, q[3][2]], TRIM)
+      }
     }
   }
   // close nose and tail: a fan, dark below the bumper line
@@ -156,9 +174,9 @@ function loft(b: B, d: Body, fine: boolean, end = .5) {
 }
 
 /** Slim lamps wrapping the corners, plates, grille, bumper insert, mirrors. */
-function dress(b: B, d: Body, fine: boolean) {
+function dress(b: B, d: Body, fine: number) {
   const { L } = d, hw = d.W / 2, h = L / 2
-  const w = (z: number) => hw * (1 - .2 * Math.max(0, (Math.abs(z / L) - .36) / .14) ** 2.6)
+  const w = (z: number) => hw * (1 - (d.taper ?? .2) * Math.max(0, (Math.abs(z / L) - .36) / .14) ** 2.6)
   const strip = (k: number, pts: [number, number][], y: number, t: number, s: number) => {
     for (let i = 0; i + 1 < pts.length; i++) {
       const [x0, z0] = pts[i], [x1, z1] = pts[i + 1]
@@ -179,6 +197,30 @@ function dress(b: B, d: Body, fine: boolean) {
   b.quad([-gw * .3, hy - .22, -h - .043], [gw * .3, hy - .22, -h - .043], [gw * .42, hy + .02, -h - .042], [-gw * .42, hy + .02, -h - .042], TRIM)
   face(PLATE, -h - .048, .16, hy - .25, hy - .14); face(PLATE, h + .045, .16, ty - .24, ty - .11)
   if (fine) face(TRIM, -h - .043, w(h) * .8, d.sill + .14, d.sill + .25, 0x1b1d1f); if (fine) face(TRIM, h + .042, w(h) * .85, d.sill + .14, d.sill + .3)
+  if (d.blind) { // the van's rear doors
+    const at = (x: number, y: number): P => [x, y, (y > 1.3 ? .497 - (y - 1.3) * .01 : .5 - (y - .9) * .0075) * L + .012]
+    for (const s of [-1, 1]) { const q = [at(s * .07, 1.36), at(s * .74, 1.36), at(s * .7, 1.96), at(s * .07, 1.96)]; if (s > 0) b.quad(q[0], q[1], q[2], q[3], GLASS); else b.quad(q[1], q[0], q[3], q[2], GLASS) }
+    if (fine) for (const [y0, y1] of [[.62, .9], [.9, 1.3], [1.3, 2.08]]) b.quad(at(-.006, y0), at(.006, y0), at(.006, y1), at(-.006, y1), TRIM)
+  }
+  if (fine > 1) {
+    const disc = (k: number, x: number, y: number, z: number, r: number, hex?: number) => { const f = Math.sign(z); for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5, c = a + Math.PI / 5; b.tri([x, y, z], [x - f * Math.cos(a) * r, y + Math.sin(a) * r, z], [x - f * Math.cos(c) * r, y + Math.sin(c) * r, z], k, hex) } }
+    for (let i = 0; i < 4; i++) face(TRIM, -h - .046, gw * (.31 + i * .025), hy - .19 + i * .052, hy - .178 + i * .052, 0x3b3f43)
+    disc(HUB, 0, hy - .09, -h - .05, .05); if (!d.blind) disc(HUB, 0, ty + (d.bed ? -.02 : .08), h + .048, .04)
+    for (const s of [-1, 1]) {
+      for (const x of [.58, .74]) { disc(TRIM, s * gw * x, hy + .004, -h - .0425, .034, 0x23282c); disc(HEAD, s * gw * x, hy + .004, -h - .044, .026, 0xd8e2e8) }
+      strip(HEAD, [[gw * .47, -h - .043], [gw * .86, -h - .033]], hy - .035, .006, s); strip(TAIL, [[gw * .52, h + .043], [gw * .86, h + .034]], ty + .012, .012, s); strip(HEAD, [[gw * .52, h + .043], [gw * .66, h + .039]], ty - .03, .014, s)
+      disc(HEAD, s * gw * .72, d.sill + .2, -h - .0445, .035, 0xb8c0c4)
+    }
+    for (const z of [-h - .05, h + .047]) { face(PLATE, z, .13, z < 0 ? hy - .215 : ty - .2, z < 0 ? hy - .175 : ty - .155, 0x23407c); face(PLATE, z, .1, z < 0 ? hy - .162 : ty - .137, z < 0 ? hy - .152 : ty - .126, 0x8a3b3b) }
+    const sillAt = (z: number) => d.belt[0] + (d.belt[1] - d.belt[0]) * Math.min(1, Math.max(0, (z / L - d.ws) / (d.rb - d.ws)))
+    for (const door of d.blind ? [d.doors[1]] : [d.doors[1], d.doors[2]]) for (const s of [-1, 1]) { // handles
+      const z = door * L - .2, y = sillAt(z) - .13, x = w(z) * .985; b.box(PAINT, Math.min(s * x, s * (x + .02)), Math.max(s * x, s * (x + .02)), y, y + .022, z - .07, z + .09); b.box(TRIM, Math.min(s * x, s * (x + .006)), Math.max(s * x, s * (x + .006)), y - .016, y + .036, z - .04, z + .06)
+    }
+    const on = (x: number, f: number): P => [x, curve(d.top, f) + .012 - Math.abs(x) * .012, f * L], f0 = d.ws + .012, f1 = d.ws + .034 // wipers
+    for (const x of [-.62, .04]) b.quad(on(x, f0), on(x + .56, f0 + .012), on(x + .56, f0 + .012 + .02 / L), on(x, f0 + .02 / L), TRIM); b.quad(on(-.3, f0), on(-.27, f0), on(-.22, f1 - .01), on(-.25, f1 - .01), TRIM)
+    if (!d.bed) { const y = curve(d.top, d.rr - .03) - .01; b.box(PAINT, -.022, .022, y, y + .06, (d.rr - .06) * L, (d.rr - .025) * L) } // aerial
+    if (d.clad && !d.bed) for (const s of [-1, 1]) { const x = s * d.W * .335; b.box(TRIM, x - .017, x + .017, d.H - .035, d.H + .035, -.02 * L, .3 * L) } // roof rails
+  }
   const mz = (d.ws + .035) * L, my = d.belt[0] + .02
   for (const s of [-1, 1]) {
     const x0 = w(mz) * .9, x1 = w(mz) + .06, x2 = w(mz) + .21
@@ -202,7 +244,7 @@ const SHAPE: Record<string, { L: number; W: number; H: number; belt: number; cab
 }
 
 /** A transit bus with rounded edges; over 15 m it bends, with a bellows and a third axle. */
-function bus(b: B, L: number, fine: boolean) {
+function bus(b: B, L: number, fine: number) {
   const W = 2.6, hw = W / 2, H = 3.15, h = L / 2, r = .5, ra = .57, artic = L > 15
   const axles = artic ? [-h + 2.7, -h + 8.6, h - 3.2] : [-h + 2.4, h - 3.4], joint = -h + 11.2
   const windows: [number, number][] = []
@@ -262,10 +304,10 @@ function bus(b: B, L: number, fine: boolean) {
   b.box(PAINT, -.9, .9, H - .03, H + .17, -h + 2.4, -h + 6.2)
 }
 
-function model(name: string, fine: boolean): BufferGeometry {
+function model(name: string, fine: number): BufferGeometry {
   const b = builder()
   if (name === 'motorcycle') {
-    for (const z of [-.72, .72]) b.wheel(0.001, z, .31, .11, false)
+    for (const z of [-.72, .72]) b.wheel(0.001, z, .31, .11, 0)
     b.box(PAINT, -.16, .16, .62, .86, -.35, .08); b.box(TRIM, -.14, .14, .7, .82, .08, .62); b.box(PAINT, -.13, .13, .66, .76, .62, .9)
     b.box(TRIM, -.17, .17, .26, .6, -.3, .3); b.box(HUB, .17, .25, .28, .38, .1, .85); b.box(HUB, -.05, .05, .3, .95, -.62, -.52)
     b.box(TRIM, -.38, .38, .96, 1.02, -.52, -.46); b.box(PAINT, -.15, .15, .72, .98, -.66, -.44)
@@ -315,16 +357,17 @@ function farModel(): BufferGeometry {
   return b.done()
 }
 
-const FADE = `transformed *= 1. - smoothstep(${FAR - 150}., ${FAR}., distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz));`
+const uReach = { value: FAR }, FADE = `transformed *= 1. - smoothstep(uReach * .83, uReach, distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz));`
 /** `far`: the one instanced distant shape; otherwise the batch of near models. Parked: no lamp is lit. */
 function material(far: boolean) {
   const m = new MeshStandardMaterial({ vertexColors: true, roughness: .35, metalness: .15, side: DoubleSide })
   m.onBeforeCompile = s => {
-    s.vertexShader = `attribute float aPart; varying float vPart; varying vec4 vModel; varying vec3 vDoor;
+    s.uniforms.uReach = uReach
+    s.vertexShader = `uniform float uReach; attribute float aPart; varying float vPart; varying vec4 vModel; varying float vTop; varying vec3 vDoor;
 ${far ? 'attribute vec4 aDim, aCab;' : 'attribute vec3 aDoor;'}\n` + s.vertexShader
-      .replace('#include <color_vertex>', far ? '#include <color_vertex>\nif (aPart > .5) vColor.rgb = color; vPart = aPart; vModel = vec4(0.); vDoor = vec3(99.);' : `#include <color_vertex>
+      .replace('#include <color_vertex>', far ? '#include <color_vertex>\nif (aPart > .5) vColor.rgb = color; vPart = aPart; vTop = 0.; vModel = vec4(0.); vDoor = vec3(99.);' : `#include <color_vertex>
 { vec4 c = getBatchingColor(getIndirectIndex(gl_DrawID)); vColor = vec4(aPart > .5 ? color : c.rgb, 1.); }
-vPart = aPart; vModel = vec4(position, normal.x); vDoor = aDoor;`)
+vPart = aPart; vTop = normal.y; vModel = vec4(position, normal.x); vDoor = aDoor;`)
       .replace('#include <begin_vertex>', far ? `#include <begin_vertex>
 { float belt = abs(aDim.z), zi = position.z, L = aDim.w;
   float z = zi < 1. ? mix(-.5, aCab.x, zi) : zi < 2. ? mix(aCab.x, aCab.y, zi - 1.) : zi < 3. ? mix(aCab.y, aCab.z, zi - 2.) : zi < 4. ? mix(aCab.z, aCab.w, zi - 3.) : mix(aCab.w, .5, zi - 4.);
@@ -336,15 +379,21 @@ vPart = aPart; vModel = vec4(position, normal.x); vDoor = aDoor;`)
 ${FADE}` : '#include <begin_vertex>')
     // share() only knows instances; the batch has to say where its vertices are
     if (!far) s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvDay = (modelMatrix * (batchingMatrix * vec4(transformed, 1.))).xyz;')
-    s.fragmentShader = 'varying float vPart; varying vec4 vModel; varying vec3 vDoor;\n' + s.fragmentShader
+    s.fragmentShader = 'varying float vPart, vTop; varying vec4 vModel; varying vec3 vDoor;\n' + s.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
 if (vPart < .5 && abs(vModel.w) > .6 && vDoor.x < 50. && vModel.y > .42 && vModel.y < 1.25) {   // door gaps
   float d = min(abs(vModel.z - vDoor.x), min(abs(vModel.z - vDoor.y), abs(vModel.z - vDoor.z))), px = max(fwidth(vModel.z), 1e-4);
   diffuseColor.rgb *= 1. - .75 * (1. - smoothstep(.004, .004 + px, d)) * min(1., .014 / px);
-}`)
+}
+if (vPart < .5 && vDoor.x < 50. && vTop > .55 && vModel.z < vDoor.x - .12) { // and round the bonnet
+  float x = abs(vModel.x), d = min(abs(x - .7), abs(vModel.z - vDoor.x + .3)), px = max(max(fwidth(x), fwidth(vModel.z)), 1e-4); if (x < .71 && vModel.z < vDoor.x - .28) diffuseColor.rgb *= 1. - .6 * (1. - smoothstep(.003, .003 + px, d)) * min(1., .01 / px);
+}
+{ float near = 1. - smoothstep(12., 25., distance(vDay, cameraPosition)), low = 1. - smoothstep(.2, .75, vModel.y); // road dust along the sills and wheels
+  if (near > 0. && vDoor.x < 50. && low > 0.) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.16, .15, .135), near * low * (vPart > .5 ? .35 : 1.) * (.1 + .35 * smoothstep(.4, .9, wear(vModel.zy * 1.7 + vDay.xx).x))); }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 float isGlass = step(.5, vPart) * step(vPart, 1.5), isPaint = step(vPart, .5);
 roughnessFactor = isGlass > .5 ? .06 : isPaint > .5 ? .26 : vPart > 5.5 ? .35 : .75;`)
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nif (vPart > 1.5 && vPart < 2.5) material.specularColorBlended *= .3; // black rubber and plastic')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 { vec3 wn = inverseTransformDirection(normal, viewMatrix), wv = normalize(vDay - cameraPosition), rv = reflect(wv, wn);
   float fres = pow(1. - clamp(dot(-wv, wn), 0., 1.), 3.);
@@ -375,7 +424,8 @@ function shadowMaterial() {
 interface Car { tile: string; kind: number; model: number; x: number; y: number; z: number; colour: Color; near: Float32Array; far: Float32Array; shadow: Float32Array; dim: number[]; cab: number[] }
 
 const make: LayerFactory = async ctx => {
-  const cells = new Map<string, Car[]>(), mine = new Map<string, string[]>()   // cell -> cars, tile -> its cells
+  type Block = { list: Car[]; box: number[] }
+  const cells = new Map<string, Block>(), mine = new Map<string, string[]>()   // cell -> cars, tile -> its cells
   const m = new Matrix4(), e = new Euler(0, 0, 0, 'YXZ'), q = new Quaternion(), v = new Vector3(), s = new Vector3(), size = new Vector3()
   const source = await parts('cars', FAR + 300, head => {
     const off = offsets(head), u = head.units as any, kinds: string[] = u.kind, scale = head.scale as number, yscale = head.yscale as number, pad = head.off as number
@@ -395,16 +445,17 @@ const make: LayerFactory = async ctx => {
             model: artic ? kinds.length : kind, near: mat(1, H / shape.H, L / (artic ? 18 : shape.L)), far: mat(1, 1, 1), shadow: mat(shape.W * (moto ? .8 : 1.3), H, L * 1.2, .045),
             dim: [shape.W, H, name === 'truck' ? -shape.belt : shape.belt, L], cab: name === 'bus' ? [-.49, -.485, .49, .495] : name === 'truck' ? [-.49, -.47, .49, .5] : shape.cab,
           }
-          const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`; let list = cells.get(key); if (!list) cells.set(key, list = [])
-          list.push(car); keys.add(key)
+          const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`; let b = cells.get(key); if (!b) cells.set(key, b = { list: [], box: [1e9, 1e9, 1e9, -1e9, -1e9, -1e9] })
+          const r = L * .55; [x - r, y - .5, z - r].forEach((v, k) => { b.box[k] = Math.min(b.box[k], v) }); [x + r, y + H + .3, z + r].forEach((v, k) => { b.box[k + 3] = Math.max(b.box[k + 3], v) }) // it is not made smaller when a tile goes
+          b.list.push(car); keys.add(key)
           if (i % 300 === 299) yield
         }
         mine.set(t.name, [...keys])
       },
       drop(t: Tile) {
         for (const key of mine.get(t.name) ?? []) {
-          const rest = cells.get(key)?.filter(c => c.tile !== t.name)
-          if (rest?.length) cells.set(key, rest); else cells.delete(key)
+          const b = cells.get(key); if (b && (b.list = b.list.filter(c => c.tile !== t.name)).length) continue
+          cells.delete(key)
         }
         mine.delete(t.name)
       },
@@ -416,8 +467,8 @@ const make: LayerFactory = async ctx => {
     mesh.count = 0; mesh.visible = false; mesh.frustumCulled = false; ctx.scene.add(mesh); return mesh
   }
   const attr = (g: BufferGeometry, name: string, n: number, k: number) => { const a = new InstancedBufferAttribute(new Float32Array(n * k), k); a.setUsage(DynamicDrawUsage); g.setAttribute(name, a); return a }
-  // every near model, close and middle distance, in one batch: one draw call
-  const models = names.map(n => [model(n, true), model(n, false)])
+  // every near model, at arm's length, close and in the middle distance, in one batch: one draw call
+  const models = names.map(n => [model(n, 2), model(n, 1), model(n, 0)])
   const batch = new BatchedMesh(SLOTS, models.flat().reduce((n, g) => n + g.attributes.position.count, 0), 0, material(false))
   const ids = models.map(pair => pair.map(g => batch.addGeometry(g)))
   for (let i = 0; i < SLOTS; i++) { batch.addInstance(ids[0][0]); batch.setColorAt(i, rgba); batch.setVisibleAt(i, false) }
@@ -433,29 +484,32 @@ const make: LayerFactory = async ctx => {
   for (let a = -span; a <= span; a++) for (let b = -span; b <= span; b++) around.push([a, b])
   around.sort((a, b) => a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1])
   const frustum = new Frustum(), sphere = new Sphere(), vp = new Matrix4(), lastP = new Vector3(1e9, 0, 0), lastQ = new Quaternion()
-  let lastFov = 0
+  let lastFov = 0, lastKey = '', heard = -1
   return {
     name: 'cars',
     busy: source.busy,
     update(_dt, camera) {
-      const cam = camera as PerspectiveCamera, p = cam.position, lens = cam.fov * cam.aspect, changed = source.update(camera)
-      if (!changed && p.distanceTo(lastP) < 3 && Math.abs(cam.quaternion.dot(lastQ)) > .9995 && lens === lastFov) return   // refill only when the view has moved
-      lastP.copy(p); lastQ.copy(cam.quaternion); lastFov = lens
+      const cam = camera as PerspectiveCamera, p = cam.position, lens = cam.fov * cam.aspect, changed = source.update(camera), k = quality.range, reach = uReach.value = FAR * k
       frustum.setFromProjectionMatrix(vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), cam.coordinateSystem, cam.reversedDepth)
+      const ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL), list: Block[] = []; let key = ''
+      // 25 m of slack, so turning a little before the next refill shows nothing missing. Asked every frame: hidden() forgets what nobody asks for
+      for (const [a, b] of around) {
+        const c = cells.get(`${ci + a},${cj + b}`); if (!c) continue; const [x0, y0, z0, x1, y1, z1] = c.box
+        sphere.center.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); sphere.radius = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 25
+        const d = Math.hypot(Math.max(x0 - p.x, 0, p.x - x1), Math.max(y0 - p.y, 0, p.y - y1), Math.max(z0 - p.z, 0, p.z - z1)); if (d > reach || !frustum.intersectsSphere(sphere) || d > 30 && hidden(ctx, `cars ${ci + a},${cj + b}`, c.box)) continue
+        list.push(c); key += `${ci + a},${cj + b} `
+      }
+      if (!changed && key === lastKey && heard === news() && p.distanceTo(lastP) < 3 && Math.abs(cam.quaternion.dot(lastQ)) > .9995 && lens === lastFov) return   // refill only when something else is seen
+      lastP.copy(p); lastQ.copy(cam.quaternion); lastFov = lens; lastKey = key; heard = news()
       const before = used; used = 0
       far.mesh.count = shadows.count = 0
-      const ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL)
-      // 25 m of slack, so turning a little before the next refill shows nothing missing
-      for (const [a, b] of around) {
-        const list = cells.get(`${ci + a},${cj + b}`); if (!list) continue
-        sphere.center.set((ci + a + .5) * CELL, list[0].y, (cj + b + .5) * CELL); sphere.radius = CELL * .75 + 40
-        if (!frustum.intersectsSphere(sphere)) continue
-        for (const c of list) {
+      for (const { list: some } of list) {
+        for (const c of some) {
           sphere.center.set(c.x, c.y + 1, c.z); sphere.radius = 25
-          const dist = p.distanceTo(sphere.center); if (dist > FAR || !frustum.intersectsSphere(sphere)) continue
-          if (dist < NEAR && used < SLOTS) {
+          const dist = p.distanceTo(sphere.center); if (dist > reach || !frustum.intersectsSphere(sphere)) continue
+          if (dist < NEAR * k && used < SLOTS) {
             const i = used++
-            batch.setGeometryIdAt(i, ids[c.model][dist < CLOSE ? 0 : 1]); batch.setMatrixAt(i, m.fromArray(c.near)); batch.setVisibleAt(i, true)
+            batch.setGeometryIdAt(i, ids[c.model][dist < HERO ? 0 : dist < CLOSE * k ? 1 : 2]); batch.setMatrixAt(i, m.fromArray(c.near)); batch.setVisibleAt(i, true)
             batch.setColorAt(i, rgba.set(c.colour.r, c.colour.g, c.colour.b, 1))
           } else if (kinds[c.kind] !== 'motorcycle' && far.mesh.count < MOST) {
             const i = far.mesh.count++

@@ -5,7 +5,9 @@ from scipy.spatial import cKDTree
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, SRC, parse, world
-from pipeline.streets.pack import Ground, vectors, surfaces, polygons, parts, drape, MAIN, HALF, U
+from pipeline.streets.pack import Ground, Lift, vectors, polygons, parts, drape, pits, area, MAIN, HALF, KERB, U
+from pipeline.streets.ways import of
+from pipeline.furniture.towns import records
 
 SCALE = 0.002
 KINDS = ['manhole', 'manhole_square', 'drain', 'valve', 'box_concrete', 'box_steel', 'vault', 'patch']
@@ -19,14 +21,13 @@ REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('sx', 'i1'), ('sn', '
 REACH = 3.0                                                          # a catch basin this close to a kerb belongs on it
 
 class Surface:
-    """What is drawn: the terrain mesh, streets' sidewalk (+0.15) and asphalt fill (+0.012) triangles."""
-    def __init__(s, G, walk, fill):
-        edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); s.G = G; s.layers = []
-        for geom, lift, tol in ((fill, .012, .008), (walk, .15, .03)):    # the later one wins
-            part = geom.intersection(edge)
-            if part.area < 1: continue
-            T = drape(G, part, tol)
-            s.layers.append((T, G(T.reshape(-1, 2)).reshape(-1, 3)+lift, shapely.STRtree(shapely.polygons(T))))
+    """What is drawn: the terrain mesh, and the triangles pipeline.streets lays on it: aprons and the sidewalk with its ramps, grass strip and cycle track."""
+    def __init__(s, src, G, W):
+        edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); s.G = G; s.layers = []; lift = Lift(W.low); own = lambda g: area(g.intersection(edge))
+        walk = [own(g) for g in (W.paved.difference(pits(src, W)), W.boulevard, W.track)]
+        for geom, up, tol in [(own(W.apron), .015, .03), *[(g.difference(lift.near), KERB, .05) for g in walk], *[(g.intersection(lift.near), lift, .03) for g in walk]]:    # the later one wins
+            T = drape(G, geom, tol)
+            if len(T): p = T.reshape(-1, 2); s.layers.append((T, (G(p)+(up(p) if callable(up) else up)).reshape(-1, 3), shapely.STRtree(shapely.polygons(T))))
     def __call__(s, xy):
         h = s.G(xy)
         for T, z, tree in s.layers:
@@ -39,9 +40,8 @@ def compass(d): return np.degrees(np.arctan2(d[..., 0], d[..., 1])) % 360
 
 class Tile:
     def __init__(s, src):
-        s.src = src; s.e0, s.n0 = parse(src); s.load, r = vectors(src)
-        road, s.closed, s.walk = surfaces(s.load, r)
-        s.G = Ground(src); s.surface = Surface(s.G, s.walk, s.closed.difference(road.buffer(.02)))
+        s.src = src; s.e0, s.n0 = parse(src); W = of(src); s.closed, s.walk = W.closed, W.walk; s.load = records(vectors(src)[0], W.closed)
+        s.G = Ground(src); s.surface = Surface(src, s.G, W)
         a = s.load('osm_roads'); a = a[~a.is_tunnel.astype(str).eq('True') & ~a.is_under_construction.astype(str).eq('True')]
         a = a[a['class'].isin([*HALF, 'service'])]; s.roads = a.reset_index(drop=True)
         bridge = a[a.is_bridge.astype(str).eq('True')]
@@ -62,13 +62,16 @@ class Tile:
         g = s.load(name); xy = shapely.get_coordinates(g.geometry); m = s.mine(xy); return xy[m], g[m]
     def kerb(s, xy):
         """For each point: distance to the nearest kerb, nearest point on it, unit tangent, unit normal towards the road."""
+        if not len(s.seg): return np.full(len(xy), np.inf), xy, np.tile([1., 0], (len(xy), 1)), np.tile([0, 1.], (len(xy), 1))
         p = shapely.points(xy); i = s.kerbtree.nearest(p); q = shapely.get_coordinates(shapely.shortest_line(p, s.kerbs[i])).reshape(-1, 2, 2)[:, 1]
         t = s.seg[i, 1]-s.seg[i, 0]; t /= np.linalg.norm(t, axis=1)[:, None]; n = np.c_[-t[:, 1], t[:, 0]]
         n[shapely.contains_xy(s.walk, *(q+n*.08).T)] *= -1
         return np.hypot(*(q-xy).T), q, t, n
     def along(s, xy):
         """Compass bearing of the nearest road at each point."""
-        lines = s.roads.geometry.values; i = shapely.STRtree(lines).nearest(shapely.points(xy))
+        lines = s.roads.geometry.values
+        if not len(lines): return np.zeros(len(xy))
+        i = shapely.STRtree(lines).nearest(shapely.points(xy))
         d = shapely.line_locate_point(lines[i], shapely.points(xy))
         a, b = (shapely.get_coordinates(shapely.line_interpolate_point(lines[i], np.maximum(d+k, 0))) for k in (-2, 2))
         return compass(b-a)
@@ -89,9 +92,9 @@ def items(t):
     types = np.array([SEWER.index(v) if v in SEWER else 0 for v in g['type']]); head = t.along(xy)
     for m, kind in ((~square, 'manhole'), (square, 'manhole_square')): add(xy[m], kind, head[m], types[m])
 
-    xy, _ = t.points('city_sewer_catch_basins'); d, q, tan, n = t.kerb(xy); on = d <= REACH
+    xy, g = t.points('city_sewer_catch_basins'); d, q, tan, n = t.kerb(xy); on = d <= REACH; k = on | g.real.to_numpy(bool); xy, on, q, tan, n = (v[k] for v in (xy, on, q, tan, n))      # filled in only where there is a kerb
     add(np.where(on[:, None], q+n*.265, xy), 'drain', np.where(on, compass(tan), t.along(xy)))
-    for it, k, tt in zip(out[-len(xy):], on, tan):
+    for it, k, tt in zip(out[len(out)-len(xy):], on, tan):
         if k: it['slide'] = tt; it['side'] = 'road'
 
     def boxes(name, kinds):

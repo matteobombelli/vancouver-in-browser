@@ -11,12 +11,12 @@ from pipeline.common.grid import WORK
 ROOT = Path(__file__).parents[2]; RAW = ROOT/'data/raw/textures'; OUT = ROOT/'viewer/public/tiles/materials'; TS = ROOT/'viewer/src/core/surfaces.ts'; TMP = WORK/'M1'
 N, GROUP, LUM = 512, 8, np.array([.2126, .7152, .0722])
 # name: (source, metres one tile covers, computed stand-in until the pictures are here, what for, options)
-#   options: flat = widest blotch kept (share of the tile), con = contrast of the brightness, tint = how much colour variation stays, bump = slope gain, rough = its roughness (the pictures' own is often wrong: grass .26 shone like wet glass; left out = the picture's)
+#   options: flat = widest blotch kept (share of the tile), con = contrast of the brightness, tint = how much colour variation stays, bump = slope gain, mortar = how much lighter the joints of brickwork get, rough = its roughness (the pictures' own is often wrong: grass .26 shone like wet glass; left out = the picture's)
 M = {
  # the first twelve keep their old numbers
  'asphalt': ('asphalt_01', 2.1, 'asphalt', 'road laid in the last ten years: fine, even', dict(flat=.06, con=1.35, tint=.4, rough=0.88)),
  'concrete': ('brushed_concrete_2', 2.5, 'concrete', 'plain cast concrete without joints: kerbs, steps, planters, plazas', dict(flat=.05, con=.8, bump=.7, rough=0.85)),
- 'brick': ('brick_wall_006', 2.93, 'brick', 'common red brick, 75 mm courses, old', dict(flat=.12, tint=.8, rough=0.9)),
+ 'brick': ('brick_wall_006', 2.93, 'brick', 'common red brick, 75 mm courses, old', dict(mortar=1.7, flat=.12, tint=.8, rough=0.9)),
  'stone': ('sandstone_blocks_08', 3., 'stone', 'smooth sandstone or terracotta blocks, 600 mm courses', dict(flat=.2, con=1.3, rough=0.82)),
  'stucco': ('white_stucco_02', 1.8, 'stucco', 'smooth or sand-finished stucco', dict(flat=.07, con=1.1, rough=0.9)),
  'gravel': ('pebble_ground_01', 1.5, 'gravel', 'gravel path or drive', dict(flat=.08, con=1.2, tint=.7, rough=0.92)),
@@ -31,8 +31,8 @@ M = {
  'sidewalk': ('brushed_concrete_04', 2., 'concrete', 'broomed concrete, strokes along u; draw the joints yourself', dict(flat=.07, con=1.25, rough=0.88)),
  'cast': ('concrete_wall_009', 1.8, 'concrete', 'clean cast wall with form lines every 600 mm', dict(flat=.1, con=1.2, rough=0.82)),
  'weathered': ('concrete_wall_006', 2.7, 'concrete', 'old cast wall: pits, tie holes, rust', dict(flat=.08, tint=.6, rough=0.86)),
- 'brick_brown': ('factory_brick', 1.2, 'brick', 'even brown or buff brick, 75 mm courses', dict(flat=.12, tint=.7, rough=0.88)),
- 'brick_dark': ('brick_wall_001', 1.05, 'brick', 'clinker brick, every one different', dict(flat=.15, tint=.6, con=.8, rough=0.9)),
+ 'brick_brown': ('factory_brick', 1.2, 'brick', 'even brown or buff brick, 75 mm courses', dict(mortar=1.5, flat=.12, tint=.7, rough=0.88)),
+ 'brick_dark': ('brick_wall_001', 1.05, 'brick', 'clinker brick, every one different', dict(mortar=1.5, flat=.15, tint=.6, con=.8, rough=0.9)),
  'brick_painted': ('painted_brick', 1.65, 'brick', 'brick under old paint', dict(flat=.12, tint=.25, rough=0.86)),
  'granite': ('granite_tile', 2.3, 'stone', 'cut granite slabs, 460 mm: bases, plazas', dict(flat=.12, con=1.2, rough=0.6)),
  'rockface': ('granite_wall', 3.4, 'stone', 'rock-faced blocks: bases of old buildings', dict(flat=.12, tint=.6, rough=0.88)),
@@ -48,7 +48,7 @@ M = {
  'mulch': ('wood_chip_path', 1.6, 'soil', 'bark mulch, chip paths, planting beds', dict(flat=.09, tint=.6, rough=0.93)),
  'leaves': ('forest_leaves_02', 3., 'soil', 'forest floor: leaves, twigs, moss', dict(flat=.09, tint=.8, rough=0.93)),
  'sand': ('damp_beach_sand', 2., 'concrete', 'beach sand', dict(flat=.07, con=1.5, rough=0.95)),
- 'rock': ('rock_wall_08', 3., 'stone', 'bare rock, riprap, cliffs', dict(flat=.12, rough=0.88)),
+ 'rock': ('rock_face_03', 2.7, 'stone', 'natural rock in a neutral grey: cliffs, riprap, sea stacks', dict(flat=.3, con=1.25, tint=.2, rough=.9)),
  'rubble': ('stone_wall', 2., 'stone', 'fieldstone wall: gardens, old foundations', dict(flat=.15, tint=.8, rough=0.88)),
  'floor': ('wood_floor', 1.7, 'wood', 'indoor: oak floor, boards along v, 190 mm', dict(flat=.15)),
  'oak': ('oak_wood_planks', 1.2, 'wood', 'indoor: clear wood, grain along u: doors, tables, counters', dict(flat=.2)),
@@ -61,6 +61,7 @@ M = {
  'bark_fir': ('pine_bark', 1.8, 'wood', 'Douglas fir and pine, up = +v', dict(flat=.12, tint=.7, rough=0.92)),
  'bark_cedar': ('japanese_cedar_bark', 1.2, 'wood', 'red cedar and other stringy bark', dict(flat=.12, tint=.6, rough=0.92)),
  'bark_smooth': ('trident_maple_bark', 1.6, 'wood', 'maple, cherry and other street trees', dict(flat=.12, tint=.6, rough=0.9)),
+ 'rock_mossy': ('mossy_rock', 3., 'stone', 'rock under moss and lichen: forest, shaded cliffs', dict(flat=.2, tint=.9, rough=.93)),
  'wear': ('synth_wear', 8., 'concrete', 'not a material: read it with wear() and runs()', {}),
 }
 
@@ -80,10 +81,11 @@ def pic(s, name, mode):
 def half(a): k = a.shape[0]//N; return a.reshape(N, k, N, k, *a.shape[2:]).mean((1, 3))
 def blur(a, s): return gaussian_filter(a, (s, s, 0)[:a.ndim], mode='wrap')
 
-def photo(s, flat=.12, con=1., tint=1., bump=1., **_):
+def photo(s, flat=.12, con=1., tint=1., bump=1., mortar=0, **_):
     c, n, arm = lin(pic(s, 'color', 'RGB')), pic(s, 'normal', 'RGB'), pic(s, 'arm', 'RGB')
     ao = arm[..., 0]/255 if arm is not None else (a/255 if (a := pic(s, 'ao', 'L')) is not None else np.ones(c.shape[:2]))
     r = arm[..., 1]/255 if arm is not None else pic(s, 'rough', 'L')/255
+    if mortar: q = 1-c.min(2)/np.maximum(c.max(2), 1e-4); lo, hi = np.quantile(q, (.08, .35)); c = c*(1+(mortar-1)*np.clip((hi-q)/(hi-lo), 0, 1))[..., None]; ao = ao*.5+.5    # joints are the greyest part
     c = half(c*(.45+.55*ao)[..., None]); c = c/np.maximum(blur(c, flat*N), 1e-4); y = c@LUM
     c = (c/np.maximum(y, 1e-4)[..., None])**tint*(y/y.mean())[..., None]**con
     n = n/127.5-1; slope = half(-n[..., :2]/np.maximum(n[..., 2:], .25))*bump
@@ -105,8 +107,8 @@ def synth_siding():
     row, f = course(12); x = (np.arange(N)+.5)/N; q = rng.random((12, 4)); grain = cloud(3, 90, 1.2, 11)-.5; fine = cloud(16, 220, 1., 12)-.5
     butt = np.abs((x[None]-q[row, 0]+.5) % 1-.5)*1.5 < .0022                                     # one end joint a board
     shadow = np.clip((f-.88)/.05, 0, 1); lip = np.clip((.05-f)/.05, 0, 1)                          # the board above throws its shadow on the top of this one
-    b = (1+.05*(q[row, 1]-.5)+.09*grain+.07*fine)*(1-.5*shadow)*(1-.22*lip)*(1-.4*butt)*(1-.05*(cloud(5, 5, 1.6, 13) > .8))
-    h = .011*(1-f)+.0009*grain+.0006*fine-.002*butt
+    b = (1+.04*(q[row, 1]-.5)+.035*grain+.025*fine)*(1-.5*shadow)*(1-.22*lip)*(1-.25*butt)*(1-.05*(cloud(5, 5, 1.6, 13) > .8))
+    h = .011*(1-f)+.0003*grain+.0002*fine-.001*butt
     s = from_height(blur(h, .6), 1.5); s[..., 1] = np.clip(s[..., 1], -.6, .9)
     return grey(b), s, .62+.12*grain+.1*shadow
 
@@ -139,6 +141,7 @@ def bake(name):
     s, metres, _, _, o = M[name]; c, slope, r = SYNTH[s]() if s in SYNTH else photo(s, **o)
     if name != 'wear': c = np.minimum(c, 2-.5/np.maximum(c, 1.5)**2); c = c/c.mean((0, 1))   # bright grains: bend instead of clipping
     if name != 'wear': r = np.full((N, N), o.get('rough', r.mean()))
+    if not (np.isfinite(c).all() and np.isfinite(slope).all()): raise ValueError(f'{name}: holes in the picture')
     top = 1. if name == 'wear' else float(np.clip(np.quantile(np.abs(slope), .995), .08, 1.2))
     u8 = lambda a: np.clip(a*255+.5, 0, 255).astype('u1'); sl = u8(slope/top*.5+.5)
     return name, np.dstack([u8(c/2), u8(r)]), np.dstack([sl[..., 0]]*3+[sl[..., 1]]), top, float((c@LUM).std())

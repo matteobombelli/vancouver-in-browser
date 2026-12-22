@@ -1,5 +1,5 @@
 """The laser scan in small pieces: data/work/scan/E_N.npy, one per 500 m leaf, 12 bytes a point. Everything reads the scan through read().
-usage: python -m pipeline.common.scan [SRC ...]   (splits the named source tiles, or every city tile not done yet, straight from the zip)"""
+usage: python -m pipeline.common.scan [SRC ...]   (splits the named source tiles, or every tile not done yet, the city's straight from the zip)"""
 import sys, io, os, re, time, zipfile, numpy as np, laspy, shapely
 from types import SimpleNamespace
 from .grid import RAW, WORK, SRC, LEAF, parse, leaves
@@ -8,7 +8,12 @@ REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('i', '<u2'), ('c', 'u
 FIELD = dict(classification='c', label='lab', intensity='i', return_number='rn', number_of_returns='nr')
 
 def city():
-    """Every source tile that touches the city, the ones the scan covers."""
+    """Every source tile that is built: the City of Vancouver, UBC, North Vancouver and Richmond (common/region.json). Of the city alone: inside()."""
+    from .region import region
+    return region()
+
+def inside():
+    """Every source tile that touches the City of Vancouver, the ones its scan covers."""
     import geopandas as gpd
     b = gpd.read_parquet(WORK/'vec/city_city_boundary.parquet').union_all().buffer(100); shapely.prepare(b)
     have = sorted(set(re.findall(r'\d{6}_\d{7}', ' '.join(zipfile.ZipFile(ZIP).namelist()))))

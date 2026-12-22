@@ -10,6 +10,7 @@ from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter, maximum_filter
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, parse, lock
+from pipeline.ground.paint import C
 from pipeline.streets.ways import of
 from pipeline.trees.build import woods
 from pipeline.trees.detect import vec
@@ -25,7 +26,7 @@ def raster(geoms, e0, n0, touched=False):
 def forbidden(src, fp):
     """Everything drawn that no blade may stand on (map geometry, before the margin)."""
     W = of(src); e0, n0 = parse(src); water = vec('osm_water', shapely.box(e0, n0, e0+SRC, n0+SRC)); water = water[water.geom_type.str.contains('Polygon')]
-    return [W.closed, W.lanes, W.service, W.apron, W.path, W.bike, W.gravel, W.board, W.trail, W.side, W.paved, W.track, W.plaza, W.shoulder, *[l.buffer(w) for l, w in W.steps], *water.geometry, *fp], W.boulevard
+    return [W.closed, W.lanes, W.service, W.apron, W.path, W.bike, W.gravel, W.board, W.trail, W.side, W.paved, W.low, W.curb, W.drive, W.track, W.plaza, W.shoulder, *[l.buffer(w) for l, w in W.steps], *water.geometry, *fp], W.boulevard
 
 def pack(src):
     e0, n0 = parse(src)
@@ -40,7 +41,13 @@ def pack(src):
     verge, wood = raster(boulevard, e0, n0), raster(woods(src), e0, n0)
     free = ~bare.reshape(N, 2, N, 2).any((1, 3)) | verge | wood
     if lawn is not None: free |= lawn
-    free &= ~raster(shapely.buffer(np.asarray([g for g in bad if g is not None and not g.is_empty], object), MARGIN, quad_segs=4), e0, n0, touched=True)
+    # the ground as it is drawn has the last word
+    drawn = WORK/'G3/class'/f'{src}.png'; cls = np.asarray(Image.open(drawn)) if drawn.exists() else None
+    quarter = lambda *names: np.isin(cls, [C[n] for n in names]).reshape(N, 2, N, 2)
+    if cls is None: free &= ~raster(shapely.buffer(np.asarray([g for g in bad if g is not None and not g.is_empty], object), MARGIN, quad_segs=4), e0, n0, touched=True)
+    # the viewer cuts the blades along the same picture's edges (GROWS in layers-lib/grass/material.ts), so here a cell counts if any quarter of it may have some.
+    # Where the gardens are laid out (pipeline/yards) their beds have plants of their own
+    else: free = quarter('yard', 'grass', 'boulevard', 'lawn', 'rough', 'wood', *(['bed'] if lawn is None else [])).any((1, 3)) & ~raster(fp, e0, n0) | wood & quarter('dirt', 'mulch').any((1, 3))
 
     # colour of the ground, grain smoothed away, 7 of them
     half = lambda a: a.reshape(N, 2, N, 2).mean((1, 3))
@@ -55,7 +62,7 @@ def pack(src):
     colours = np.array(pal.getpalette()[:21]).reshape(-1, 3)
 
     level = np.ones((N, N), 'u1')
-    planting = veg & (G < 102); level[planting.reshape(N, 2, N, 2).sum((1, 3)) >= 2] = 3
+    planting = quarter('wood', 'bed') if cls is not None else (veg & (G < 102)).reshape(N, 2, N, 2); level[planting.sum((1, 3)) >= 2] = 3
     def areas(name, classes):
         g = gpd.read_parquet(WORK/'vec'/f'{name}.parquet'); g = g[g['class'].isin(classes) & g.intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))]
         return raster(g.geometry[g.geom_type.str.contains('Polygon')].make_valid().values, e0, n0)

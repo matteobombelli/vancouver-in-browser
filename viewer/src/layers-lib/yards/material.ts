@@ -1,6 +1,6 @@
 // The five shapes of a garden. Fences are thin boxes: the shader works out where the line of sight meets boards, pickets, rails and posts inside the box,
 // and how much of the pixel they cover, so ten triangles hold every picket at any distance. Hedges and bushes are a solid leafy lump with cards of leaves on it.
-import { BoxGeometry, BufferAttribute, CustomBlending, CylinderGeometry, DoubleSide, FrontSide, InstancedBufferAttribute, InstancedBufferGeometry, MeshDepthMaterial, MeshStandardMaterial, OneFactor, ZeroFactor, type BufferGeometry, type IUniform, type Material } from 'three'
+import { BoxGeometry, BufferAttribute, CylinderGeometry, DoubleSide, FrontSide, InstancedBufferAttribute, InstancedBufferGeometry, MeshDepthMaterial, MeshStandardMaterial, type BufferGeometry, type IUniform, type Material } from 'three'
 import { day, share } from '../../core/day'
 import { SIZE, type Part } from './data'
 import { SPRAY as S } from './leaves'
@@ -39,9 +39,9 @@ float yHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33);
 float yNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(yHash(i), yHash(i + vec2(1, 0)), f.x), mix(yHash(i + vec2(0, 1)), yHash(i + 1.), f.x), f.y); }
 `
 const VERT = HASH + /* glsl */`
-uniform float uDayTime; uniform vec3 uYardEye;
+uniform float uDayTime; uniform vec4 uYardEye;                             // w = 1 / quality.range: on a weak machine everything counts as farther away
 /** things sink away before they are too small to see; the shadow pass has another camera, so the eye is a uniform */
-float yShown(vec3 at, float reach) { return 1. - smoothstep(reach * .72, reach, distance(uYardEye, at)); }
+float yShown(vec3 at, float reach) { return 1. - smoothstep(reach * .72, reach, distance(uYardEye.xyz, at) * uYardEye.w); }
 vec2 yWind(vec2 at, float ph) { float gust = yNoise(at * .12 - uDayTime * vec2(.35, .2)); return vec2(1., .6) * gust * (.012 + .016 * sin(uDayTime * 2.1 + ph * 6.3 + at.x * .7)); }
 `
 // ---- fences ----------------------------------------------------------------------------------------------------------------------
@@ -52,7 +52,7 @@ void yard(out vec3 P, out vec3 N) {
   float L = max(length(a1.xz), .01), flags = floor(a1.w / 16.), kind = a1.w - flags * 16., s = yShown(a0.xyz, 250.), sink = (1. - s) * (a0.w + .3); vec2 d = a1.xz / L;
   float ea = mod(floor(flags / 2.), 2.), eb = floor(flags / 4.);
   vL = vec3(position.x < .5 ? -.055 * ea : L + .055 * eb, mix(-.15, a0.w + .1, position.y), position.z * .13);
-  vec3 e = uYardEye - a0.xyz; float du = dot(e.xz, d); vEyeL = vec3(du, e.y - a1.y / L * du + sink, dot(e.xz, vec2(-d.y, d.x)));
+  vec3 e = uYardEye.xyz - a0.xyz; float du = dot(e.xz, d); vEyeL = vec3(du, e.y - a1.y / L * du + sink, dot(e.xz, vec2(-d.y, d.x)));
   P = a0.xyz + vec3(d.x, 0., d.y) * vL.x + vec3(0., vL.y - sink + a1.y / L * vL.x, 0.) + vec3(-d.y, 0., d.x) * vL.z;
   vF = vec4(L, a0.w, kind, mod(flags, 2.)); vC = a2; vDir = vec3(d, a1.y / L);
   N = vec3(d.x * normal.x - d.y * normal.z, normal.y, d.y * normal.x + d.x * normal.z); if (s <= 0.) P = vec3(0);
@@ -184,12 +184,14 @@ vec3 yBlock() {
 `
 // ---- the solid middle of hedges and bushes ---------------------------------------------------------------------------------------
 const GREENS = /* glsl */`
+/** No shears cut a hedge with a ruler: how far its top is off, in metres. */
+float yTop(vec2 at, float h) { return ((yNoise(at * .45) - .5) * .2 + (yNoise(at * 1.7 + 9.) - .5) * .1) * min(h, 1.6) * .8; }
 /** Leaf colour of each kind (young, old), linear: plants 0-14 as PLANTS in pack.py, hedges 32-36 as HEDGES. */
 void yGreen(int k, float s, out vec3 a, out vec3 b) {
-  a = vec3(.075, .15, .028); b = vec3(.032, .082, .016);
+  a = vec3(.055, .108, .027); b = vec3(.024, .058, .015);
   if (k == 0) { a = vec3(.085, .165, .035); b = vec3(.042, .098, .022); }
   else if (k == 1) { a = vec3(.055, .11, .026); b = vec3(.02, .055, .014); }
-  else if (k == 2 || k == 34) { a = vec3(.08, .14, .03); b = vec3(.032, .072, .015); }
+  else if (k == 2 || k == 34) { a = vec3(.056, .1, .026); b = vec3(.024, .053, .014); }
   else if (k == 3) { a = vec3(.13, .165, .11); b = vec3(.08, .105, .068); }
   else if (k == 4) { a = s < .3 ? vec3(.2, .075, .05) : s < .65 ? vec3(.24, .23, .085) : vec3(.12, .175, .055); b = a * .55; }
   else if (k == 5) { a = vec3(.075, .165, .035); b = vec3(.035, .09, .018); }
@@ -198,9 +200,10 @@ void yGreen(int k, float s, out vec3 a, out vec3 b) {
   else if (k == 9) { a = vec3(.085, .12, .04); b = vec3(.045, .07, .022); }
   else if (k == 11) { a = vec3(.06, .12, .06); b = vec3(.028, .066, .036); }
   else if (k == 12) { a = s < .3 ? vec3(.11, .06, .07) : vec3(.095, .2, .035); b = a * .5; }
-  else if (k == 13 || k == 33) { a = vec3(.075, .135, .024); b = vec3(.024, .06, .012); }
-  else if (k == 32) { a = vec3(.075, .155, .022); b = vec3(.022, .068, .012); }
-  else if (k == 35) { a = vec3(.085, .145, .032); b = vec3(.034, .078, .018); }
+  else if (k == 13 || k == 33) { a = vec3(.052, .096, .023); b = vec3(.019, .045, .012); }
+  else if (k == 32) { a = vec3(.05, .104, .022); b = vec3(.017, .048, .012); }
+  else if (k == 35) { a = vec3(.062, .105, .03); b = vec3(.026, .056, .017); }
+  a = mix(a, vec3(dot(a, vec3(.3, .6, .1))), .2); b = mix(b, vec3(dot(b, vec3(.3, .6, .1))), .15);
 }
 `
 const LUMP_V = VERT + GREENS + /* glsl */`
@@ -209,15 +212,15 @@ varying vec3 vNl; flat varying vec3 vYoung, vOld; flat varying float vLeafy; var
 void yard(out vec3 P, out vec3 N) {
   float L = max(length(a1.xz), .0001), w = a1.w * .5, kind = a2.x, s = yShown(a0.xyz, a2.w); vec2 d = a1.xz / L; bool bush = kind > 7.5; vec3 q = position, n = normal, v;
   if (bush) {                                                          // an egg, or a cone for a column
-    float t = q.x * 2. - 1., r = kind > 20.5 && kind < 21.5 ? mix(1., .1, q.y * q.y) : mix(1., .8, q.y * q.y); vec2 h = vec2(t * .85, q.z * (abs(t) > .5 ? .62 : 1.)); v = vec3(h.x * w * r, q.y * a0.w, h.y * w * r); n = normalize(vec3(h.x, .25 + q.y * .7, h.y));
+    float t = q.x * 2. - 1., r = kind > 20.5 && kind < 21.5 ? mix(1., .1, q.y * q.y) : mix(.82, 1., smoothstep(0., .45, q.y)) * mix(1., .5, q.y * q.y * q.y); vec2 h = vec2(t * .85, q.z * (abs(t) > .5 ? .62 : 1.)); v = vec3(h.x * w * r, q.y * a0.w, h.y * w * r); n = normalize(vec3(h.x, .25 + q.y * .7, h.y));
   } else {
     float in_ = min(.22, L * .3) * step(.8, q.y) * .6; v = vec3(q.x * L + (q.x < .1 ? mod(a2.z, 2.) : q.x > .9 ? -floor(a2.z * .5) : 0.) * in_, q.y * a0.w, q.z * w);
   }
   P = a0.xyz + vec3(d.x, 0., d.y) * v.x + vec3(-d.y, 0., d.x) * v.z; P.y += v.y * s + a1.y / L * (bush ? 0. : v.x);
   // shears leave a straight hedge almost flat, loose ones bulge
-  float loose = bush ? .2 : kind > 3.5 ? .3 : kind < .5 ? .13 : .07, bump = yNoise(P.xz * 1.3 + P.y * .9) + .5 * yNoise(P.xz * 3.1 + P.y * 2.3) - .75;
+  float loose = bush ? .34 : kind > 3.5 ? .3 : kind < .5 ? .13 : .07, bump = yNoise(P.xz * 1.3 + P.y * .9) + .5 * yNoise(P.xz * 3.1 + P.y * 2.3) - .75;
   if (bush) P.xz += (d * n.x + vec2(-d.y, d.x) * n.z) * bump * loose * w; else P.xz += vec2(-d.y, d.x) * sign(position.z) * step(.3, position.y) * bump * loose;
-  P.y += (bump * loose * .6 - (bush ? 0. : .02)) * step(.7, position.y) * s - .12 * step(position.y, .01); N = normalize(vec3(d.x * n.x - d.y * n.z, n.y, d.y * n.x + d.x * n.z)); vNl = N; vUp = clamp(v.y / max(a0.w, .1), 0., 1.);
+  P.y += (bump * loose * .6 + (bush ? 0. : yTop(P.xz, a0.w) - .02)) * step(.7, position.y) * s - .12 * step(position.y, .01); N = normalize(vec3(d.x * n.x - d.y * n.z, n.y, d.y * n.x + d.x * n.z)); vNl = N; vUp = clamp(v.y / max(a0.w, .1), 0., 1.);
   yGreen(int(bush ? kind - 8. : kind + 32.), a2.y, vYoung, vOld); vLeafy = kind < .5 || kind == 8. || kind == 9. ? 0. : kind == 1. || kind == 21. || kind == 19. ? 2. : 1.; if (s <= 0.) P = vec3(0);
 }
 `
@@ -225,8 +228,8 @@ const LUMP_F = HASH + /* glsl */`
 uniform highp sampler2DArray uWall;
 varying vec3 vNl; flat varying vec3 vYoung, vOld; flat varying float vLeafy; varying float vUp;
 vec3 yTilt = vec3(0);
-vec3 yLump() {
-  float size = vLeafy < .5 ? .85 : vLeafy < 1.5 ? .55 : 1.; vec3 n = abs(vNl), p = vDay / size; bool top = n.y > .72, side = n.x > n.z; vec2 q = top ? p.xz : side ? vec2(p.z, -p.y) : vec2(p.x, -p.y);
+vec3 yLump() {                                                         // laurel leaves of 9 cm, box of 2.5, cedar fronds of 12
+  float size = vLeafy < .5 ? .7 : vLeafy < 1.5 ? .46 : .8; vec3 n = abs(vNl), p = vDay / size; bool top = n.y > .72, side = n.x > n.z; vec2 q = top ? p.xz : side ? vec2(p.z, -p.y) : vec2(p.x, -p.y);
   vec4 t = texture(uWall, vec3(q, vLeafy)); vec2 s = (t.ba - .5) * 1.7 * (1. - .7 * smoothstep(18., 60., distance(vDay, cameraPosition))); yTilt = top ? vec3(s.x, 0., s.y) : side ? vec3(0., s.y, s.x) : vec3(s.x, s.y, 0.);
   float tuft = yNoise(vDay.xz * 1.1 + vDay.y * .7) * .6 + yNoise(vDay.xz * 4.3 + vDay.y * 3.) * .4, l = t.r * 1.35;
   return mix(vOld, vYoung, clamp(l * l + (tuft - .5) * .7, 0., 1.)) * (.14 + 1.15 * l) * vec3(1. + (t.g - .5) * .5, 1., 1.) * mix(.5, 1.08, smoothstep(0., .55, vUp)) * (.85 + .3 * tuft);
@@ -239,7 +242,7 @@ varying vec2 vSpray; varying vec3 vYoung, vOld; varying vec4 vBloom; varying flo
 vec4 yRnd(vec2 p, float s) { return fract(sin(vec4(dot(p, vec2(12.9898, 78.233)), dot(p, vec2(39.346, 11.135)), dot(p, vec2(73.156, 52.235)), dot(p, vec2(27.17, 94.61))) + s * 17.31) * 43758.5453); }
 void yard(out vec3 P, out vec3 N) {
   int kind = int(a2.x + .5); float i = position.z, s = yShown(a0.xyz, a2.z), h = a0.w, r = a1.w * .5, n = ${CARDS}., few = ${FEW}.; vec2 key = fract(a0.xz * .37) * 9. + fract(a0.y); vec4 q = yRnd(key, i), z = yRnd(key, i + 53.);
-  float extra = 1. - smoothstep(${NEAR - 18}., ${NEAR - 2}., distance(uYardEye, a0.xyz)), grown = i < few ? 1. : extra, wider = mix(1.75, 1., extra);   // the first few grow as the others go
+  float extra = 1. - smoothstep(${NEAR - 18}., ${NEAR - 2}., distance(uYardEye.xyz, a0.xyz) * uYardEye.w), grown = i < few ? 1. : extra, wider = mix(1.75, 1., extra);   // the first few grow as the others go
   float a = (i + q.x * .7) * 2.39996, tile = ${S.small}., size = .36 * r + .06, stand = 0., flower = 0., t = (i + .5) / (i < few ? few : n), sy = 1. - t * 1.02, rim = sqrt(max(0., 1. - sy * sy)); vec3 bloom = vec3(.5), dir, c, up = vec3(0, 1, 0); bool hedge = kind >= 32;
   yGreen(kind, a2.y, vYoung, vOld);
   if (hedge) {                                                         // over the sides and the top of a clipped box
@@ -247,13 +250,13 @@ void yard(out vec3 P, out vec3 N) {
     if (mod(i, 5.) < 1.) { y = mix(.3, .84, b) * h; across = side * r; dir = vec3(o.x * side, .1, o.y * side); }                              // a few on the sides, most on the two rounded upper edges, where they make the outline
     else if (mod(i, 5.) < 2.) { y = h; across = (b - .5) * r; dir = vec3(0, 1, 0); }
     else { y = mix(.8, 1., b) * h; across = side * mix(.98, .5, b * b) * r; dir = vec3(o.x * side * (1.2 - b), .3 + b, o.y * side * (1.2 - b)); }
-    dir = normalize(dir); c = vec3(e.x * x + o.x * across, y + a1.y / L * x, e.y * x + o.y * across) + dir * ((kind == 36 ? .08 : kind == 32 ? .04 : .0) + .03 * (z.w - .7));
-    size = (kind == 32 ? .13 : kind == 33 ? .15 : kind == 36 ? .17 : .09) * (.75 + .5 * z.y); tile = kind == 32 ? ${S.broad}. : kind == 33 ? ${S.cedar}. : ${S.small}.; vLight = mix(.5, .85, smoothstep(.2, .9, y / h)); if (kind == 33) stand = .75;
+    dir = normalize(dir); c = vec3(e.x * x + o.x * across, y + a1.y / L * x, e.y * x + o.y * across); c.y += yTop(a0.xz + c.xz, h) * smoothstep(.5, .85, y / h); c += dir * ((kind == 36 ? .08 : kind == 32 ? .04 : .0) + .03 * (z.w - .7));
+    size = (kind == 32 ? .13 : kind == 33 ? .15 : kind == 36 ? .17 : .09) * (.75 + .5 * z.y); tile = kind == 32 ? ${S.broad}. : kind == 33 ? ${S.cedar}. : ${S.small}.; vLight = mix(.5, .72, smoothstep(.2, .9, y / h)); if (kind == 33) stand = .75;
     if (kind == 36 && z.x > .86) { flower = 1.; bloom = a2.y < .5 ? vec3(.62, .55, .5) : vec3(.5, .1, .16); tile = ${S.mophead}.; }
   } else {
     dir = normalize(vec3(cos(a) * rim, max(sy, .02) + .05, sin(a) * rim)); c = vec3(dir.x * r, sy * h, dir.z * r) * (.72 + .2 * q.y); c.y = max(c.y, size * .5); vLight = mix(.55, 1.08, smoothstep(-.1, .8, sy + .2 * q.y));
     if (kind == 0) { bool head = i < 26. || mod(i, 3.) < 1.; tile = head ? ${S.mophead}. : ${S.broad}.; flower = head ? 1. : 0.; size = .27 * sqrt(max(r, .2)) + .02; bloom = a2.y < .4 ? vec3(.17, .2, .52) : a2.y < .65 ? vec3(.46, .17, .3) : a2.y < .85 ? vec3(.55, .56, .42) : vec3(.3, .15, .4); }
-    else if (kind == 1) { tile = ${S.broad}.; size = .3 * r + .07; }
+    else if (kind == 1) { tile = ${S.broad}.; size = .13 * r + .11; }
     else if (kind == 2) { size = .3 * r + .03; c = dir * vec3(r, h, r) * .8; }
     else if (kind == 11) { tile = ${S.cedar}.; stand = .3; size = .4 * r; }
     else if (kind == 10) { size = .33 * r + .05; if (q.w > .72) { flower = 1.; tile = ${S.mophead}.; size *= .55; } bloom = a2.y < .35 ? vec3(.62, .04, .05) : a2.y < .7 ? vec3(.7, .3, .33) : vec3(.75, .68, .5); }
@@ -267,8 +270,9 @@ void yard(out vec3 P, out vec3 N) {
     }
   }
   float k = grown * s * wider * size; c.y *= s; P = a0.xyz + c; P.xz += yWind(a0.xz, q.x) * smoothstep(0., 1.4, c.y) * (hedge ? .4 : 1.6);
+  vec3 eye = normalize(uYardEye.xyz - P); if (hedge || kind < 3 || kind == 10 || kind == 11 || kind == 13) k *= smoothstep(-.6, -.3, dot(dir, eye));   // behind the solid middle
   // a card lies on the bush, half turned to the eye so that it never shows its edge
-  vec3 eye = normalize(uYardEye - P), f = normalize(dir * (hedge ? .9 : .6) + eye + (z.xyz - .5) * .7), v0 = normalize(cross(f, vec3(sin(q.w * 6.3), .3, cos(q.w * 6.3)))); if (stand > .5) { v0 = up; f = normalize(vec3(eye.x, 0., eye.z) + (z.xyz - .5) * vec3(1.6, 0., 1.6) + 1e-4); }
+  vec3 f = normalize(dir * (hedge ? .9 : .6) + eye + (z.xyz - .5) * .7), v0 = normalize(cross(f, vec3(sin(q.w * 6.3), .3, cos(q.w * 6.3)))); if (stand > .5) { v0 = up; f = normalize(vec3(eye.x, 0., eye.z) + (z.xyz - .5) * vec3(1.6, 0., 1.6) + 1e-4); }
   P += (normalize(cross(v0, f)) * position.x + v0 * position.y) * k; if (!hedge && stand > .9) P.y = max(P.y, a0.y - .02);
   vSpray = (vec2(z.w > .5 ? -position.x : position.x, -position.y) * .49 + .5 + vec2(mod(tile, 4.), floor(tile * .25))) * vec2(.25, .5); vBloom = vec4(bloom, flower); vYoung *= .85 + .3 * q.z; vOld *= .85 + .3 * q.z;
   N = normalize(dir + vec3(0., .35, 0.) + (z.xyz - .5) * .55); if (k <= .002) P = vec3(0);
@@ -284,8 +288,18 @@ const THROUGH = /* glsl */`
 { float back = max(dot(-normalize(vViewPosition), directLight.direction), 0.), b2 = back * back; reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * vec3(.9, 1., .35) * (b2 * .3 + .05); }
 #endif
 `
+/** Leaves and boards have no shine: without it they cost half as much, and low sun does not turn the tips white. */
+const MATT = /* glsl */`
+#include <lights_physical_pars_fragment>
+#undef RE_Direct
+#undef RE_IndirectDiffuse
+#undef RE_IndirectSpecular
+void yDirect(const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 c, const in PhysicalMaterial m, inout ReflectedLight o) { o.directDiffuse += saturate(dot(n, l.direction)) * l.color * BRDF_Lambert(m.diffuseColor); }
+void yAround(const in vec3 e, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 c, const in PhysicalMaterial m, inout ReflectedLight o) { o.indirectDiffuse += e * BRDF_Lambert(m.diffuseColor); }
+#define RE_Direct yDirect
+#define RE_IndirectDiffuse yAround
+`
 export type Shared = Record<'uSpray' | 'uWall' | 'uYardPx' | 'uYardEye', IUniform>
-const EDGES = { alphaToCoverage: true, blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor } as const // or the page shines through soft edges
 const V: Record<Part, string> = { panel: PANEL_V, block: BLOCK_V, round: BLOCK_V, lump: LUMP_V, leaf: LEAF_V }, F: Record<Part, string> = { panel: PANEL_F, block: BLOCK_F, round: BLOCK_F, lump: LUMP_F, leaf: LEAF_F }
 const vertex = (s: { vertexShader: string }, part: Part) => { s.vertexShader = V[part] + s.vertexShader.replace('#include <shadowmap_vertex>', part === 'leaf' ? '#ifdef USE_SHADOWMAP\nworldPosition.xyz += yardN * .2;\n#endif\n#include <shadowmap_vertex>' : '#include <shadowmap_vertex>') /* or cards lie in the shadow of the hedge they sit on */.replace('void main() {', 'void main() {\n vec3 yardP, yardN; yard(yardP, yardN);').replace('#include <beginnormal_vertex>', 'vec3 objectNormal = yardN;').replace('#include <begin_vertex>', 'vec3 transformed = yardP;') }
 const COLOUR: Record<Part, string> = {
@@ -296,13 +310,14 @@ const COLOUR: Record<Part, string> = {
 const bent = (v: string) => `vec3 normal = normalize(${v}), nonPerturbedNormal = normal;`
 const NORMAL: Partial<Record<Part, string>> = { panel: 'yN.z += 1e-3; ' + bent('mat3(viewMatrix) * vec3(vDir.x * yN.x - vDir.y * yN.z, yN.y, vDir.y * yN.x + vDir.x * yN.z)'), lump: bent('vNormal + mat3(viewMatrix) * yTilt'), leaf: bent('vNormal') }
 export function material(part: Part, u: Shared): Material {
-  const m = new MeshStandardMaterial({ roughness: 1, side: part === 'leaf' ? DoubleSide : FrontSide, ...((part === 'panel' || part === 'leaf') && EDGES) })
+  const m = new MeshStandardMaterial({ roughness: 1, side: part === 'leaf' ? DoubleSide : FrontSide, alphaToCoverage: part === 'panel' || part === 'leaf' })
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime }); vertex(s, part)
     s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_pars_fragment>', '#include <clipping_planes_pars_fragment>\n' + F[part]).replace('#include <color_fragment>', COLOUR[part])
     if (NORMAL[part]) s.fragmentShader = s.fragmentShader.replace('#include <normal_fragment_begin>', NORMAL[part]!)
     else s.fragmentShader = s.fragmentShader.replace('#include <roughnessmap_fragment>', 'float roughnessFactor = yRough;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = yMetal;').replace('#include <normal_fragment_maps>', 'if (vNl.y > .5) normal = normalize(normal - mat3(viewMatrix) * vec3(ySlope.x, 0., ySlope.y));')
     if (part === 'leaf' || part === 'lump') s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_end>', THROUGH)
+    if (part === 'leaf' || part === 'lump' || part === 'panel') s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', MATT)
   }
   m.customProgramCacheKey = () => 'yards ' + part
   return share(m)

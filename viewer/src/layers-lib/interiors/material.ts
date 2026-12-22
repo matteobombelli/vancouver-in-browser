@@ -104,7 +104,7 @@ void main() {
     vec3 t; vec4 s = surfGrad(PICTURE[m], q * SCALE[m], ux * SCALE[m], uy * SCALE[m], t); c *= mix(vec3(1.), t, HOLD[m]); rough = clamp(rough + (s.w - .6) * .4 * HOLD[m], .04, 1.);
     float det = ux.x * uy.y - ux.y * uy.x; if (abs(det) > 1e-12) { vec3 T = (pdx * uy.y - pdy * ux.y) / det, B = (pdy * ux.x - pdx * uy.x) / det; n = normalize(n - (T * s.y + B * s.z) * HOLD[m] * .8); }
     if (m == ${MAT.marble}) { vec2 e = abs(fract(uv / .8) - .5); c *= 1. - .3 * max(bar(e.x - .5, .006, px.x / .8), bar(e.y - .5, .006, px.y / .8)); }
-    else if (m == ${MAT.terrazzo}) { for (float i = 0.; i < 2.; i++) { vec2 r = uv * (45. + 38. * i), id = floor(r); vec3 h = hash3(id + i * 71.); float d = length(fract(r) - .3 - .4 * h.xy); c = mix(c, h.z > .66 ? vec3(.5, .36, .27) : h.z > .33 ? vec3(.75) : vec3(.12), smoothstep(.34, .26, d) * .6 * smoothstep(.02, .006, fine)); } }
+    else if (m == ${MAT.terrazzo}) { for (float i = 0.; i < 2.; i++) { vec2 r = uv * (45. + 38. * i), id = floor(r); vec3 h = hash3(id + i * 71.); float d = length(fract(r) - .3 - .4 * h.xy); c = mix(c, h.z > .66 ? vec3(.5, .36, .27) : h.z > .33 ? vec3(.75) : vec3(.12), smoothstep(.34, .26, d) * .6 * smoothstep(.007, .0025, fine)); } }
     else if (m == ${MAT.checker}) { vec2 r = uv / .3, e = abs(fract(r) - .5); float dark = mod(floor(r.x) + floor(r.y), 2.), blur = smoothstep(.3, 1., fine / .3); c *= mix(mix(1., .12, dark), .56, blur) * (.9 + .2 * hash(floor(r))) * (1. - .35 * max(bar(e.x - .5, .012, px.x / .3), bar(e.y - .5, .012, px.y / .3))); }
     else if (m == ${MAT.hex}) { vec2 r = uv / .055, a = mod(r, vec2(1., 1.732)) - vec2(.5, .866), b = mod(r + vec2(.5, .866), vec2(1., 1.732)) - vec2(.5, .866), e = dot(a, a) < dot(b, b) ? a : b, id = floor(r - e + .5); e = abs(e); float d = max(e.x, e.x * .5 + e.y * .866), w = fine / .055; c *= mix((mod(id.x + id.y * 2., 7.) < 1. ? .25 : .95) * (1. - .5 * smoothstep(.46 - w, .46 + w, d)), .75, smoothstep(.3, .8, w)); }
     else if (m == ${MAT.subway}) { vec2 r = uv / vec2(.15, .075); r.x += .5 * mod(floor(r.y), 2.); vec2 e = abs(fract(r) - .5), w = px / vec2(.15, .075); c *= (.93 + .12 * hash(floor(r))) * (1. - .45 * max(bar(e.x - .5, .03, w.x), bar(e.y - .5, .05, w.y))); }
@@ -112,7 +112,7 @@ void main() {
     else if (m == ${MAT.wallpaper}) { vec2 r = uv / .32; r.x += .5 * mod(floor(r.y), 2.); vec2 e = fract(r) - .5; float a = atan(e.y, e.x), d = length(e); c = mix(c, c * 1.5 + .04, smoothstep(.03, 0., d - .2 - .14 * cos(a * 4.)) * .5 * smoothstep(.03, .01, fine)); }
     else if (m == ${MAT.rug}) { vec2 e = abs(uv - .5); float d = max(e.x, e.y); vec2 r = abs(fract(uv * vec2(9., 13.)) - .5); vec3 two = mix(vec3(.6, .52, .4), c * .35, step(.5, k)); c = mix(c, two, max(step(.43, d) * step(d, .455), step(d, .4) * step(r.x + r.y, .26) * .7)); }
   }
-  if (m == ${MAT.text}) { float a = texture(uWords, uv * ${UNIT}. / vec2(${W}., ${H}.), -.6).r; c = mix(c, dot(c, vec3(.3, .6, .1)) > .22 ? vec3(.02, .02, .022) : vec3(.85, .82, .74), smoothstep(.3, .7, a)); if (k > .8) glow = c * .75 * max(lamp.a, .04); }
+  if (m == ${MAT.text}) { float a = texture(uWords, uv * ${UNIT}. / vec2(${W}., ${H}.), -.6).r; if (k > .995) { if (a < .45) discard; k = .5; } c = mix(c, dot(c, vec3(.3, .6, .1)) > .22 ? vec3(.02, .02, .022) : vec3(.85, .82, .74), smoothstep(.3, .7, a)); if (k > .8) glow = c * .75 * max(lamp.a, .04); }
   else if (m == ${MAT.books}) { float at = uv.x / .031 + k * 37., id = floor(at); vec3 h = hash3(vec2(id, k * 255.)); vec3 b = n.y > .7 ? vec3(.78, .74, .64) : mix(c, h * h * .6, .55); float e = fract(at), y = fract(uv.y * 3.1 + h.x); if (n.y < .7) b = mix(b, vec3(.8, .72, .5), step(.25, e) * step(e, .75) * step(.35, y) * step(y, .5) * step(.35, h.y) * .8); c = mix(c * .8, b * (.45 + .55 * smoothstep(0., .2, e) * smoothstep(1., .8, e)), smoothstep(.02, .006, px.x)); }
   else if (m == ${MAT.label}) { // the front of a carton: a brand block, a picture, lines of print
     vec2 q = vec2(fract(uv.x), uv.y); vec3 h = hash3(vec2(k * 255., 3.)), a = h.x > .5 ? vec3(.86, .85, .8) : c * .3, b = hash3(vec2(k * 255., 9.)); b *= b; vec3 t = c;
@@ -122,17 +122,17 @@ void main() {
   else if (m == ${MAT.goods}) { // a shelf of things seen from afar
     int kind = int(k * 255. + .5) >> 4; float s = kind == 1 ? .032 : kind == 2 ? .075 : kind == 3 ? .3 : kind == 4 ? .14 : .13, at = uv.x / s, id = floor(at), e = fract(at); vec3 h = hash3(vec2(id, k * 255.)), b = mix(c, h * h * .7, kind == 3 ? .25 : .7); float top = (kind == 1 ? .7 : kind == 2 ? .8 : .55) + h.x * .3;
     b *= .55 + .45 * smoothstep(0., .12, e) * smoothstep(1., .88, e); if (kind == 0) b = mix(b, vec3(.8), step(abs(uv.y - .45), .1) * .6); if (kind == 2) b *= step(abs(e - .5), uv.y > .55 ? .16 : .46) * .8 + .2; if (kind == 3) b *= .75 + .35 * fract(uv.y * 6.); c = mix(b * step(uv.y, top) + .02, vec3(.16, .14, .12), smoothstep(.4, 1.2, px.x / s)); }
-  else if (m == ${MAT.art}) { float s = k * 255.; vec3 a = hash3(vec2(s, 1.)), b = hash3(vec2(s, 2.)); a *= a; int kind = int(mod(s + .5, 4.)); float w = fine * 1.5;
-    if (kind == 0) { for (float i = 0.; i < 4.; i++) { vec3 h = hash3(vec2(s, i + 5.)); c = mix(c, h * h, smoothstep(w, -w, length((uv - h.xy) * vec2(1., 1.2)) - .1 - .25 * h.z)); } }
+  else if (m == ${MAT.art}) { float s = k * 255.; vec3 a = hash3(vec2(s, 1.)), b = hash3(vec2(s, 2.)); a = mix(vec3(dot(a, vec3(.33))), a, .5); b = mix(vec3(dot(b, vec3(.33))), b, .5); a *= a; int kind = int(mod(s + .5, 4.)); float w = fine * 1.5; // muted, as prints on a wall are
+    if (kind == 0) { for (float i = 0.; i < 4.; i++) { vec3 h = hash3(vec2(s, i + 5.)); c = mix(c, mix(vec3(h.y * .8), h * h, .45), smoothstep(w, -w, length((uv - h.xy) * vec2(1., 1.2)) - .1 - .25 * h.z)); } }
     else if (kind == 1) { float y = uv.y + .06 * sin(uv.x * 6. + s) + .03 * sin(uv.x * 15.); c = y > .62 ? mix(vec3(.7, .62, .5), c, uv.y) : y > .42 ? a : y > .25 ? mix(a, b, .5) * .6 : b * .35; }
-    else if (kind == 2) { vec2 q = floor(uv * vec2(3., 4.)); vec3 h = hash3(q + s); c = mix(c, h * h * .8, step(.3, h.z)); } else { float y = fract(uv.x * (3. + a.x * 5.) + uv.y * a.y * 2.); c = mix(c, a, smoothstep(.5 - w, .5 + w, y)); } }
+    else if (kind == 2) { vec2 q = floor(uv * vec2(3., 4.)); vec3 h = hash3(q + s); c = mix(c, mix(vec3(h.y * .7), h * h, .45) * .8, step(.3, h.z)); } else { float y = fract(uv.x * (3. + a.x * 5.) + uv.y * a.y * 2.); c = mix(c, a, smoothstep(.5 - w, .5 + w, y)); } }
   else if (m == ${MAT.screen}) { vec2 q = uv; vec3 h = hash3(vec2(floor(q.y * 7.), floor(vCol.r * 99.))); vec3 t = mix(c * .35, c * 1.2 + .1, step(.86, q.y)); t = mix(t, vec3(.75, .8, .85), step(.07, q.x) * step(q.x, .15 + h.x * .7) * step(.3, fract(q.y * 7.)) * step(q.y, .8) * .7); glow = t * 1.1; c = vec3(.02); }
   else if (m == ${MAT.lamp}) glow = c * k * 6. * (abs(k * 255. - 130.) < 1. ? .5 : max(lamp.a, .02)); // 130: signs that never go out
   else if (m == ${MAT.leaf}) c *= .75 + .4 * smoothstep(.02, .1, abs(uv.y - .5)) + .15 * sin(uv.x * 40.) * step(.001, uv.x);
   // ---- outside the glass: lit like the street
   vec3 lit; if (p.z > zg - .015 && n.z > -.5) {
     float s = max(dot(n, sunL), 0.); if (s > 0. && sunC.g > .001) s *= outside(org.xyz + world(p + vec3(0., 0., .12) + n * .04, fr));
-    lit = c * (sunC * s + mix(hemiDown, hemiUp, n.y * .5 + .5) * .9) + c * lampLight(org.xyz + world(p, fr) + cameraPosition) * .19 + glow;
+    lit = c * (sunC * s + mix(hemiDown, hemiUp, n.y * .5 + .5) * .9 + mix(uDayLow, uDayTop, .2 + .4 * max(n.y, 0.)) * .5) + c * lampLight(org.xyz + world(p, fr) + cameraPosition) * .19 + glow;
   } else {
     // ---- daylight from the glass, brighter from above than off the pavement
     vec3 sky = mix(uDayLow, uDayTop, .25) * .9 + hemiUp * .3, road = hemiDown * .9 + sunC * .12;

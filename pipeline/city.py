@@ -1,16 +1,16 @@
 """Runs one step on many source tiles, several at a time, and says what failed.
 usage: python -m pipeline.city STEP [SRC ...] [-j N] [--missing]      e.g.  python -m pipeline.city buildings.build -j 4
-Without tiles: every tile of the city (pipeline.common.scan.city). --missing: only those whose last run of this step failed or never happened. Logs: data/work/logs/STEP/SRC.txt"""
+Without tiles: every tile of the region (pipeline.common.region); --town nv: only those of city, ubc, nv or ri. --missing: only those whose last run of this step failed or never happened. Logs: data/work/logs/STEP/SRC.txt"""
 import sys, subprocess, time, resource
 from concurrent.futures import ThreadPoolExecutor
 from pipeline.common.grid import ROOT, WORK
-from pipeline.common.scan import city
+from pipeline.common.region import region, town
 def main(a):
-    j = int(a[a.index('-j')+1]) if '-j' in a else 3; missing = '--missing' in a; pos = [x for i, x in enumerate(a) if not x.startswith('-') and a[i-1] != '-j']; step, names = pos[0], pos[1:] or city()
+    j = int(a[a.index('-j')+1]) if '-j' in a else 3; missing = '--missing' in a; only = a[a.index('--town')+1] if '--town' in a else None; pos = [x for i, x in enumerate(a) if not x.startswith('-') and (not i or a[i-1] not in ('-j', '--town'))]; step, names = pos[0], pos[1:] or [s for s in region() if only in (None, town(s))]
     logs = WORK/'logs'/step; logs.mkdir(parents=True, exist_ok=True); ok = lambda s: (logs/f'{s}.ok').exists(); names = [s for s in names if not (missing and ok(s))]; T = time.time()
     def one(s):
         t = time.time(); (logs/f'{s}.ok').unlink(missing_ok=True)
-        with open(logs/f'{s}.txt', 'w') as f: r = subprocess.run([sys.executable, '-W', 'ignore', '-m', f'pipeline.{step}', s, *[x for x in a if x.startswith('--') and x != '--missing']], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
+        with open(logs/f'{s}.txt', 'w') as f: r = subprocess.run([sys.executable, '-W', 'ignore', '-m', f'pipeline.{step}', s, *[x for x in a if x.startswith('--') and x not in ('--missing', '--town')]], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
         if not r: (logs/f'{s}.ok').touch()
         return s, r, time.time()-t
     with ThreadPoolExecutor(j) as pool: out = list(pool.map(one, names))

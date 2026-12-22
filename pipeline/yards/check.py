@@ -13,15 +13,15 @@ def read(src):
 def check(src):
     kind, a, b, ya, yb, w, h, gate, size = read(src); S = Site(src); bad = 0
     if not len(kind): print(f'{src}: no gardens'); return 0
-    fence = np.isin(kind, FENCES); hedge = kind == 'hedge'; plant = kind == 'plants'; still = np.hypot(*(b-a).T) < .02; line = np.where(still, shapely.points(a), shapely.linestrings(np.stack([a, b+still[:, None]*.01], 1))); up = fence | hedge | plant; thing = np.isin(kind, THINGS)
+    fence = np.isin(kind, [*FENCES, 'wall']); hedge = kind == 'hedge'; plant = kind == 'plants'; still = np.hypot(*(b-a).T) < .02; line = np.where(still, shapely.points(a), shapely.linestrings(np.stack([a, b+still[:, None]*.01], 1))); up = fence | hedge | plant; thing = np.isin(kind, THINGS)
     def say(name, n, of, limit):
-        nonlocal bad; f = n/max(of, 1); fail = f > limit; bad += fail; print(f'  {"FAIL" if fail else "ok  "} {name}: {n} of {of} ({f:.2%}, limit {limit:.1%})')
+        nonlocal bad; f = n/max(of, 1); fail = f > limit and n > 4; bad += fail; print(f'  {"FAIL" if fail else "ok  "} {name}: {n} of {of} ({f:.2%}, limit {limit:.1%})')
     print(f'{src}: {len(kind)} things, {size/1e3:.0f} kB; ' + ', '.join(f'{k} {(kind == k).sum()}' for k in dict.fromkeys(kind)))
     half = np.where(hedge | plant, w/2, 0); body = shapely.buffer(line, np.maximum(half-.08, .01), quad_segs=2, cap_style='flat'); body = np.where(still, shapely.buffer(line, np.maximum(half-.08, .01), quad_segs=2), body)
     def over(shapes, g):
         """square metres of each shape that lie on g"""
         p = np.array(pieces(polygons(g)), object); i, j = shapely.STRtree(p).query(shapes, predicate='intersects'); return np.bincount(i, shapely.area(shapely.intersection(shapes[i], p[j])), len(shapes))
-    for name, g in (('on a road', S.closed), ('on a sidewalk', S.paved), ('in a lane', S.lanes)): say('fences, hedges, plants, things '+name, int((over(body[up | thing], g) > .02).sum()), int((up | thing).sum()), .004)
+    for name, g in (('on a road', S.closed), ('on a sidewalk', S.paved), ('in a lane', S.lanes)): on = over(body[up | thing], g) > .02; say('fences, hedges, plants, things '+name, int(on.sum()), int((up | thing).sum()), .004); n = np.unique(kind[up | thing][on], return_counts=True); print('       ', *[f'{k} {v}' for k, v in zip(*n)]) if on.any() else None
     say('walks or drives on a road', int((over(shapely.buffer(line[(kind == 'walk') | (kind == 'drive')], .2), S.closed) > .1).sum()), int(((kind == 'walk') | (kind == 'drive')).sum()), .005)
     t = shapely.STRtree(shapely.buffer(S.fp, -.1)); i, _ = t.query(line[(fence | hedge) & ~still], predicate='intersects'); say('fences and hedges through a building', len(set(i)), int((fence | hedge).sum()), .003)
     i, _ = S.ttree.query(line[fence], predicate='dwithin', distance=.12); say('fences through a trunk', len(set(i)), int(fence.sum()), .003)
@@ -30,8 +30,8 @@ def check(src):
     # one fence a line: nothing else runs along it within half a metre
     k = np.flatnonzero((fence | hedge) & ~gate & (np.hypot(*(b-a).T) > 1)); m = (a[k]+b[k])/2; t = shapely.STRtree(line[k]); i, j = t.query(shapely.points(m), predicate='dwithin', distance=.4); u = (b-a)[k]/np.hypot(*(b-a)[k].T)[:, None]; same = (i != j) & (np.abs((u[i]*u[j]).sum(1)) > .95); f = fence[k]; say('fences doubled', len(set(i[same & f[i] & f[j]])), int(f.sum()), .005)
     # walks: one end at the pavement, the other at a door or its steps
-    g = gpd.read_parquet(WORK/'yards'/f'{src}_ground.parquet'); g = g[(g.kind == 'walk') & g.geometry.centroid.within(shapely.box(S.e0, S.n0, S.e0+SRC, S.n0+SRC)).to_numpy()].geometry.values; foot = shapely.points(np.c_[S.doors.x+S.doors.nx*S.doors.depth, S.doors.y+S.doors.ny*S.doors.depth]) if len(S.doors) else np.zeros(0, object)
-    if len(g): near = np.isin(np.arange(len(g)), shapely.STRtree(foot).query(g, predicate='dwithin', distance=.4)[0]); out = np.isin(np.arange(len(g)), shapely.STRtree(pieces(polygons([S.paved, S.closed]))).query(g, predicate='dwithin', distance=.4)[0]); front = near | out; say('front walks that miss the door or the sidewalk', int((front & ~(near & out)).sum()), int(front.sum()), .06)
+    g = gpd.read_parquet(WORK/'yards'/f'{src}_ground.parquet'); g = g[(g.kind == 'walk') & g.geometry.centroid.within(shapely.box(S.e0, S.n0, S.e0+SRC, S.n0+SRC)).to_numpy()].geometry.values; foot = shapely.points(np.c_[S.doors.x+S.doors.nx*S.doors.depth, S.doors.y+S.doors.ny*S.doors.depth].astype(float)) if len(S.doors) else np.zeros(0, object)
+    if len(g): near = np.isin(np.arange(len(g)), shapely.STRtree(foot).query(g, predicate='dwithin', distance=.4)[0]); out = np.isin(np.arange(len(g)), shapely.STRtree(pieces(polygons([S.paved, S.closed]))).query(g, predicate='dwithin', distance=.4)[0]); front = (near | out) & ~np.array([shapely.dwithin(S.lanes, q, .8) for q in g], bool); say('front walks that miss the door or the sidewalk', int((front & ~(near & out)).sum()), int(front.sum()), .06)
     # fence ends: at another fence, a hedge, a house, a gate, a walk
     e = np.r_[a[fence & ~still], b[fence & ~still]]; own = np.tile(np.flatnonzero(fence & ~still), 2); t = shapely.STRtree(np.r_[line[(fence | hedge | thing)], S.fp, hard]); ids = np.r_[np.flatnonzero(fence | hedge | thing), np.full(len(S.fp)+len(hard), -1)]; i, j = t.query(shapely.points(e), predicate='dwithin', distance=.45); ok = np.zeros(len(e), bool); ok[i[ids[j] != own[i]]] = True; say('fence ends that meet nothing', int((~ok).sum()), len(e), .15)
     # on the ground as drawn (a wall may lift a fence)

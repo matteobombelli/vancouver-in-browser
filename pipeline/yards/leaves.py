@@ -48,7 +48,7 @@ def sprays():
     s = Sheet(T)                                                     # broad: a whorl of glossy leaves, young ones on top
     for i in range(56): a, d = R(0, 360), np.sqrt(R())*66*(1-i/75); s.lay(pick(laurel), M+np.sin(np.radians(a))*d, M-np.cos(np.radians(a))*d, a+R(-40, 40), R(66, 88)*(1-i/140), .5+i/62+R(-.08, .08), R(-40, 40), base=.75)
     out.append(s); s = Sheet(T)                                      # small: box sprigs
-    for i in range(34): a, d = R(0, 360), np.sqrt(R())*62*(1-i/80); s.lay(pick(box), M+np.sin(np.radians(a))*d, M-np.cos(np.radians(a))*d, a+R(-35, 35), R(72, 98)*(1-i/110), .55+i/50+R(-.08, .08), R(-40, 40), base=.55)
+    for i in range(150): a, d = R(0, 360), np.sqrt(R())*98*(1-i/330); s.lay(pick(box), M+np.sin(np.radians(a))*d, M-np.cos(np.radians(a))*d, a+R(-35, 35), R(32, 44)*(1-i/500), .55+i/220+R(-.08, .08), R(-40, 40), base=.55)
     out.append(s); s = Sheet(T)                                      # cedar: flat fans, upright
     for i in range(22): x = R(76, 180); s.lay(pick(cedar), x, 246-R(0, 70)-i*2.4, (x-M)*.28+R(-22, 22), R(120, 168), .6+i/36+R(-.08, .08), R(-30, 30), base=.9)
     out.append(s); s = Sheet(T)                                      # blades: arching grass with a few seed heads
@@ -76,8 +76,8 @@ def sprays():
     return out
 def walls():
     """Dense foliage: many layers, the deep ones dark."""
-    laurel, box, cedar = cuts('LeafSet022')+cuts('LeafSet024'), cuts('LeafSet002'), cuts('LeafSet019', 90); out = []
-    for v, n, size, lean in ((laurel, 620, 82, 180), (box, 900, 66, 180), (cedar, 420, 118, 38)):
+    laurel, box, cedar = cuts('LeafSet022'), cuts('LeafSet002'), cuts('LeafSet019', 90); out = []
+    for v, n, size, lean in ((laurel, 1000, 66, 180), (box, 4200, 29, 180), (cedar, 900, 80, 38)):
         s = Sheet(S, True, (14, 120))
         for i in range(n): q = i/n; s.lay(v[rng.integers(len(v))], R(0, S), R(0, S), R(-lean, lean), size*R(.75, 1.25), (.16+1.05*q**1.3)*R(.85, 1.15), R(-45, 45), (R(-85, 85), R(-85, 85)), shadow=.6)
         out.append(s)

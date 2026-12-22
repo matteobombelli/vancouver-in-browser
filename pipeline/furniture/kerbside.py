@@ -105,6 +105,26 @@ def meters(t, kerb, add, hydrants):
                 extra.append(c); add(33, 'meter', c, bearing(s[1]), 1.35, head+4, reach=1.5)
 
 def racks(t, kerb, add):
+    mine = listed(t, kerb, add) if len(t.load('city_property_addresses')) else []
+    inf = t.load('osm_infrastructure'); o = inf[inf['class'].eq('bicycle_parking')]; th = t.load('towns_things'); o = pd.concat([o, th[th.kind.eq('bicycle_parking')]], ignore_index=True)
+    P = shapely.get_coordinates(shapely.centroid(o.geometry.values)); known = cKDTree(np.array(mine)) if mine else None
+    for p, tags in zip(P, o.source_tags):
+        tg = json.loads(tags) if isinstance(tags, str) else {}
+        if tg.get('indoor') == 'yes' or tg.get('level', '0') != '0' or tg.get('bicycle_parking') in ('lockers', 'shed', 'building'): continue
+        if not t.mine(p[None])[0] or (known is not None and known.query(p)[0] < 10): continue
+        try: cap = int(str(tg.get('capacity', 2)).split(';')[0])
+        except ValueError: cap = 2
+        count = int(np.clip(round(cap/2), 1, 6)); at = kerb.at(p)
+        if at is None: continue
+        i, d, side = at; s = kerb.spot(i, d, side, .65); near = s is not None and np.hypot(*(s[0]-p)) < 4
+        q, tan, n = kerb.frame(i, d); n = n*side
+        for k in range(count):
+            off = (k-(count-1)/2)*2.0
+            c = (s[0] if near else p)+tan*off
+            add(35, 'bicycle_parking', c, bearing(s[1] if near else n), .85, rack_seed(c, False), reach=4)
+
+def listed(t, kerb, add):
+    """The City's list -> the places it was given."""
     city = pd.read_parquet(WORK/'vec/city_bike_racks.parquet', columns=['street_number', 'street_name', 'street_side', 'number_of_racks'])
     city['st'] = city.street_name.map(street)
     city = city.sort_values(['st', 'street_number']).reset_index(drop=True)
@@ -132,23 +152,8 @@ def racks(t, kerb, add):
             s = kerb.spot(i, float(np.clip(d+(start+k-(count-1)/2)*2.0, 0, kerb.g[i].length)), side, .65)
             if s is None: continue
             mine.append(s[0]); add(34, 'bicycle_parking', s[0], bearing(s[1]), .85, rack_seed(s[0], True), reach=8)
-    inf = t.load('osm_infrastructure'); o = inf[inf['class'].eq('bicycle_parking')]
-    P = shapely.get_coordinates(shapely.centroid(o.geometry.values)); known = cKDTree(np.array(mine)) if mine else None
-    for p, tags in zip(P, o.source_tags):
-        tg = json.loads(tags) if isinstance(tags, str) else {}
-        if tg.get('indoor') == 'yes' or tg.get('level', '0') != '0' or tg.get('bicycle_parking') in ('lockers', 'shed', 'building'): continue
-        if not t.mine(p[None])[0] or (known is not None and known.query(p)[0] < 10): continue
-        try: cap = int(str(tg.get('capacity', 2)).split(';')[0])
-        except ValueError: cap = 2
-        count = int(np.clip(round(cap/2), 1, 6)); at = kerb.at(p)
-        if at is None: continue
-        i, d, side = at; s = kerb.spot(i, d, side, .65); near = s is not None and np.hypot(*(s[0]-p)) < 4
-        q, tan, n = kerb.frame(i, d); n = n*side
-        for k in range(count):
-            off = (k-(count-1)/2)*2.0
-            c = (s[0] if near else p)+tan*off
-            add(35, 'bicycle_parking', c, bearing(s[1] if near else n), .85, rack_seed(c, False), reach=4)
     if lost: print(f'  bike racks: {lost} city rows could not be matched to an address (all tiles share this list)')
+    return mine
 
 def rack_seed(p, city):
     """bit 0: ring-and-post instead of U; bits 1-2: bicycles 0-2; bits 3-5: their colour; bit 6: from the city list."""

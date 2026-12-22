@@ -58,7 +58,7 @@ export async function groves(reach: number, out: Map<string, Grove>) {
       for (let i = 0; i < n; i++, p += 4) {
         const s = mix(Math.imul(i + 1, 73856093) ^ Math.imul(x0 | 0, 19349663) ^ (z0 | 0)), what = d.getUint8(p + 3)
         // stored in 6 m steps: shake them off the grid
-        const x = Math.min(Math.max(d.getUint8(p) * h.q + (s & 255) / 255 * 8 - 4, 0), 1499.9), z = Math.min(Math.max(d.getUint8(p + 1) * h.q + (s >> 8 & 255) / 255 * 8 - 4, 0), 1499.9)
+        const x = Math.min(Math.max(d.getUint8(p) * h.q + (s & 255) / 255 * 5 - 2.5, 0), 1499.9), z = Math.min(Math.max(d.getUint8(p + 1) * h.q + (s >> 8 & 255) / 255 * 5 - 2.5, 0), 1499.9)
         const high = ((what & 15) + 1) * 8, r = Math.round(((what >> 4 & 7) * 1.5 + 2) * 10), kinds = what >> 7 ? FIRS : LEAFY, c = Math.floor(z / GROVES) * 4 + Math.floor(x / GROVES); let list = of.get(c)
         if (!list) of.set(c, list = [])
         list.push(Math.round((x0 + x) / UNIT), Math.round((z0 + z) / UNIT), d.getUint8(p + 2) * 20 << 16 | high << 8 | r, kinds[(s >>> 21) % kinds.length] << 24 | (s >>> 16 & RANKS - 1) << 11)

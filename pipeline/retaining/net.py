@@ -5,7 +5,7 @@ from pipeline.common.grid import SRC
 STEP = 2.5
 def meet(A, B):
     """Move ends onto the walls they nearly touch."""
-    L = shapely.linestrings(np.stack([A, B], 1)); tree = shapely.STRtree(L); ln = np.hypot(*(B-A).T); T = (B-A)/ln[:, None]; E = [A.copy(), B.copy()]
+    L = shapely.linestrings(np.stack([A, B], 1)); tree = shapely.STRtree(L); ln = np.hypot(*(B-A).T); T = (B-A)/ln[:, None]; E = [A.copy(), B.copy()]; best = np.full((2, len(A)), np.inf)
     for side, (P, Q) in enumerate(((A, B), (B, A))):
         for i, k in zip(*tree.query(shapely.points(P), predicate='dwithin', distance=2.4)):
             if i == k: continue
@@ -17,8 +17,8 @@ def meet(A, B):
             else:
                 s, r = (w[0]*T[k][1]-w[1]*T[k][0])/c, (w[0]*u[1]-w[1]*u[0])/c; x = P[i]+u*s
                 if not (-min(2.2, ln[i]*.4) < s < 2.4 and -2.4 < r < ln[k]+2.4): continue
-            old = E[side][i]; best = np.hypot(*(old-P[i]))
-            if best < 1e-9 or np.hypot(*(x-P[i])) < best: E[side][i] = x
+            m = np.hypot(*(x-P[i]))
+            if m < best[side, i]: best[side, i] = m; E[side][i] = x
     return E
 def noded(S):
     """Segments (k, 2, 2) cut where they cross or touch; millimetre coordinates."""
@@ -43,16 +43,17 @@ def loose(S):
                 if s > -L+.6 and (best is None or abs(s) < abs(best[0])): x = p+u*s; x[ax] = g*STEP; best = (s, x)
         if best: S[k, e] = best[1]
     return S
-def heights(S, P, z, ground):
-    """-> l0, l1, r0, r1, agreeing round every meeting point. P, z: ground points; ground(q): the smooth ground, where a side has no points."""
-    n = len(S); a, d = S[:, 0], S[:, 1]-S[:, 0]; ln = np.hypot(*d.T); t = d/ln[:, None]; nn = np.c_[-t[:, 1], t[:, 0]]; lines = shapely.linestrings(S); V = np.zeros((2, n, 2))      # side, stretch, end
+def heights(S, P, z, ground, told=None):
+    """-> l0, l1, r0, r1, agreeing round every meeting point. P, z: ground points; ground(q): the smooth ground, where a side has no points. told: what the finder measured
+    (n, left and right, both ends; NaN = nothing): a wall may have been moved up to a metre off the real step, on to a lot line or the edge of a road, and the points between belong to the other side."""
+    n = len(S); told = np.full((n, 2, 2), np.nan) if told is None else told; wide = np.clip(.45*np.abs(told[:, 0].mean(1)-told[:, 1].mean(1)), .15, .4); a, d = S[:, 0], S[:, 1]-S[:, 0]; ln = np.hypot(*d.T); t = d/ln[:, None]; nn = np.c_[-t[:, 1], t[:, 0]]; lines = shapely.linestrings(S); V = np.zeros((2, n, 2))      # side, stretch, end
     k = np.flatnonzero(near(P, lines)); q, i = shapely.STRtree(lines).query_nearest(shapely.points(P[k]), max_distance=1.4, all_matches=False); q = k[q]; o = P[q]-a[i]; s = (o*t[i]).sum(1)/ln[i]-.5; v = (o*nn[i]).sum(1); h = z[q]
     for side, m in enumerate((v > .1, v < -.1)):
-        ok = m.copy()
+        tell = told[:, side]; own = np.abs(h-tell[i, 0]-(tell[i, 1]-tell[i, 0])*(s+.5)); m = m & ~(own > wide[i]); ok = m.copy()
         for _ in range(3):                                          # straight line along the stretch, held level where points are few
             w = np.where(ok, np.exp(-np.abs(v)/.6), 0); f = lambda x: np.bincount(i, w*x, n); W = f(np.ones(len(h))); g = np.maximum(W, 1e-9); ms, mh = f(s)/g, f(h)/g; L = ln[i]
             b = f((s-ms[i])*(h-mh[i]))/(f((s-ms[i])**2)+.6/ln**2*1.); b = np.clip(b, -.5*ln, .5*ln); ok = m & (np.abs(h-mh[i]-b[i]*(s-ms[i])) < .3)
-        mid = S.mean(1)+nn*(1.1 if side == 0 else -1.1); far = ground(mid); lone = W < .7; mh = np.where(lone, far, mh-b*ms); b = np.where(lone, 0, b); V[side] = np.c_[mh-b/2, mh+b/2]
+        mid = S.mean(1)+nn*(1.1 if side == 0 else -1.1); far = ground(mid); far = np.where(np.isnan(tell[:, 0]), far, tell.mean(1)); lone = W < .7; mh = np.where(lone, far, mh-b*ms); b = np.where(lone, 0, b); V[side] = np.c_[mh-b/2, mh+b/2]
     # the two stretches either side of each gap between walls see the same yard: one height
     I, _, _ = ends(S); H = np.r_[np.c_[I[:, 0], np.arctan2(d[:, 1], d[:, 0])], np.c_[I[:, 1], np.arctan2(-d[:, 1], -d[:, 0])]]; left, right = np.r_[V[0][:, 0], V[1][:, 1]], np.r_[V[1][:, 0], V[0][:, 1]]
     o = np.lexsort((H[:, 1], H[:, 0])); g = H[o, 0]; first = np.r_[True, g[1:] != g[:-1]]; start = np.maximum.accumulate(np.where(first, np.arange(len(o)), 0)); last = np.r_[first[1:], True]; nxt = np.where(last, start, np.arange(len(o))+1)

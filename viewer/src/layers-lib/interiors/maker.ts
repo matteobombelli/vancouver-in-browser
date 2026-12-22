@@ -9,7 +9,7 @@ export interface Chunk { pos: Int16Array; nor: Int8Array; col: Uint8Array; info:
 type V3 = [number, number, number]
 export interface Block { x: number; d: number; hx: number; hd: number; yaw: number; y0: number; y1: number }
 
-const MOST = 36000 // triangles of small things in one room; what comes later shows as painted shelves only
+const MOST = 52000 // triangles of small things in one room; what comes later shows as painted shelves only
 export class Maker {
   chunks: Chunk[] = []; blocks: Block[] = []; tris = 0
   /** Which half is wanted now: the room and its furniture, or the small things that only show from close by. */
@@ -17,6 +17,7 @@ export class Maker {
   private pos = new Int16Array(VERTS * 4); private nor = new Int8Array(VERTS * 4); private col = new Uint8Array(VERTS * 4); private info = new Uint8Array(VERTS * 4); private uv = new Int16Array(VERTS * 2); private ix = new Uint16Array(INDICES)
   private n = 0; private k = 0
   private tx = 0; private ty = 0; private tz = 0; private c = 1; private s = 0
+  bound: [number, number] = [99, 99]                             // width and depth of the room: leaves of plants bend at its walls
   leaf = 0; param = 128                                         // which door leaf the next shapes hang on; the material's own number (0..255)
   constructor(readonly slot: number, readonly fine: boolean, private seed: number) { this.on = !fine }
   /** This room's own dice: the same throws on every visit. */
@@ -42,7 +43,8 @@ export class Maker {
   }
   private vert(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, colour: number, mat: Mat) {
     const { c, s } = this, i = this.n++, p = i * 4, P = this.pos, N = this.nor, C = this.col, I = this.info
-    P[p] = Math.round((this.tx + x * c + z * s) * UNIT); P[p + 1] = Math.round((this.ty + y) * UNIT); P[p + 2] = Math.round((this.tz - x * s + z * c) * UNIT)
+    let X = this.tx + x * c + z * s, Z = this.tz - x * s + z * c; if (mat === MAT.leaf) { X = Math.min(Math.max(X, .02), this.bound[0] - .02); Z = Math.max(Math.min(Z, -.24), .02 - this.bound[1]) }
+    P[p] = Math.round(X * UNIT); P[p + 1] = Math.round((this.ty + y) * UNIT); P[p + 2] = Math.round(Z * UNIT)
     N[p] = Math.round((nx * c + nz * s) * 127); N[p + 1] = Math.round(ny * 127); N[p + 2] = Math.round((nz * c - nx * s) * 127)
     C[p] = colour >> 16; C[p + 1] = colour >> 8 & 255; C[p + 2] = colour & 255; C[p + 3] = this.param
     I[p] = this.slot; I[p + 1] = this.leaf; I[p + 2] = mat

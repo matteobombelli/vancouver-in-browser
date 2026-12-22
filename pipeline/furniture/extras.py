@@ -54,7 +54,7 @@ class Place:
     """Keeps every footprint off the carriageway and lanes (0.4 m from the kerb), bike tracks, buildings and each other."""
     def __init__(s, t, fp, road, cycle_half):
         s.t = t; s.road = road
-        s.kerb = {False: U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4), t.lanes.buffer(.05)]), True: t.deck.buffer(.42, quad_segs=4)}
+        s.kerb = {False: U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4), t.lanes.buffer(.05), t.paths]), True: t.deck.buffer(.42, quad_segs=4)}
         for g in s.kerb.values(): shapely.prepare(g)
         s.fp = fp; s.fpt = shapely.STRtree(fp); s.grid = {}; s.dropped = {}
         near = trees(t.src)
@@ -121,6 +121,9 @@ def items(t, d, fp, lidar, cycle_half):
     g = load('city_wayfinding_map_stands'); stands = xy(g)
     for p, o in zip(stands, pd.to_numeric(g.orientation, errors='coerce').fillna(0)): add(12, 'mapstand', p, float(o))
     for p in xy(load('city_drinking_fountains')): add(14, 'drinking', p, reach=2)
+    g = load('towns_things')
+    for p, k in zip(xy(g), g.kind):
+        if k in ('drinking', 'panel'): add(14, k, p, reach=3)
     g = load('city_public_washrooms')
     for p, typ in zip(xy(g), g['type'].astype(str)):
         if str(typ).endswith('APT'): add(10, 'washroom', p, reach=6)
@@ -184,7 +187,7 @@ def items(t, d, fp, lidar, cycle_half):
                 for a, b in zip(q[:-1], q[1:]): add(25, c, (a+b)/2, bearing(right(unit(b-a))), float(np.hypot(*(b-a))), reach=0)
 
     # ---- invented: traffic signs, newspaper boxes (seeded from position)
-    for s in cls('stop').geometry:                                   # OSM says where traffic stops
+    for s in [*cls('stop').geometry, *load('towns_stops').geometry]:                      # OSM says where traffic stops; in the towns not everywhere
         p = np.array(s.coords[0]); q, tan, i, a = road(p); line = road.g[i]
         hit = road.tree.query(line, predicate='intersects'); ahead = []
         for k in hit:
@@ -231,8 +234,8 @@ def items(t, d, fp, lidar, cycle_half):
     dk = c[['e', 'n', 'kind', 'height']].copy(); lidar(dk, t); c['deck'] = dk.deck.notna()
     place = Place(t, fp, road, cycle_half); out = []
     d = settle(d, place)
-    shapely.prepare(t.walk); xy_ = d[['e', 'n']].to_numpy(float)
-    d['y'] = np.where(d.deck.notna(), d.deck, t.G(xy_)+.15*shapely.contains_xy(t.walk, *xy_.T))
+    xy_ = d[['e', 'n']].to_numpy(float)
+    d['y'] = np.where(d.deck.notna(), d.deck, t.on(xy_))
     def heading(r, p):
         q, tan, *_ = road(p)
         if isinstance(r, str): return bearing(q-p) if r == 'road' else bearing(p-q) if r == 'away' else bearing(tan)
@@ -269,10 +272,10 @@ def items(t, d, fp, lidar, cycle_half):
         g_ = rect(*at, h, w, dp); place.take(g_); put(r.kind, at, h, r.height, seed, r.deck)
     # tree grates, round the drawn trunks that stand in a sidewalk
     for p in place.trees:
-        if not shapely.contains_xy(t.walk, *p): continue
+        if not shapely.contains_xy(t.ways.paved, *p): continue       # not in the grass strip
         q, tan, *_ = road(p); h = bearing(q-p); g_ = rect(*p, h, 1, 1)
         others = [o_ for k in place.cells(g_) for o_ in place.grid.get(k, []) if g_.intersects(o_) and not any(o_ is u for u in place.trunks)]
-        if not others and place.free(g_, False, skip_taken=True) and t.walk.contains(g_):
+        if not others and place.free(g_, False, skip_taken=True) and t.ways.paved.contains(g_):
             place.take(g_); put('grate', p, h, 1, 0, False)
 
     # ---- on the poles: signal phases, street-name blades, cameras
@@ -301,7 +304,7 @@ def items(t, d, fp, lidar, cycle_half):
                 if not isinstance(nm, str): continue
                 line = major.g[i]; a = line.project(shapely.Point(S[j]))
                 v = np.array(line.interpolate(min(a+6, line.length)).coords[0])-np.array(line.interpolate(max(a-6, 0)).coords[0])
-                streets_.setdefault(' '.join(short.get(w_, w_) for w_ in nm.split()), bearing(v))
+                streets_.setdefault(re.sub(r'^Number (\d)', r'No. \1', ' '.join(short.get(w_, w_) for w_ in nm.split())), bearing(v))
             if len(streets_) < 2: continue
             Q = poles_[['e', 'n']].to_numpy(float); D = np.linalg.norm(Q[:, None]-Q[None], axis=2); two = {*np.unravel_index(D.argmax(), D.shape)}
             for i in two:
@@ -318,9 +321,9 @@ def items(t, d, fp, lidar, cycle_half):
     if not out: return d, pd.DataFrame(columns=['e', 'n', 'kind', 'heading', 'height', 'seed', 'deck', 'y']), names
     e = pd.DataFrame(out)
     # heights: the drawn surface, or the deck the thing was found on
-    base = e[['e', 'n', 'kind', 'height']].copy(); lidar(base, t); shapely.prepare(t.walk); p = e[['e', 'n']].to_numpy(float)
+    base = e[['e', 'n', 'kind', 'height']].copy(); lidar(base, t); p = e[['e', 'n']].to_numpy(float)
     e['deck'] = np.where(e.deck.astype(bool), base.deck, np.nan)
-    e['y'] = np.where(e.deck.notna(), e.deck, t.G(p)+.15*shapely.contains_xy(t.walk, *p.T))
+    e['y'] = np.where(e.deck.notna(), e.deck, t.on(p))
     # grates lie on a slope: the seed carries the rise along their local z, 1/200 per step about 128
     a = np.radians(e.heading.to_numpy(float)); f = np.c_[np.sin(a), np.cos(a)]
     run = np.where(e.kind.isin(['fence', 'handrail']), 1.0, .5)

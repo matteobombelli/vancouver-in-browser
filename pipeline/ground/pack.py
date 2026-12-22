@@ -1,6 +1,6 @@
 """ANY north-up RGB images, one per source tile and named E_N.<ext> -> what the viewer loads, in tiles/ground/:
 0/ (500 m leaf), 1/, 2/ (source tile; 2 with trees and small roofs painted in), 3/ (6 km block): colour pictures. PIXELS has their size.
-class/ and weather/ (leaf, WebP): which material, 0.25 m, and how light or dark it is there, 1 m, both from pipeline.ground.paint. dir/: bearing of the street grid.
+class/ and weather/ (leaf, WebP): which material, 0.25 m, and how light or dark it is there, 0.5 m, both from pipeline.ground.paint. dir/: bearing of the street grid.
 usage: python -m pipeline.ground.pack E_N ... [IMAGE_DIR]   (default folder: data/work/G3/paint, painted first by pipeline.ground.paint)"""
 import sys, os, subprocess, shutil, pathlib, time
 from concurrent.futures import ThreadPoolExecutor
@@ -51,7 +51,7 @@ def put(img, path, **kw):
     path.parent.mkdir(parents=True, exist_ok=True); t = path.with_name(f'.{os.getpid()}_{path.name}'); img.save(t, 'webp', **kw); os.replace(t, path)
 def classes(src):
     e0, n0 = parse(src)
-    for sub, metre, kw in (('class', 4, dict(lossless=True, exact=True, method=4)), ('weather', 1, dict(quality=60))):
+    for sub, metre, kw in (('class', 4, dict(lossless=True, exact=True, method=4)), ('weather', 2, dict(quality=55))):
         f = WORK/'G3'/sub/f'{src}.png'
         if not f.exists(): continue
         img = Image.open(f)

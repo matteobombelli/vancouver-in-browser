@@ -76,7 +76,7 @@ def layers():
         size = q.stat().st_size if q.exists() else int(urllib.request.urlopen(urllib.request.Request(SITE+p, method='HEAD', headers={'User-Agent': 'city-map-builder'}), timeout=60).headers['Content-Length'])
         if q.exists():
             z = zipfile.ZipFile(q); m = next((y for y in z.namelist() if y.lower().endswith('.dbf')), None); rows = int.from_bytes(z.open(m).read(8)[4:8], 'little') if m else sum(1 for _ in z.open(next(y for y in z.namelist() if y.endswith('.csv'))))-1
-        t, why = used.get(x) or ('dnv_addresses' if x == 'BldAddress' else '', next((v for k, v in sorted(REST.items(), key=lambda i: -len(i[0])) if k in x), '')); out.append(f'{x:36}{size/1e6:9.2f} MB {rows:>8} rows  {"/".join(f):28} {t:22} {why}')
+        t, why = used.get(x) or ('dnv_addresses' if x == 'BldAddress' else '', next((v for k, v in sorted(REST.items(), key=lambda i: -len(i[0])) if x.startswith(k) or len(k) > 3 and k in x), '')); out.append(f'{x:36}{size/1e6:9.2f} MB {rows:>8} rows  {"/".join(f):28} {t:22} {why}')
     (RAW/'dnv_layers.txt').write_text('Every layer on geoweb.dnv.org/data: size of the zip (shapefile where there is one), rows, formats, our table in data/work/vec, use\n'+'\n'.join(out)+'\n'); print(len(out), 'layers')
 if __name__ == '__main__':
     if sys.argv[1:] == ['list']: layers()

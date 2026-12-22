@@ -1,8 +1,8 @@
 """Parked vehicles: python -m pipeline.cars.pack SRC [SRC ...]
 Real ones are fitted to the LiDAR returns 0.3-4 m above streets, lanes, surface car parks and driveways. Nothing stands in traffic:
 a car seen at a kerb is snapped to it and aligned; one seen in a travel lane (or anywhere nobody may park) goes to a free kerb space
-nearby or is dropped. Kerb spaces and lane garage pads the scan found empty are filled to a plausible share (flag INVENTED), seeded
-from position. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
+nearby or is dropped. Kerb spaces, lane garage pads, driveways and the bays of car parks (bays.py) that the scan found empty are filled to a
+plausible share (flag INVENTED), seeded from position. Run it after pipeline.yards.pack, which draws the driveways. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
 import sys, json, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
@@ -14,8 +14,10 @@ from pipeline.common.ground import height
 from pipeline.common import parts
 from pipeline.common.grid import WORK, OUT, SRC, parse
 from pipeline.streets import pack as streets
-from pipeline.streets.pack import HALF, U, Ground, vectors, surfaces, polygons, centre_lines, junctions, zones, cross_sections
-from pipeline.ground.paint import LANE_HALF
+from pipeline.streets.pack import HALF, U, Ground, Lift, vectors, polygons, centre_lines, junctions, zones, cross_sections
+from pipeline.streets.ways import LANE_HALF, of
+from pipeline.furniture.towns import lane_lines, records as with_towns
+from pipeline.cars.bays import bays, lots, share
 from pipeline.trees.read import standing
 
 KINDS = ['hatchback', 'sedan', 'suv', 'van', 'pickup', 'truck', 'bus', 'motorcycle']
@@ -33,6 +35,7 @@ PITCH = 6.2                 # metres of kerb per space
 RESIDENTIAL = {'R1', 'R3', 'R4', 'R5', 'RT', 'RM', 'RA', 'RR', 'FSD'}
 SCALE, YSCALE, OFF, ROLL, TILT = .025, .01, 40, .0171, .002
 REC = np.dtype([('x', '<u2'), ('z', '<u2'), ('y', '<u2'), ('hp', '<u2'), ('pitch', 'i1'), ('kc', 'u1'), ('length', 'u1'), ('rh', 'u1')])
+FULL = {'': .45/.88, 'CNV': .4, 'ubc': .3, 'DNV': .2, 'DWV': .2, 'nv': .2, 'ri': .2}      # how much of a quiet street's kerb is taken; in the suburbs cars stand on driveways
 CANON = np.array([.917, .399])   # which way along a kerb counts up (bearing 66: far from both street grids and their normals)
 EMPTY = shapely.Polygon()
 
@@ -50,8 +53,7 @@ def dice(*key):
 
 class Tile:
     def __init__(s, src):
-        s.src = src; s.e0, s.n0 = parse(src); load, r = vectors(src); s.load = load; s.G = Ground(src); s.far = height(src)
-        _, closed, walk = surfaces(load, r); s.closed, s.walk = closed, walk
+        s.src = src; s.e0, s.n0 = parse(src); load, r = vectors(src); W = of(src); closed, walk = s.closed, s.walk = W.closed, W.walk; load = s.load = with_towns(load, closed); s.G = Ground(src); s.far = height(src); s.lift = Lift(W.low); s.apron = W.apron
         # the crosswalks exactly where streets paints them: note every crossing-sized rectangle it asks for
         seen, real = [], streets.across
         def spy(c, t, n, lo, hi, along, width):
@@ -62,14 +64,10 @@ class Tile:
         try: marks = streets.paint(load, r, closed, closed)[0] if len(r) else dict(green=EMPTY)
         finally: streets.across = real
         s.cross = union(seen).intersection(closed)
-        infra = load('osm_infrastructure'); lot = infra[(infra['class'] == 'parking') & infra.geom_type.str.contains('Polygon')]
-        lot = lot[lot.source_tags.astype(str).str.contains('"parking": "surface"')]
-        s.lots = union(lot.geometry.values); s.lot_list = polygons(s.lots)
-        s.lane_lines = shapely.get_parts(load('city_lanes').geometry.values)
-        s.lanes = union(shapely.buffer(s.lane_lines, 3.2))
-        service = r[r['class'].eq('service')]
-        drive = service[service.subclass.astype(str).isin(['driveway', 'parking_aisle'])]
-        s.drive = union(shapely.buffer(drive.geometry.values, 2.8))
+        infra = load('osm_infrastructure'); s.lots = union(list(lots(load)[0])); s.lot_list = polygons(s.lots)
+        s.lane_lines = lane_lines(load); s.lanes = W.lanes; service = r[r['class'].eq('service')]
+        f = WORK/f'yards/{src}_ground.parquet'; y = gpd.read_parquet(f) if f.exists() else None; s.drives = [] if y is None else [p for g in y.geometry[y.kind.eq('drive')] for p in polygons(g)]
+        s.drive = U([W.service, *s.drives])
         s.lines = centre_lines(r)
         J = junctions(s.lines); Z = zones(s.lines, J); cross_sections(s.lines, closed, union(Z))
         s.J = J; s.jt = cKDTree(shapely.get_coordinates([c for c, _, _ in J])) if J else None
@@ -88,7 +86,7 @@ class Tile:
         s.bridge = union(shapely.buffer(bridge.geometry.values, 7))
         # --- where nobody parks at the kerb
         st = load('city_public_streets'); s.st = st.geometry.values; s.stt = shapely.STRtree(s.st)
-        s.use = st.streetuse.to_numpy(); s.block = st.hblock.astype(str).to_numpy()
+        s.use = st.streetuse.to_numpy(); s.block = st.hblock.astype(str).to_numpy(); town = st.reindex(columns=['town']).town; s.full = dict(zip(s.block, town.map(FULL).fillna(FULL[''])))
         m = load('city_parking_meters').geometry.values; s.meters = shapely.get_coordinates(m); s.mt = cKDTree(s.meters) if len(m) else None
         mouths = []
         for g, w in [*((g, 3.0) for g in s.lane_lines), *((g, 3.0 if sub == 'alley' else 2.2) for g, sub in zip(service.geometry.values, service.subclass.astype(str)) if sub in ('alley', 'driveway', 'parking_aisle'))]:
@@ -102,8 +100,9 @@ class Tile:
         green = marks['green'].buffer(.2) if not marks['green'].is_empty else EMPTY
         cyc = union(shapely.buffer(r.geometry[r['class'].eq('cycleway')].values, 1.3))
         kerb_at = s.on_kerb
+        rule = load('dnv_kerb_rules'); rule = rule[rule.kind.isin(['no parking', 'no stopping', 'bus zone', 'loading zone', 'commercial loading zone'])]
         s.no = dict(crosswalk=s.cross.buffer(1.), mouth=union(mouths+list(shapely.buffer(gates, 3.5))), hydrant=union([shapely.Point(kerb_at(p)).buffer(5.) for p in hyd]),
-                    bike=union([green, cyc]), water=s.water)
+                    bike=union([green, cyc]), rule=union(shapely.buffer(rule.geometry.values, 2.2, cap_style='flat')), water=s.water)
         stops = [*shapely.get_coordinates(infra[infra['class'].eq('bus_stop') & (infra.geom_type == 'Point')].geometry.values)]
         od = load('osm_detail'); stops += [*shapely.get_coordinates(od[od.kind.eq('highway=bus_stop')].geometry.centroid.values)]
         zonesb = []
@@ -227,7 +226,7 @@ def detect(t):
     pairs = cKDTree(P).query_pairs(.85, output_type='ndarray')
     lab = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), (len(P), len(P))), directed=False)[1]
     order = np.argsort(lab, kind='stable'); starts = np.flatnonzero(np.r_[True, np.diff(lab[order]) != 0])
-    trees = t.load('city_public_trees'); tt = cKDTree(shapely.get_coordinates(trees.geometry)) if len(trees) else None
+    trees = np.concatenate([shapely.get_coordinates(t.load(n).geometry.centroid) for n in ('city_public_trees', 'dnv_trees', 'ubc_trees')]); tt = cKDTree(trees) if len(trees) else None
     cars = []; why = dict(small=0, shape=0, tree=0, foliage=0)
     if not len(P): return cars, why, everything
     for g in np.split(order, starts[1:]):                            # one loop per blob, not per point
@@ -345,7 +344,7 @@ def contacts(c, d, L, W, kind):
 
 def surface(t, xy):
     """Height of what is drawn: terrain, sidewalk 15 cm above it, road fill and paint just over it."""
-    return t.ground(xy)+np.where(shapely.contains_xy(t.walk, *xy.T), .15, .015*shapely.contains_xy(t.closed, *xy.T))
+    return t.ground(xy)+np.where(shapely.contains_xy(t.walk, *xy.T), t.lift(xy), .015*shapely.contains_xy(t.closed, *xy.T))
 
 def wheels(t, c, d, L, W, kind):
     """Height at the centre, pitch and roll of the plane through the four wheel contacts; None if they won't sit on one."""
@@ -401,10 +400,10 @@ class Kerb:
         use, block = t.street(c)
         if use not in ('Residential', 'Collector', 'Arterial', 'Secondary Arterial'): return None
         cu = u if u@CANON > 0 else -u; side = int(n@left(cu) > 0)
-        key = (zlib.crc32(block.encode()), side)
+        key = (zlib.crc32(block.encode()), side); full = t.full[block]
         if width < 7.4 and int(dice(key[0], 7)[0]*2) != side: return None   # narrow: one side only
         metered = bool(t.mt is not None and t.mt.query(c)[0] < W/2+GAP+4.5)
-        return dict(c=c, d=heading, u=u, n=n, key=key, use=use, metered=metered, at=(r, i, slide))
+        return dict(c=c, d=heading, u=u, n=n, key=key, use=use, metered=metered, at=(r, i, slide), full=full)
 
     def anchors(s):
         """One point of kerb per PITCH metres, where two tiles agree on it."""
@@ -489,15 +488,15 @@ def park(t, found, placed):
         if car.get('key'): real[car['key']] = real.get(car['key'], 0)+1
     for key, qs in sides.items():
         meter = key in metered
-        if meter: share = .65
+        if meter: part = .65
         elif arterial(qs[0]) or dice(key[0], key[1], 11)[0] < .12: continue
-        else: share = .45/.88
+        else: part = qs[0]['full']
         empty = []
         for q in qs:
             box = footprint(q['c'], q['u'], 5.0, 1.92)
             if placed.free(box, q['c'], .5): empty.append(q)
         if not empty: continue
-        chance = np.clip((share*len(qs)-real.get(key, 0))/len(empty), 0, 1)
+        chance = np.clip((part*len(qs)-real.get(key, 0))/len(empty), 0, 1)
         for q in empty:
             k = np.round(q['c']/2).astype(int)
             if dice(k[0], k[1], 3)[0] >= chance: continue
@@ -562,7 +561,7 @@ def nudges(d):
 def pads(t, placed, returns):
     """Garage pads and driveways off the lanes of residential blocks: a car on about one in four of those the scan saw open."""
     if not len(t.lane_lines): return
-    z = t.load('city_zoning_districts_and_labels'); home = union(z[z.zoning_category.isin(RESIDENTIAL)].geometry.values); shapely.prepare(home)
+    z = t.load('city_zoning_districts_and_labels'); u = t.load('osm_land_use'); u = u[u['class'].eq('residential')]; home = union(z[z.zoning_category.isin(RESIDENTIAL)].geometry.values).union(union(u.geometry.values).difference(union(t.load('city_city_boundary').geometry.values))); shapely.prepare(home)
     tree, P, h = returns[:3]
     for g in t.lane_lines:
         if g.length < 12: continue
@@ -579,11 +578,42 @@ def pads(t, placed, returns):
                 mid = p+n*(LANE_HALF+car['L']/2+.25); nose = n if roll[1] < .6 else -n
                 box = footprint(mid, nose, car['L'], car['W'])
                 if not shapely.contains_xy(home, *mid) or blocked(t, box): continue
-                near = tree.query_ball_point(mid, 3.2)
-                if len(near):
-                    r = P[near]-mid; inside = (np.abs(r@nose) < car['L']/2) & (np.abs(r@left(nose)) < car['W']/2)
-                    if ((h[near] > .5) & inside).sum() > 2: continue  # a shed, a fence, a hedge
+                if stands(returns, mid, nose, car): continue          # a shed, a fence, a hedge
                 placed.take(car, mid, nose, 'drive', .3)
+
+def stands(returns, mid, nose, car):
+    """Whether the scan saw something there."""
+    tree, P, h = returns[:3]; near = tree.query_ball_point(mid, 3.2)
+    if not len(near): return False
+    r = P[near]-mid; inside = (np.abs(r@nose) < car['L']/2) & (np.abs(r@left(nose)) < car['W']/2); return ((h[near] > .5) & (h[near] < 2.6) & inside).sum() > 2
+
+def driveways(t, placed, returns):
+    """House driveways as pipeline.yards draws them: a car on about every second one, at the garage end, sometimes two abreast."""
+    for g in t.drives:
+        if not 13 < g.area < 260: continue
+        c = shapely.get_coordinates(shapely.minimum_rotated_rectangle(g)); a, b = c[1]-c[0], c[2]-c[1]; a, b = (a, b) if np.hypot(*a) >= np.hypot(*b) else (b, a); L, wide, u = np.hypot(*a), np.hypot(*b), unit(a)
+        if L < 4.6 or wide < 2.2: continue
+        m = shapely.get_coordinates(g.centroid)[0]; k = np.round(m).astype(int); roll = dice(k[0], k[1], 29); u = u if shapely.distance(shapely.Point(m+u*L/2), t.closed) >= shapely.distance(shapely.Point(m-u*L/2), t.closed) else -u
+        for i, off in enumerate((-wide/4, wide/4) if g.area/L > 4.8 else (0.,)):
+            if roll[i] >= .42: continue
+            car = pick((k[0], k[1], 31+i)); nose = u if dice(k[0], k[1], 37+i)[0] < .8 else -u
+            for back in (.4, 1.2, 2.2, 3.4):
+                mid = m+u*(L/2-back-car['L']/2)+left(u)*off; box = footprint(mid, nose, car['L'], car['W'])
+                if g.buffer(.35).contains(box) and not blocked(t, box) and not stands(returns, mid, nose, car) and placed.take(car, mid, nose, 'drive', .3): break
+
+def fill_lots(t, placed, returns):
+    """Free bays of open car parks, to the share such a car park usually has; cars the scan saw count."""
+    c, v, lot, tags = bays(t.load, U([t.closed, t.walk]))
+    if not len(c): return
+    k = (np.abs(c-[t.e0+SRC/2, t.n0+SRC/2]) < SRC/2+PAD).all(1); real = shapely.points([o['c'] for o in placed.cars if o['place'] == 'lot']) if placed.cars else np.zeros(0, object); G = lots(t.load)[0]
+    for j in np.unique(lot[k]):
+        n = (lot == j).sum(); here = k & (lot == j); part = here.sum()/n; have = shapely.contains(G[j], real).sum() if len(real) else 0; want = share(tags[j], n, dice(*np.round(c[lot == j][0]).astype(int), 41)[0])*n*part-have
+        free = [i for i in np.flatnonzero(here) if placed.free(footprint(c[i], v[i], 4.9, 1.95), c[i], .3)]
+        for i in free:
+            q = np.round(c[i]*2).astype(int); roll = dice(q[0], q[1], 43)
+            if roll[0] >= want/max(len(free), 1): continue
+            car = pick((q[0], q[1], 47)); nose = v[i] if roll[1] < .7 else -v[i]; mid = c[i]+v[i]*(roll[2]-.5)*.4
+            if not blocked(t, footprint(mid, nose, car['L'], car['W'])) and not stands(returns, mid, nose, car): placed.take(car, mid, nose, 'lot', .3)
 
 def colours(cars, seed):
     """Canadian mix; brighter laser returns get the lighter paints."""
@@ -629,7 +659,7 @@ def run(src):
     off_street(t, [c for c in found if id(c) not in ids], placed)
     kerb, stats = park(t, road, placed)
     motorcycles(t, kerb, placed)
-    pads(t, placed, returns)
+    pads(t, placed, returns); driveways(t, placed, returns); fill_lots(t, placed, returns)
     cars = [c for c in placed.cars if mine(t, c['c'])]
     colours(cars, list(parse(src)))
     up = []

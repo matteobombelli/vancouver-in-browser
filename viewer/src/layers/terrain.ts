@@ -1,6 +1,7 @@
 import { Color, DataTexture, MeshStandardMaterial, SRGBColorSpace, Vector3, type Mesh, type Texture } from 'three'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { ORIGIN, type LayerFactory } from '../core/types'
+import { absent } from '../core/files'
 import { streamTiles } from '../core/tileset'
 import { GROUND, loadBearings, streetUniforms } from '../layers-lib/ground/detail'
 import { CLASSES, classesBusy, classUniforms, followClasses } from '../layers-lib/ground/classes'
@@ -41,7 +42,7 @@ if (gSky > 0.) { vec3 V = normalize(vGround - cameraPosition); totalEmissiveRadi
       waiting--
       if (m.userData.gone) return t.dispose()
       t.colorSpace = SRGBColorSpace; t.anisotropy = 8; t.needsUpdate = true; map.value = t; m.userData.map = t
-    }, undefined, err => { waiting--; console.error('ground texture failed', lod, e, n, err) })
+    }, undefined, err => { waiting--; if (!absent(err)) console.error('ground texture failed', lod, e, n, err) })
     return m
   }
   const s = streamTiles(ctx, 'terrain', ground)

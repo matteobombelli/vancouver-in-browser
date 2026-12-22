@@ -3,15 +3,35 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { SURFACES } from '../core/surfaces'
 import { hidden } from '../core/hidden'
 import { quality } from '../core/quality'
-/** One material for all landmarks. aSurf: roughness, metalness, 1 = glass with rooms behind it; aGlow: square root of a quarter of its own light. */
+/** A part whose material is named after a kind in core/surfaces.ts ('cast', 'granite', 'cedar') has that surface close up. These names of older models mean something else there. 'metal' is ribbed sheet only if its metalness is under .3. */
+const KINDS = Object.keys(SURFACES), OLD: Record<string, string> = { masonry: 'stone', terracotta: 'stone', wall: 'stucco', plaster: 'stucco', tile: '', red: 'metal', blue: 'metal' }
+const kindOf = (m: MeshStandardMaterial) => { const n = m.name === 'wall' && m.metalness > .1 ? 'metal' : OLD[m.name] ?? m.name; return n === 'metal' && m.metalness >= .3 ? 0 : KINDS.indexOf(n) + 1 }
+/** One material for all landmarks. aSurf: roughness, metalness, 1 = glass with rooms behind it, kind of surface (0 = plain); aGlow: square root of a quarter of its own light. */
 function material() {
   const m = new MeshStandardMaterial({ vertexColors: true })
   m.onBeforeCompile = s => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aSurf, aGlow; varying vec3 vSurf, vGlow;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = aSurf; vGlow = aGlow * aGlow * 4.;')
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSurf, vGlow;')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;')
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aSurf; attribute vec3 aGlow; varying vec3 vSurf, vGlow; flat varying int vKind;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = aSurf.xyz; vKind = int(aSurf.w * 255. + .5); vGlow = aGlow * aGlow * 4.;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSurf, vGlow; flat varying int vKind; vec3 lBump = vec3(0.); float lRough;')
+      .replace('#include <color_fragment>', /* glsl */`#include <color_fragment>
+  lRough = vSurf.x;
+  { vec2 kx = dFdx(vDay.xz), ky = dFdy(vDay.xz); float hx = dFdx(vDay.y), hy = dFdy(vDay.y), near = 1. - smoothstep(70., 120., distance(cameraPosition, vDay));
+    if (vKind > 0 && near > 0.) { // metres along the wall and up it; on level ground, along the axes
+      vec3 N = inverseTransformDirection(normalize(vNormal), viewMatrix), U = vec3(1., 0., 0.), V = vec3(0., 0., 1.), t; vec2 m = vDay.xz, dx = kx, dy = ky;
+      bool rock = vKind == SURF_ROCK + 1 || vKind == SURF_ROCK_MOSSY + 1;
+      if (abs(N.y) < .7 && rock) { bool e = abs(N.x) > abs(N.z); U = e ? vec3(0., 0., 1.) : vec3(1., 0., 0.); V = vec3(0., 1., 0.); m = vec2(e ? vDay.z : vDay.x, vDay.y); dx = vec2(e ? kx.y : kx.x, hx); dy = vec2(e ? ky.y : ky.x, hy); } // the same for neighbouring facets
+      else if (abs(N.y) < .7) { U = normalize(vec3(-N.z, 0., N.x)); V = vec3(0., 1., 0.); m = vec2(dot(m, U.xz), vDay.y); dx = vec2(dot(kx, U.xz), hx); dy = vec2(dot(ky, U.xz), hy); }
+      vec4 s = rock ? surfFree(vKind - 1, m, dx, dy, t) : surfGrad(vKind - 1, m, dx, dy, t);
+      if (vKind == SURF_ROCK + 1) { // moss where rain stays
+        vec2 q = vDay.xz * .8 + vDay.y * vec2(.35, .5), a = kx * .8 + hx * vec2(.35, .5), b = ky * .8 + hy * vec2(.35, .5); float moss = smoothstep(.5, .85, wear(q, a, b).x + .5 * N.y);
+        if (moss > 0.) { vec3 g; vec4 o = surfFree(SURF_ROCK_MOSSY, m, dx, dy, g); s = mix(s, o, moss); t = mix(t, g * vec3(.8, 1.05, .45), moss); }
+      }
+      diffuseColor.rgb *= mix(vec3(1.), t, near); lBump = -(U * s.y + V * s.z) * .7 * near; lRough = mix(lRough, s.w, near * .7);
+    } }`)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + mat3(viewMatrix) * lBump);')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = lRough;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;')
       .replace('#include <emissivemap_fragment>', /* glsl */`#include <emissivemap_fragment>
   totalEmissiveRadiance += vGlow * mix(.04, 1., uDayNight); // lights are for the night
   if (uDayNight > .01 && vSurf.z > .5) { // rooms of 3.2 x 3.4 m behind the glass, every third one lit
@@ -34,11 +54,11 @@ function join(parts: Mesh[]) {
   const pos = new Float32Array(nv * 3), nor = new Int8Array(nv * 4), col = new Uint8Array(nv * 4), surf = new Uint8Array(nv * 4), glow = new Uint8Array(nv * 4), index = new Uint32Array(ni), v = new Vector3(); let k = 0, t = 0
   for (const m of parts) {
     const g = m.geometry, p = g.attributes.position, n = g.attributes.normal, c = g.attributes.color, S = g.attributes._surf, G = g.attributes._glow, own = m.material as MeshStandardMaterial, e = own.emissive, bright = own.emissiveIntensity
-    const s = [own.roughness, own.metalness, own.roughness < .25 && own.metalness > .2 && !e.getHex() ? 1 : 0].map(x => x * 255), l = [e.r, e.g, e.b].map(x => Math.min(Math.sqrt(x * bright / 4), 1) * 255)
+    const s = [own.roughness, own.metalness, own.roughness < .25 && own.metalness > .2 && !e.getHex() ? 1 : 0].map(x => x * 255), l = [e.r, e.g, e.b].map(x => Math.min(Math.sqrt(x * bright / 4), 1) * 255), kind = S ? 0 : kindOf(own)
     for (let i = 0; i < g.index!.count; i++) index[t++] = g.index!.getX(i) + k
     for (let i = 0; i < p.count; i++, k++) {
       v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld).toArray(pos, k * 3); v.fromBufferAttribute(n, i)
-      nor.set([v.x * 127, v.y * 127, v.z * 127], k * 4); col.set([c.getX(i) * 255 + .5, c.getY(i) * 255 + .5, c.getZ(i) * 255 + .5, 255], k * 4); surf.set(S ? [S.getX(i) * 255 + .5, S.getY(i) * 255 + .5, S.getZ(i) * 255 + .5] : s, k * 4); glow.set(G ? [G.getX(i) * 255 + .5, G.getY(i) * 255 + .5, G.getZ(i) * 255 + .5] : l, k * 4)
+      nor.set([v.x * 127, v.y * 127, v.z * 127], k * 4); col.set([c.getX(i) * 255 + .5, c.getY(i) * 255 + .5, c.getZ(i) * 255 + .5, 255], k * 4); surf.set(S ? [S.getX(i) * 255 + .5, S.getY(i) * 255 + .5, S.getZ(i) * 255 + .5] : s, k * 4); surf[k * 4 + 3] = kind; glow.set(G ? [G.getX(i) * 255 + .5, G.getY(i) * 255 + .5, G.getZ(i) * 255 + .5] : l, k * 4)
     }
     g.dispose(); own.dispose()
   }
@@ -47,7 +67,7 @@ function join(parts: Mesh[]) {
 }
 type Entry = { slug: string; x: number; z: number; size: number }
 /** Metres from its box where a landmark's coarser copy takes over: true to 0.6 m, then to 2.2 m (0.7 pixels). Made by tools/far.mjs. */
-const NEAR = [700, 2500]
+const NEAR = [550, 2500]
 /** Hand-modelled landmarks: /tiles/landmarks/index.json lists them, each GLB is in world space. far.glb holds them all, coarse, and comes first. All are drawn as one. */
 const make: LayerFactory = async ctx => {
   const list: Entry[] = await fetch('/tiles/landmarks/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : [])

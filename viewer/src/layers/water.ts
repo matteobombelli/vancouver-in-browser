@@ -22,6 +22,7 @@ const make: LayerFactory = async ctx => {
     Object.assign(s.uniforms, u)
     s.vertexShader = 'varying vec2 vSea; varying float vLevel;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec3 p = (modelMatrix * vec4(position, 1.)).xyz; vSea = p.xz; vLevel = p.y; }')
     s.fragmentShader = `varying vec2 vSea; varying float vLevel; uniform float uTime, uEvening, uMoon; uniform vec3 uSun, uGlint, uLit;
+#define DAY_AT vec3(vSea.x, vLevel, vSea.y)
 ${DAY}
 float hash(ivec2 p) { uvec2 q = uvec2(p) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * (1. / 4294967295.); }
 // slope (d/dx, d/dz) of smooth value noise
@@ -53,14 +54,14 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       vec3 V = normalize(cameraPosition - vec3(vSea.x, vLevel, vSea.y)), r = reflect(-V, wn);
       // waves hidden behind one another keep the far sea from turning into a mirror
       float F = .03 + .97 * pow(1. - clamp(dot(wn, V), .13, 1.), 5.);
-      vec3 sky = mix(vec3(.42, .54, .66), vec3(.11, .21, .36), pow(clamp(abs(r.y), 0., 1.), .6)) * uLit;
-      // towards evening: the sky as it is, orange under the sunset; waves lift what they mirror off the horizon
-      if (uEvening > 0.) {
-        vec3 m = skyMirror(vec3(r.x, abs(r.y) * .9 + .025 + .05 * ruffle, r.z));
-        m = max(mix(vec3(dot(m, vec3(.3, .6, .1))), m, 1.35), 0.);
-        sky = mix(sky, m * .92 + vec3(.0022, .0058, .015) * uMoon, uEvening);
-      }
-      vec3 body = vec3(.011, .034, .037) * uLit * (1. + .25 * ruffle);
+      // the sky as it is, clouds and sunset too; waves lift what they mirror off the horizon. By day a little deeper blue than the sky's own picture
+      vec3 m = skyMirror(vec3(r.x, abs(r.y) * .9 + .025 + .05 * ruffle, r.z));
+      m = max(mix(vec3(dot(m, vec3(.3, .6, .1))), m, 1.65), 0.);
+      vec3 sky = mix(m * vec3(.62, .72, .84), m * mix(vec3(.68, .78, .92), vec3(.92), smoothstep(.6, 1., uEvening)) + vec3(.0022, .0058, .015) * uMoon, uEvening);
+      // near the eye: the shore and its buildings as well, drawn out downwards by the waves
+      float d = distance(cameraPosition, vec3(vSea.x, vLevel, vSea.y)), shore = (1. - smoothstep(150., 600., d)) * (1. - smoothstep(30., 90., cameraPosition.y - vLevel));
+      if (shore > 0.) sky = mix(sky, mirror(normalize(vec3(r.x, abs(r.y) * .75 + .01, r.z)), .22) * vec3(.82, .88, .94), shore * (1. - .35 * ruffle));
+      vec3 body = vec3(.009, .026, .034) * uLit * (1. + .25 * ruffle);
 #ifdef POND
       body = vColor.rgb * (vColor.a > .75 ? .16 : .75) * uLit;
 #endif

@@ -44,7 +44,8 @@ def within(n, metres):
     """`n`, but only loaded and drawn within this distance of the camera (core/tileset.ts turns 1 m of error into 130 m)."""
     c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, metres/130, None, [n], 'ADD')
 def tileset(path, root):
-    path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': root}, separators=(',', ':')))
+    def short(n): b = n['boundingVolume']['box']; return {**n, 'boundingVolume': {'box': [round(v+(.05 if i in (3, 7, 11) else 0), 1) if v else 0 for i, v in enumerate(b)]}, 'geometricError': round(n['geometricError'], 2), **({'children': [short(c) for c in n['children']]} if n.get('children') else {})}      # centimetres in a box only make the list twice as long
+    path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': short(root)}, separators=(',', ':')))
 BLOCK, FAR = 6000, {'terrain': 46}     # layers with one merged, coarser mesh per 6 km block, OUT/<layer>/3/<the block's SW corner>.glb, and the metres of detail lost by drawing it (46 = used beyond 6 km). After writing one, call join(layer).
 def publish(layer, src, build):
     """build(tmp) writes this source tile's GLBs under tmp (same sub-folders as before: 0/E_N.glb ...) and returns its node, or None if there is nothing.
@@ -57,6 +58,8 @@ def publish(layer, src, build):
     for d in {f.parent for f in out.rglob('*.glb')}-({out/'3'} if layer in FAR else set()):      # a block's file may bear the name of the source tile in its corner
         for f in d.glob('*.glb'):
             if (f.stem == src or f.stem in leaves(src)) and f.relative_to(out) not in files: f.unlink()
+    for f in out.glob('*/*.bin'):
+        if (f.stem == src or f.stem in leaves(src)) and f.relative_to(out) not in files and f.parent.name not in ('far', 'dir'): f.unlink()
     for f in files: (out/f).parent.mkdir(parents=True, exist_ok=True); os.replace(tmp/f, out/f)
     shutil.rmtree(tmp); d = WORK/'nodes'/layer; d.mkdir(parents=True, exist_ok=True); p = d/f'{src}.json'
     if n is None: p.unlink(missing_ok=True)
@@ -68,6 +71,7 @@ def join(layer, group=BLOCK):
     from .grid import OUT, WORK, parse, lock
     held = lock(f'join_{layer}')      # noqa: kept until return, so two tiles finishing together both get in
     G = {}
+    if layer == 'buildings': from pipeline.buildings.pack import skyline; skyline(OUT/layer, group)
     for p in sorted((WORK/'nodes'/layer).glob('*.json')): e, n = parse(p.stem); G.setdefault((e//group, n//group), []).append(json.loads(p.read_text()))
     if not G: return
     def over(ns): b = np.array([n['boundingVolume']['box'] for n in ns]); c, h = b[:, :3], b[:, [3, 7, 11]]; return (c-h).min(0), (c+h).max(0)

@@ -1,4 +1,5 @@
-"""python -m pipeline.names.check SRC [--sample N]: points on walls, normals to free ground, no overlapping frontages; then the counts."""
+"""python -m pipeline.names.check SRC [--sample N]: points on walls, normals to free ground, no overlapping frontages, no house called after a person;
+a street door with a number on nearly every building where anybody lives or works; then the counts."""
 import sys, numpy as np, pandas as pd, geopandas as gpd, shapely
 from pipeline.common.grid import WORK
 from pipeline.names.build import Area
@@ -27,6 +28,11 @@ def main(src, sample=0):
         over += int(((np.diff(t) < (w[1:]+w[:-1])/2-.05) & (np.abs(np.diff(o)) < .3)).sum())
     if over: bad.append(f'{over} overlapping frontages')
     if len(n) and (n.name.str.len() > 28).any(): bad.append('a name over 28 characters')
+    # where people live or work: a door, and a number on it
+    lived = A.mine & (A.area >= 90) & (A.high > 2.5) & ~np.isin(A.cls, ['garage', 'garages', 'shed', 'roof', 'parking', 'greenhouse', 'carport', 'hangar', 'barn', 'farm_auxiliary', 'transportation', 'service', 'storage_tank', 'boathouse']); front = d[d.kind.isin(['home', 'main', 'shop'])]
+    has, said = np.isin(A.bid[lived], front.bid), np.isin(A.bid[lived], front.bid[front.number > 0]); print(f'  {lived.sum()} buildings to live or work in: {has.mean() if len(has) else 1:.0%} have a street door, {said.mean() if len(said) else 1:.0%} with a number')
+    if lived.sum() > 60 and said.mean() < .75: bad.append('too few doors with a number')
+    if (own := n.name.str.contains(r'\bResidence$') & n.source.eq('dnv')).any(): bad.append(f'{own.sum()} houses named after a person')
     # share of the survey's storefronts that made it onto a wall
     e, nn = map(int, src.split('_'))
     sf = A.load('city_storefronts_inventory').sort_values('year_recorded').drop_duplicates('store_id', keep='last')
@@ -42,6 +48,7 @@ def main(src, sample=0):
     print('  source', n.source.value_counts().to_dict()); print('  role', n.role.value_counts().to_dict()); print('  kind', n.kind.value_counts().to_dict())
     print('  doors', d.kind.value_counts().to_dict())
     shop = have[have.role == 'shop']
+    listed = n[n.source.str.contains('osm')]; print(f'  mapped shops and offices: {len(listed)}, {(listed.role == "shop").sum()} with a sign of their own')
     print(f'  survey rows placed but not on the street: {(have.role != "shop").sum()}')
     print(f'  survey: {total} storefronts in this tile\'s buildings (of {int(inside.sum())} in the tile), {len(shop)} shop frontages from them ({len(shop)/max(total, 1):.0%})')
     if sample:

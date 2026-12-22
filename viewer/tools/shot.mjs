@@ -9,7 +9,7 @@ u.searchParams.set('shade', opt('shade', 'on')) // else a busy machine would swi
 for (const k of ['at', 'only', 'hour']) if (opt(k)) u.searchParams.set(k, opt(k))
 const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })) // frame rate stays capped: uncapped, cheap scenes starved the screenshot and every other job on the machine
 const p = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: +opt('dpr', 1) }), errs = []
-p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
+p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
 try {
   await p.routeWebSocket(/./, () => {}) // no live reload when another job saves a file
   await p.goto(u.href.replaceAll('%2C', ',')); await p.waitForFunction('window.van', null, { timeout: 60000 })

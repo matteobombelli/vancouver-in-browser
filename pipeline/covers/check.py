@@ -1,5 +1,6 @@
-"""python -m pipeline.covers.check [SRC ...]   (default: every published tile): reads each tile's .bin and checks it against what is drawn."""
+"""python -m pipeline.covers.check [SRC ...]   (default: every published tile): reads each tile's .bin and checks it against what is drawn, and that no built-up street goes without a manhole."""
 import sys, json, numpy as np, shapely
+from scipy.spatial import cKDTree
 from pipeline.common import parts
 from pipeline.common.grid import OUT, ORIGIN, SRC, parse
 from pipeline.covers.pack import Tile, samples, shape, SCALE
@@ -22,3 +23,5 @@ for src in sys.argv[1:] or sorted(json.loads((OUT/'covers/index.json').read_text
     print(f'  drains within 0.3 m of a drawn kerb: {int((dist <= .3).sum())} of {len(drains)} ({(dist <= .3).sum()/max(len(dist), 1):.1%})')
     print(f'  pieces >3 cm above/below the drawn surface: {int((np.abs(gap) > .03).any(1).sum())} (worst {gap.min()*1000:.0f}..{gap.max()*1000:.0f} mm)')
     print(f'  overlapping pairs: iron {over(iron)}, patches {over(pa)}   centres in a building or water: {solid}')
+    st = t.load('city_public_streets'); st = st[~st.streetuse.eq('Rural')]; q = np.concatenate([shapely.get_coordinates(shapely.segmentize(shapely.intersection(g, shapely.box(e0, n0, e0+SRC, n0+SRC)), 25)) for g in st.geometry.values]+[np.zeros((0, 2))]); m = xy[kind == 'manhole']
+    if len(q) > 100: near = (cKDTree(np.r_[m, np.zeros((1, 2))]).query(q)[0] < 110).mean(); print(f'  streets within 110 m of a manhole: {near:.0%}'); assert near > .8

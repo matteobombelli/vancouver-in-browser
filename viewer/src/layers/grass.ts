@@ -1,10 +1,11 @@
 // Real blades round the camera: 5 m patches of tufts (layers-lib/grass/field.ts) built a few at a time, and each time the view changes
 // their nearest-first prefixes are copied into two instanced meshes. Nothing is drawn where there is no grass. In a wood: ferns, salal and logs (floor.ts).
 import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, Matrix4, Mesh, Sphere, Vector3, type PerspectiveCamera } from 'three'
+import { quality } from '../core/quality'
 import type { LayerFactory } from '../core/types'
 import { ORIGIN } from '../core/types'
 import { empty, grow, newPatch, nodes, prefix, PATCH, PLANTS, TUFTS, type Mask, type Patch } from '../layers-lib/grass/field'
-import { D0, FALL, FAR, leafMaterial, P0, plantGeometry, tuftGeometry } from '../layers-lib/grass/material'
+import { D0, FALL, FAR, leafMaterial, P0, plantGeometry, range, tuftGeometry } from '../layers-lib/grass/material'
 import { loadRoof, type Roof } from '../layers-lib/grass/roof'
 import { floor } from '../layers-lib/grass/floor'
 import { art } from '../layers-lib/trees/art'
@@ -55,7 +56,7 @@ const make: LayerFactory = async ctx => {
     const list: [number, number, number][] = []
     for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
       const x = (cx + dx) * PATCH, z = (cz + dz) * PATCH, d = Math.hypot(Math.max(x - p.x, p.x - x - PATCH, 0), Math.max(z - p.z, p.z - z - PATCH, 0))
-      if (d < FAR) list.push([d, cx + dx, cz + dz])
+      if (d < FAR * range.value) list.push([d, cx + dx, cz + dz])
     }
     list.sort((a, b) => a[0] - b[0])
     for (const [flat, px, pz] of list) {
@@ -113,6 +114,7 @@ const make: LayerFactory = async ctx => {
         }
       }
       matrix.multiplyMatrices((camera as PerspectiveCamera).projectionMatrix, camera.matrixWorldInverse)
+      if (range.value !== quality.range) { range.value = quality.range; dirty = true }
       if (!dirty && !pending && matrix.equals(last) && at.equals(p)) return
       dirty = false; last.copy(matrix); at.copy(p); frustum.setFromProjectionMatrix(matrix, camera.coordinateSystem, camera.reversedDepth)
       refill(p)

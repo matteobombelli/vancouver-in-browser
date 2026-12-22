@@ -1,14 +1,22 @@
 """Who is where, and where the doors are: python -m pipeline.names.build 490500_5458500
 -> data/work/names/SRC_names.parquet and SRC_doors.parquet (EPSG:26910; nx, ny = outward wall normal).
-Sources, best first: City storefront survey, OpenStreetMap, City business licences; civic lists and heritage register for building names."""
+Sources, best first: City storefront survey, OpenStreetMap (with Overture and UBC's own list in the towns), City business licences; civic lists, heritage register, UBC's and the District of North Vancouver's
+building lists for building names. House numbers of the towns that publish none: pipeline.names.towns, once before. UBC's doors are surveyed ones."""
 import sys, re, json, time, difflib, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.footprints import footprints
+from pipeline.furniture.towns import lane_lines
 from pipeline.names.text import *
 
 OUT, PAD = WORK/'names', 150
 NAMES = ['bid', 'name', 'kind', 'role', 'x', 'y', 'nx', 'ny', 'width', 'street', 'number', 'source', 'score']
 DOORS = ['bid', 'x', 'y', 'nx', 'ny', 'kind', 'number', 'real', 'width']
+
+# UBC's points of interest as OSM would call them, and what the campus and the District use their buildings for
+POI = {'cafe': 'amenity=cafe', 'restaurant': 'amenity=restaurant', 'grocery': 'shop=supermarket', 'bank': 'amenity=bank', 'retail': 'shop=yes', 'commercial_services': 'craft=yes', 'medical': 'amenity=clinic', 'child_care': 'amenity=childcare', 'library': 'amenity=library', 'worship': 'amenity=place_of_worship', 'school': 'amenity=school'}
+USE = {'Academic': 'school', 'Research': 'school', 'Housing': 'apartment', 'StudentHousing': 'apartment', 'Athletics': 'public', 'Commons': 'public', 'multi family': 'apartment', 'school': 'school', 'church': 'worship', 'fire': 'public', 'police': 'public', 'library': 'public', 'community centre': 'public',
+       'recreation facility': 'public', 'industrial building': 'industry', 'commercial building': 'other', 'mixed use': 'other', 'amenity': 'other', 'ski': 'other'}
+MALL = 4000                                                          # m2: from here on a building may have shops with no wall to the outside
 
 def seed(*a): return zlib.crc32(repr(a).encode())/2**32
 
@@ -81,8 +89,8 @@ class Area:
 
 def build(src):
     A = Area(src); A.walls()
-    lanes = A.load('city_lanes')
-    A.onlane = {w: d for (w, _), d in (A.facing(lanes.geometry.values, np.full(len(lanes), 'L')) if len(lanes) else {}).items() if d < 12}
+    lanes = lane_lines(A.load)
+    A.onlane = {w: d for (w, _), d in (A.facing(lanes, np.full(len(lanes), 'L')) if len(lanes) else {}).items() if d < 12}
     roads = A.load('osm_roads'); roads = roads[roads.name.notna() & ~roads['class'].isin(['footway', 'cycleway', 'service', 'steps', 'path', 'motorway']) & ~roads.is_tunnel.astype(str).eq('True')]
     A.face = A.facing(roads.geometry.values, roads.name.map(street).to_numpy()) if len(roads) else {}
     A.anyface = {}
@@ -97,9 +105,10 @@ def build(src):
         civ = pd.to_numeric(par.civic_number, errors='coerce').fillna(0).astype(int).to_numpy(); sts = par.streetname.map(street).to_numpy()
         for i, j, v in zip(p[ok], b[ok], inter[ok]):
             if civ[i]: addr.setdefault((civ[i], sts[i]), {})[j] = v
-    ap = A.load('city_property_addresses'); pointed = []       # address points that stand in a building
+    ub = A.load('ubc_addresses'); ub = ub.assign(civic_number=ub.number, std_street=ub.street, reach=4.); pointed = []       # address points that stand in a building, UBC's at its door
+    ap = pd.concat([ub, *(A.load(n).assign(reach=.5) for n in ('city_property_addresses', 'dnv_addresses', 'towns_addresses'))], ignore_index=True)
     if len(ap):
-        for h, c, st in zip(A.hits(ap.geometry.values, .5), ap.civic_number, ap.std_street):
+        for h, c, st in zip(np.where(ap.reach > 1, A.hits(ap.geometry.values, 4), A.hits(ap.geometry.values, .5)), ap.civic_number, ap.std_street):
             c = pd.to_numeric(c, errors='coerce')
             if h >= 0 and c > 0: addr.setdefault((int(c), street(st)), {}).setdefault(h, A.area[h]); pointed.append((h, int(c), street(st)))
     def house(r): return A.area[r] < 420 and A.high[r] < 14 and A.cls[r] not in ('commercial', 'retail', 'office', 'industrial', 'hotel', 'school', 'church')
@@ -134,7 +143,8 @@ def build(src):
             if personal(name, False): name = GENERIC.get(kind, 'Office')
             add('survey', name, kind, h, num, st, p, unit='' if u in (None, 'N/A') else str(u))
 
-    osm = A.load('osm_names'); tags = [json.loads(t) if isinstance(t, str) else {} for t in osm.tags]
+    poi = A.load('ubc_poi'); poi = poi.assign(kind=poi.kind.map(POI), tags=None).dropna(subset='kind')
+    osm = pd.concat([g[['name', 'kind', 'tags', 'geometry']] for g in (A.load('osm_names'), A.load('towns_places'), poi)], ignore_index=True); tags = [json.loads(t) if isinstance(t, str) else {} for t in osm.tags]
     op = shapely.point_on_surface(osm.geometry.values); oh = A.hits(op, 3); oxy = shapely.get_coordinates(op); osmdoors = {}; bnames = {}
     def bname(r, name, kind, source, score):
         """A candidate for the name of the building itself; the surest wins."""
@@ -147,7 +157,12 @@ def build(src):
     door = osm.kind.str.startswith(('entrance=', 'door=')).to_numpy(bool)
     for h, p, k, t, d in zip(A.hits(op, 2), oxy, osm.kind, tags, door):
         if d and h >= 0 and k not in ('door=no', 'entrance=exit'): osmdoors.setdefault(h, []).append((p, k.split('=')[1], t))
-    for h, p, k, n, t in zip(oh, oxy, osm.kind, osm['name'], tags):
+    en = A.load('ubc_entrances'); surveyed = set()
+    for h, p, k, d in zip(A.hits(en.geometry.values, 3), shapely.get_coordinates(en.geometry.values), en.kind, en.doors):
+        if h >= 0 and k != 'Exit':
+            if h not in surveyed: osmdoors[h] = []; surveyed.add(h)          # the campus's own survey replaces OSM's doors
+            osmdoors[h].append((p, 'service' if k == 'Tertiary' else 'main', {'door': 'double' if d and d > 1 else ''}))
+    for h, p, k, n, t, big in zip(oh, oxy, osm.kind, osm['name'], tags, shapely.area(osm.geometry.values)):
         if k.startswith(('entrance=', 'door=')): continue
         if not isinstance(n, str) or h < 0: continue
         if k.startswith('building=') or k in ('historic=building',):
@@ -164,7 +179,7 @@ def build(src):
         if level < 0: continue
         if kind in ('school', 'worship', 'hotel', 'public') and k not in ('amenity=college', 'amenity=childcare', 'amenity=social_facility', 'amenity=social_centre', 'amenity=post_office') or (kind == 'culture' and A.area[h] > 600):
             bname(h, name, kind, 'osm', .85); continue
-        add('osm', name, kind, h, num, street(t.get('addr:street', '')), p, level=level, unit=str(t.get('addr:unit', '')))
+        add('osm', name, kind, h, num, street(t.get('addr:street', '')), p, level=level, unit=str(t.get('addr:unit', '')), big=big)
 
     bl = A.load('city_business_licences')
     for p, n, typ, sub, unit, hs, st in zip(shapely.get_coordinates(bl.geometry.values), bl.businesstradename, bl.businesstype, bl.businesssubtype, bl.unit, bl.house, bl.street):
@@ -209,6 +224,7 @@ def build(src):
     for g in groups:
         g['score'] = .95 if 'survey' in g['srcs'] and len(g['srcs']) > 1 else .9 if 'survey' in g['srcs'] else .85 if len(g['srcs']) > 1 else .7 if 'osm' in g['srcs'] else .5
         if g['name'] == 'For Lease': g['score'] = .8
+    edge = shapely.boundary(A.geom)
     for row, gs in byrow.items():
         taken = {(g['num'], g['st']) for g in gs if g['src'] == 'survey'}; used = set()
         survey_at = [g['p'] for g in gs if g['src'] == 'survey']
@@ -217,6 +233,7 @@ def build(src):
             m = re.match(r'\D{0,2}(\d+)', g['unit']); unit = int(m[1]) if m else 0
             up = g['level'] >= 1 or unit >= 200
             if g['src'] == 'osm':
+                up |= A.area[row] > MALL and len(gs) > 5 and g['big'] < 800 and shapely.distance(edge[row], shapely.Point(g['p'])) > 12      # inside a mall
                 up |= (g['num'], g['st']) in taken or any(np.hypot(*(g['p']-q)) < 5 for q in survey_at)
             else:
                 k = (g['num'], g['st'], g['unit'] if unit < 100 else unit)
@@ -243,6 +260,9 @@ def build(src):
     for p, n, a in zip(cs.geometry.values, cs.get('cultural_space_name', []), cs.get('address', [])):
         num, st = address(a); r = principal((num, st))
         if r >= 0 and A.area[r] > 500 and len(byrow.get(r, [])) < 2 and re.search(r'theatre|museum|gallery|hall|centre', str(n), re.I): bname(r, n, 'culture', 'city', .65)
+    for g, what, so in ((A.load('ubc_buildings'), 'usage', 'ubc'), (A.load('dnv_buildings'), 'type', 'dnv')):
+        g = g[g['name'].notna() & g[what].isin(USE) & ~g['name'].astype(str).str.contains('RESIDENCE')]      # a house called after its owner is nobody's business
+        for h, n, k in zip(A.hits(shapely.point_on_surface(g.geometry.values), 2), g['name'], g[what]): bname(h, re.split(r'\s+-\s+', n)[0], USE[k], so, .95 if so == 'ubc' else .75)
     hs = A.load('city_heritage_sites')
     if len(hs):
         hs = hs[(hs.category == 'Buildings') & hs.building_name_specifics.notna()]
@@ -261,7 +281,7 @@ def build(src):
     civic_done = set()
     for r in sorted(bnames, key=lambda r: (-bnames[r][0], -A.area[r])):
         sc, n, k, so = bnames[r]
-        if (n, so) in civic_done and so in ('city', 'heritage', 'osm'): del bnames[r]; continue      # one sign per school, not one per wing
+        if (n, so) in civic_done and so in ('city', 'heritage', 'osm', 'ubc', 'dnv'): del bnames[r]; continue      # one sign per school, not one per wing
         civic_done.add((n, so))
 
     # ---- share each street wall
@@ -307,7 +327,10 @@ def build(src):
             if any(d['bid'] == bid and np.hypot(d['x']-A.at(w, t_)['x'], d['y']-A.at(w, t_)['y']) < 1.5 for d in doors): continue
             doors.append(dict(bid=bid, **A.at(w, t_), kind=kind, number=num, real=True, width=width))
         mapped = [d for d in doors if d['bid'] == bid]
-        if any(d['kind'] in ('main', 'home') for d in mapped): items = [i for i in items if not i['door']]
+        if any(d['kind'] in ('main', 'home') for d in mapped):
+            items = [i for i in items if not i['door']]
+            if wants and not any(d['number'] for d in mapped):        # the number stands at the mapped door that looks at the street
+                on = {tuple(A.wn[w].round(3)) for w in A.front(row, wants[0][0])[0]}; next(iter(sorted((d for d in mapped if d['kind'] in ('main', 'home')), key=lambda d: (round(d['nx'], 3), round(d['ny'], 3)) not in on)))['number'] = wants[0][1]
         # walls -> the items that stand on them
         load = {}; room = lambda w: max(1, int(A.wl[w]//4)) if A.wl[w] >= 2.5 else 0
         fronts = {st: A.front(row, st)[0] for st in {i['st'] for i in items}}

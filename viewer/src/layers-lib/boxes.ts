@@ -65,6 +65,7 @@ if (abs(vShare) < 1.) { float at = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
   }
   const solid = material(false), mixed = material(true)
   const roofed = shape(true), flat = shape(false), cells = new Map<string, Cell>(), lots: Lot[] = []; let pending = 1, primed = false
+  tiles.standIn = true
   const name = (e: number, n: number) => `${e}_${n}`
   fetch('/tiles/buildings/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : { block: 6000, far: {}, tiles: {} }).then(({ block, far, tiles: own }) => {
     const add = (list: Record<string, number>, size: number, tall: boolean, folder: string) => { for (const [k, n] of Object.entries(list)) {

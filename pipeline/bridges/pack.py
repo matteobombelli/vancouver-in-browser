@@ -167,17 +167,20 @@ def split(M, src, sub, root):
         tiles.glb(root/sub/f'{name}.glb', [m], name); out[name] = m
     return out
 
-def node_of(src, A, B, D):
-    kids, boxes = [], []; S0 = np.array(parse(src))
-    for name in leaves(src):
-        ms = [m for m in (A.get(name), B.get(name)) if m]
-        if not ms: continue
-        o = np.array(corner(name)); lo = np.min([m['POSITION'].min(0) for m in ms], 0)+o; hi = np.max([m['POSITION'].max(0) for m in ms], 0)+o; boxes.append((lo, hi))
-        # wide decks are seen from far off, footbridges and single tracks are not; track only within 450 m (the viewer turns the 4 m error into a radius)
+def node_of(src, A, B, D, out):
+    """0/<leaf>.glb decks and footbridges within 700 m, 1/<tile>.glb the same, true to 0.5 m, as far as their width can be seen; r/<leaf>.glb track, within 450 m."""
+    kids, tracks, far = [], [], []; S0 = np.array(parse(src)); C = np.array(corner(src))
+    def around(m, name): o = np.array(corner(name)); return m['POSITION'].min(0)+o, m['POSITION'].max(0)+o
+    for name, m in A.items():
         wide = max((o['width'] for o in D if o['line'].intersects(shapely.box(*(e0 := np.subtract(parse(name), S0)), *(e0+LEAF)))), default=8)
-        ch = [tiles.node(lo, hi, 0, f'r/{name}.glb')] if name in B else []
-        kids.append(tiles.near(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'), float(np.clip(wide*300, 1500, 7000))*3/112.5 if name in A else 12))
-    return tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD') if kids else None
+        kids.append(tiles.within(tiles.node(*around(m, name), 0, f'0/{name}.glb'), float(np.clip(wide*300, 1500, 7000)))); far.append({**m, 'POSITION': (m['POSITION']+np.array(corner(name))-C).astype('f4')})
+    if far:
+        k = np.cumsum([0]+[len(m['POSITION']) for m in far]); one = {a: np.concatenate([m[a] for m in far]) for a in ('POSITION', 'NORMAL', 'COLOR_0')} | {'indices': np.concatenate([m['indices']+j for m, j in zip(far, k)]).astype('u4')}
+        tiles.glb(out/'1'/f'{src}.glb', [one], src, extras={'simplify': .5}); kids = [tiles.node(*around(one, src), 700/130, f'1/{src}.glb', kids) | {'extras': {'cells': 1}}]
+    for name, m in B.items(): tracks.append(tiles.within(tiles.node(*around(m, name), 0, f'r/{name}.glb'), 450))
+    kids += tracks
+    if not kids: return None
+    b = np.array([k['boundingVolume']['box'] for k in kids]); h = b[:, [3, 7, 11]]; return tiles.node((b[:, :3]-h).min(0), (b[:, :3]+h).max(0), 1000, None, kids, 'ADD')
 
 def run(src):
     t0 = time.time(); S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
@@ -190,7 +193,7 @@ def run(src):
     A = B = {}
     def write(out):
         nonlocal A, B
-        A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B, D)
+        A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B, D, out)
     size = tiles.publish('bridges', src, write)
     (WORK/'G9').mkdir(exist_ok=True); pickle.dump(D, open(WORK/'G9'/f'{src}.pkl', 'wb'))
     print(json.dumps(dict(map=sum(o['marked'] for o in D), scan=sum(not o['marked'] for o in D), deck_tris=sum(len(m['indices']) for m in A.values())//3,

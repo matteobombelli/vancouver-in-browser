@@ -1,9 +1,13 @@
 // Opaque blades and leaves on the standard material, so lights, shadows, fog and the street lamps work as on the ground under them.
 import { BufferAttribute, DoubleSide, InstancedBufferGeometry, MeshStandardMaterial } from 'three'
 import { day, share } from '../../core/day'
+import { classUniforms } from '../ground/classes'
+import { KINDS } from '../ground/detail'
 
 /** Tufts thin out past D0 metres (plants past P0) and the ones left widen; everything shrinks away by FAR. */
 export const D0 = 5, P0 = 18, FAR = 40
+/** Share of the usual reach, from core/quality.ts; layers/grass.ts keeps it up to date. */
+export const range = { value: 1 }
 /** a tuft is kept while its rank is below (D / distance) ^ FALL */
 export const FALL = 1.8
 export const BLADES = 6, LEAVES = 18
@@ -24,9 +28,20 @@ export function plantGeometry() {
   g.setAttribute('normal', new BufferAttribute(new Float32Array(p.length), 3)) // unused, but without one three shades flat
   return g
 }
+/** What may grow on each kind of ground as drawn: 2 blades, 1 plants and fallen leaves only, 0 nothing. Blades take the ground's own colour from the same table. */
+const GROWS: Record<string, number> = { yard: 2, grass: 2, boulevard: 2, lawn: 2, rough: 2, wood: 2, bed: 1, mulch: 1, dirt: 1 }
+const linear = (v: number) => (((v / 255 + .055) / 1.055) ** 2.4).toFixed(4)
 const PARS = /* glsl */`
+uniform mediump sampler2D uClass, uWeather; uniform vec2 uLeaf[4];
+const vec4 ground[${KINDS.length}] = vec4[${KINDS.length}](${KINDS.map(([k, r, g, b]) => `vec4(${linear(r)}, ${linear(g)}, ${linear(b)}, ${GROWS[k] ?? 0}.)`).join(', ')});
+/** colour of the ground at p, and what may grow there; c where its class is not loaded */
+vec4 groundAt(vec2 p, vec3 c) {
+  vec2 l = floor(p / 500.), h = mod(l, 2.); if (uLeaf[int(h.x + 2. * h.y)] != l) return vec4(c, 2.);
+  int k = int(texelFetch(uClass, ivec2(mod(floor(p * 4.), 4000.)), 0).r * 255. + .5); if (k >= ${KINDS.length}) return vec4(c, 0.);
+  return ground[k] * vec4(vec3(pow(1. + (textureLod(uWeather, p / 1000., 0.).r * 255. - 128.) / 400., 2.2)), 1.);
+}
 attribute vec4 aPos, aCol;          // x, y, z, thinning rank; ground colour (sRGB), level
-uniform float uDayTime;
+uniform float uDayTime, uRange;
 varying vec3 vBlade; varying vec4 vTint; // albedo; rgb unused, a = how much light can come through
 float gHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(gHash(i), gHash(i + vec2(1, 0)), f.x), mix(gHash(i + vec2(0, 1)), gHash(i + 1.), f.x), f.y) - .5; }
@@ -34,15 +49,15 @@ vec4 rnd(vec2 p, float s) { return fract(sin(vec4(dot(p, vec2(12.9898, 78.233)),
 /** how much of its size a tuft has: shrinks to nothing as the thinning passes its rank and towards the end of the range */
 float grown(float d, float D, out float wider) {
   float keep = min(1., pow(D / d, ${FALL.toFixed(2)})); wider = min(inversesqrt(keep), 4.);
-  return clamp((keep - aPos.w) / (.3 * keep), 0., 1.) * (1. - smoothstep(${FAR - 13}., ${FAR}., d));
+  return clamp((keep - aPos.w) / (.3 * keep), 0., 1.) * (1. - smoothstep(${FAR - 13}., ${FAR}., d / uRange));
 }
 /** slow gusts: metres the tips move */
 vec2 wind(vec2 at, float ph) {
   float gust = .5 + gNoise(at * .12 - uDayTime * vec2(.35, .2));
   return vec2(1., .6) * gust * (.008 + .012 * sin(uDayTime * 2.3 + ph * 6.3 + at.x * .7));
 }
-/** the ground shader's own light and dark patches (layers/terrain.ts) */
-vec3 patches(vec2 p) { float a = gNoise(p * .23), b = gNoise(p * 1.3); return (1. + .22 * b + .16 * a) * (1. + vec3(.3, .08, -.25) * (gNoise(p * .55) + .5 * a)); }
+/** the ground shader's own light and dark patches (gLawn in ground/detail.ts) */
+vec3 patches(vec2 p) { float a = gNoise(p * .23), b = gNoise(p * 1.3); return (1. + .2 * b + .16 * a) * (1. + vec3(.28, .08, -.06) * (gNoise(p * .55) + .5 * a)); }
 `
 const TUFT = /* glsl */`
 void leafVertex(out vec3 P, out vec3 N) {
@@ -54,8 +69,10 @@ void leafVertex(out vec3 P, out vec3 N) {
   vec4 q = rnd(aPos.xz, b), r = rnd(aPos.xz, b + 7.);
   float a = q.x * 6.2832, out_ = q.y * .075 * wider; // far off the clump spreads, so no dots
   vec3 root = aPos.xyz + vec3(cos(a) * out_, -.004, sin(a) * out_);
-  float H = mix(mix(.06, .1, lng), .27, rough) * (.65 + .7 * q.z) * (1. + .5 * gNoise(aPos.xz * 1.9) * (1. + rough));
-  float W = mix(mix(.0095, .009, lng), .011, rough) * (.8 + .4 * q.w);
+  vec4 soil = groundAt(root.xz, pow(aCol.rgb, vec3(2.2))); s *= step(1.5, soil.a);
+  // a lawn is 3 to 6 cm, a little more along walls and trunks; only rough grass is long
+  float H = mix(mix(.045, .062, lng), .24, rough) * (.7 + .6 * q.z) * (1. + (.25 + .75 * rough) * gNoise(aPos.xz * 1.9));
+  float W = mix(.0105, .011, rough) * (.8 + .4 * q.w);
   float la = a + (r.x - .5) * 2.5, lean = mix(mix(.6, .8, lng), .6, rough) * (.35 + r.y);
   vec3 dir = vec3(cos(la), 0., sin(la));
   // beds: broad low leaves that close the ground between the plants
@@ -68,7 +85,7 @@ void leafVertex(out vec3 P, out vec3 N) {
     + (vec3(0., H / sqrt(1. + lean * lean), 0.) + dir * H * lean / sqrt(1. + lean * lean)) * t * s;
   P.xz += wind(aPos.xz, q.x) * t * s * (1. + 2. * rough);
   N = normalize(vec3(dir.x * .3 + face.x * .15, 1., dir.z * .3 + face.y * .15));
-  vec3 c = pow(aCol.rgb, vec3(2.2)) * patches(P.xz);
+  vec3 c = soil.rgb * patches(P.xz);
   c *= mix(1., mix(.7, 1.32, t) * (.85 + .3 * r.w), 1. / sqrt(wider)); // far off, calmer: no speckle
   c *= mix(vec3(1), mix(vec3(1.3, 1.12, .7), vec3(.85, 1.05, .9), r.x), t * .5);   // tips a little dry or fresh
   c = mix(c, c * vec3(1.55, 1.3, .8), rough * step(.6, r.z) * t);                   // straw among the rough grass
@@ -80,7 +97,7 @@ void leafVertex(out vec3 P, out vec3 N) {
 const PLANT = /* glsl */`
 void leafVertex(out vec3 P, out vec3 N) {
   float level = floor(aCol.a * 255. + .5), b = position.z;
-  float wider, s = grown(distance(cameraPosition, aPos.xyz), ${P0.toFixed(2)}, wider);
+  float wider, s = grown(distance(cameraPosition, aPos.xyz), ${P0.toFixed(2)}, wider) * step(.5, groundAt(aPos.xz, vec3(0)).a);
   vec4 h = rnd(aPos.xz, 3.), q = rnd(aPos.xz, b + 11.), r = rnd(aPos.xz, b + 23.);
   vec3 c, centre, u, v;
   float a = q.x * 6.2832;
@@ -124,6 +141,7 @@ void leafVertex(out vec3 P, out vec3 N) {
 // light coming through the blades when looking towards the sun; directLight is the sun with its shadow already in
 const THROUGH = /* glsl */`
 #include <lights_fragment_end>
+reflectedLight.indirectDiffuse *= 1. + .024 / max(diffuseColor.rgb, vec3(.02)); // the sky's reflection the ground has and MATT leaves out: without it blades are dark specks in the shade
 #if NUM_DIR_LIGHTS > 0
 { float back = max(dot(-normalize(vViewPosition), directLight.direction), 0.), b2 = back * back;
   reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * vec3(.85, 1., .3) * (b2 * b2 * .55 * vTint.a); }
@@ -142,7 +160,7 @@ void leafSun(const in IncidentLight directLight, const in vec3 p, const in vec3 
 export function leafMaterial(plants: boolean) {
   const m = new MeshStandardMaterial({ roughness: 1, side: DoubleSide })
   m.onBeforeCompile = s => {
-    s.uniforms.uDayTime = day.u.uDayTime
+    s.uniforms.uDayTime = day.u.uDayTime; s.uniforms.uRange = range; Object.assign(s.uniforms, classUniforms)
     s.vertexShader = PARS + (plants ? PLANT : TUFT) + s.vertexShader
       .replace('void main() {', 'void main() {\n vec3 leafP, leafN; leafVertex(leafP, leafN);')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = leafN;')

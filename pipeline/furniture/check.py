@@ -1,7 +1,9 @@
 """python -m pipeline.furniture.check SRC [SRC ...]   (reads the published tile)
-Asserts: nothing stands on the carriageway or a lane, nothing inside a building, nothing floats or is sunk more than 5 cm.
+Asserts: nothing stands on the carriageway or a lane, nothing inside a building, nothing floats or is sunk more than 5 cm, and streets with
+houses have their lamps and hydrants: 85 % of their length lies within 50 m of a lamp and 160 m of a hydrant, whoever keeps the records there.
 Prints counts per kind, recorded against filled in."""
 import sys, numpy as np, shapely
+from scipy.spatial import cKDTree
 from pipeline.furniture import extras
 from pipeline.furniture.pack import Tile, footprints, signalled
 from pipeline.furniture.read import records, KINDS
@@ -15,7 +17,7 @@ def check(src):
         if kind[i] in ('fence', 'handrail'): w -= .3
         return extras.rect(e[i], n[i], heading[i], w, d)
     F = np.array([foot(i) for i in solid], object)
-    shapely.prepare(t.walk); G = t.G(xy); walk = shapely.contains_xy(t.walk, e, n); surface = G+.15*walk
+    surface = t.on(xy)
     # well above the drawn surface = on a bridge or plaza deck, whose height the drawn ground does not know
     deck = (y-surface > 2)[solid]; off = np.abs(y-surface)[solid]
     on = lambda area, m: int(sum(area.intersection(g).area > .002 for g in F[m & shapely.intersects(area, F)])) if not area.is_empty else 0
@@ -37,7 +39,16 @@ def check(src):
     print('  r = recorded, i = invented:', '; '.join(rows))
     J = list(signalled(t))
     print(f'  signals: {len(J)} junctions, {int((kind == "signal").sum())} signal poles, {int((kind == "phase").sum())} with a clock')
-    return not (road or lane or bridge or inside or floating)
+    return not (road or lane or bridge or inside or floating) and served(t, kind, xy)
+
+def served(t, kind, xy):
+    s = t.load('city_public_streets'); s = s[~s.streetuse.isin(['Rural', 'Lane', 'Private', 'Closed', 'Leased'])]; h = t.load('osm_buildings').geometry.centroid
+    p = shapely.get_coordinates([q for l in s.geometry for q in shapely.line_interpolate_point(l, np.arange(5, l.length, 20))]) if len(s) else np.zeros((0, 2))
+    e, n = p.T if len(p) else (p[:, 0], p[:, 1]); p = p[(e > t.e0+60) & (e < t.e0+1440) & (n > t.n0+60) & (n < t.n0+1440)]
+    if len(h) and len(p): p = p[cKDTree(shapely.get_coordinates(h)).query_ball_point(p, 45, return_length=True) > 1]
+    if len(p) < 50: print('  hardly a built-up street here'); return True
+    lit, wet = ((cKDTree(np.r_[xy[np.isin(kind, k)], [[0, 0]]]).query(p)[0] < r).mean() for k, r in ((['lamp', 'post', 'signal'], 50), (['hydrant'], 160)))
+    print(f'  {len(p)*20/1000:.1f} km of built-up street: within 50 m of a lamp {lit:.0%}, within 160 m of a hydrant {wet:.0%}'); return lit > .85 and wet > .85
 
 if __name__ == '__main__':
     ok = [check(s) for s in sys.argv[1:]]

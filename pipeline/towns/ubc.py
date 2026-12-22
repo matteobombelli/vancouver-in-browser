@@ -20,7 +20,7 @@ def buildings(d):
         floor_area=b(d, 'GBA'), built=year(d.OCCU_DATE), material=d.CONSTR_TYPE, status=d.CONSTR_STATUS, area=d.NEIGHBOURHOOD), d.geometry
 def bollards(d):
     d = d[d.BOL_COND2020 != 'Missing']; n = d.NOTES.fillna('').str.extract(r'^(\d+)(?!\d*mm)')[0]; return dict(kind=d.BOL_TYPE, count=pd.to_numeric(n).fillna(1).astype(int), notes=d.NOTES), d.geometry       # one point per row of bollards
-def entrances(d): return dict(uid=d.BLDG_UID, kind=d.ENTRANCE_TYPE, doors=b(d, 'NUM_DOORS'), power=d.POWER_DOOR == 1, accessible=d.ACCESSIBLE.astype(str) == '1', rot=b(d, 'ROT')), d.geometry
+def entrances(d): return dict(uid=d.BLDG_UID, kind=d.ENTRANCE_TYPE, doors=b(d, 'NUM_DOORS'), power=d.POWER_DOOR == 1, accessible=d.ACCESSIBLE.astype(str) == '1', facing=(270-b(d, 'ROT').astype(float)) % 360), d.geometry      # facing: compass bearing out of the door (83 % agree with the wall they are on)
 def current(f): return lambda d: f(d[d.STATUS != 'Retired'])
 LAYERS = {  # table: (file, what to keep)
     'trees': ('landscape/geojson/ubcv_campus_trees', trees),

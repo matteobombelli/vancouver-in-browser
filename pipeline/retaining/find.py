@@ -1,10 +1,12 @@
 """Low walls in the laser scan: lines where the ground jumps by 0.35 m or more within half a metre. Lot lines and mapped walls say where to look first (most
 of the city's walls stand on a lot line), then the scan is searched freely. -> data/work/retaining/SRC.parquet: geometry (a straight stretch, the low side on
-its right), bottom and top (ground at its start and end, below and above), height, kind, lot (True: found along a lot line).
+its right), bottom and top (ground at its start and end, below and above), height, kind, lot (True: found along a lot line),
+edge (True: stands on the edge of a carriageway, as the loading docks of Yaletown do).
 usage: python -m pipeline.retaining.find SRC"""
 import sys, time, numpy as np, shapely, geopandas as gpd
 from scipy.ndimage import binary_dilation, distance_transform_edt, label
 from pipeline.common.grid import WORK, SRC, CRS, parse
+from pipeline.common.parcels import parcels
 from pipeline.common.scan import read
 OUT = WORK/'retaining'
 R, W, M = 2.6, .2, 26            # how far from a candidate line to look, bin width, bins
@@ -141,6 +143,16 @@ def keep(w, good, least=2.6):
     for q in np.split(np.arange(len(s)), np.unique(np.r_[bad, bad+1])):
         if len(q) > 1 and g[q].all() and s[q[-1]]-s[q[0]] >= least: u = np.unique(np.r_[s[q[0]], l[(l > s[q[0]]+.3) & (l < s[q[-1]]-.3)], s[q[-1]]]); out.append((at(u), np.interp(u, l, w[1]), np.interp(u, l, w[2])))
     return out
+def joined(W, gap=4.):
+    """Pieces that follow one another along the same edge, a few metres apart, are one wall: the gaps between them are closed. The low side is on the right of all."""
+    if len(W) < 2: return W
+    a, b = (np.array([w[0][k] for w in W]) for k in (0, -1)); t = b-a; t /= np.hypot(*t.T)[:, None]; more = []
+    for i in range(len(W)):
+        d = a-b[i]; l = np.hypot(*d.T); ok = (l > .05) & (l < gap) & (t@t[i] > .7) & (d@t[i] > -.3); ok[i] = False
+        for j in np.flatnonzero(ok)[np.argsort(l[ok])][:1]:
+            h = W[i][2][-1]-W[i][1][-1], W[j][2][0]-W[j][1][0]
+            if min(h) > .5*max(h): more.append((np.array([b[i], a[j]]), np.array([W[i][1][-1], W[j][1][0]]), np.array([W[i][2][-1], W[j][2][0]])))
+    return W+more
 def free(P, z, e0, n0, taken):
     """Walls the lot lines don't know of: trace, check with the points, then follow each one as far as it goes."""
     A, B = trace(P, z, e0, n0, taken); w = once(search(P, z, A, B)); out = []
@@ -161,29 +173,42 @@ def walls(src):
     i, j = (np.clip(((v[~k]-o)/.5).astype(int), 0, 2*SRC-1) for v, o in ((p.y, n0), (p.x, e0))); roof = np.bincount(i*2*SRC+j, minlength=4*SRC*SRC).reshape(2*SRC, 2*SRC) > 0; ground = np.zeros_like(roof)
     i, j = (np.clip(((v-o)/.5).astype(int), 0, 2*SRC-1) for v, o in ((P[:, 1], n0), (P[:, 0], e0))); ground[i, j] = True; from scipy.ndimage import binary_closing; roof = binary_closing(roof, np.ones((3, 3))) & ~ground
     # nor in a street; a wall found a little inside one stands on the lot line
-    U, ways = shapely.union_all, of(src); lots = np.concatenate([vec(n, box).geometry.values for n in ('city_property_parcel_polygons', 'parcels') if (WORK/'vec'/f'{n}.parquet').exists()]); lots = shapely.make_valid(lots[np.isin(shapely.get_type_id(lots), (3, 6))])
+    U, ways = shapely.union_all, of(src); lots = parcels(src).geometry.values; lots = shapely.make_valid(lots[np.isin(shapely.get_type_id(lots), (3, 6))])
     street = U([ways.closed, ways.walk, ways.lanes]); shapely.prepare(street); hard = raster([street.buffer(.1)], e0, n0)
     def ok(q): i, j = (np.clip(((q[:, a]-o)/.5).astype(int), 0, 2*SRC-1) for a, o in ((1, n0), (0, e0))); return ~roof[i, j] & ~hard[i, j]
-    def place(w):
+    def place(w, street=street, most=1.6):
         a, b = w[0][0], w[0][-1]; t = (b-a)/np.hypot(*(b-a)); n = np.array([-t[1], t[0]]); s = a+np.linspace(0, 1, 9)[:, None]*(b-a)
         for d in (0, .15, -.15, .3, -.3, .5, -.5, .75, -.75, 1., -1., 1.3, -1.3, 1.6, -1.6):
-            if shapely.contains_xy(street, *(s+n*d).T).mean() < .15: return (w[0]+n*(d+np.sign(d)*.08), *w[1:])
+            if abs(d) <= most and shapely.contains_xy(street, *(s+n*d).T).mean() < .15: return (w[0]+n*(d+np.sign(d)*.08), *w[1:])
         return w
+    # a step at the edge of a carriageway: the road keeps its level up to its edge and the wall stands there
+    road = ways.closed; shapely.prepare(road); kerb = shapely.intersection(shapely.boundary(road), box); rim = shapely.boundary(road).buffer(.6); shapely.prepare(rim)
+    def dock(w):
+        for v in keep(place(w, road, 1.), lambda q: shapely.contains_xy(rim, *q.T) & ~roof[tuple(np.clip(((q[:, a]-o)/.5).astype(int), 0, 2*SRC-1) for a, o in ((1, n0), (0, e0)))]):
+            if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .36: yield v
+    docks = joined(once([v for w in search(P, z, *pieces(kerb)) for v in dock(w)]))
     old = vec('osm_infrastructure', box); old = old[old['class'].isin(['retaining_wall', 'wall'])].geometry.values
     L = shapely.get_parts(shapely.line_merge(U(shapely.set_precision(shapely.boundary(lots), .05)))) if len(lots) else np.zeros(0, object)
-    old = shapely.intersection(old, box); A, B = (np.concatenate(v) for v in zip(pieces(L), pieces(old[~shapely.is_empty(old)])))
+    old = shapely.intersection(np.r_[old, vec('dnv_retaining_walls', box).geometry.values], box); A, B = (np.concatenate(v) for v in zip(pieces(L), pieces(old[~shapely.is_empty(old)])))
     fix = lambda W, near=1.: [v for w in W for v in keep(place(w), ok) if shapely.LineString(v[0]).within(inside)]
-    w = once(fix(search(P, z, A, B))); m = len(w); taken = raster(shapely.buffer([shapely.LineString(v[0]) for v in w], 1.1), e0, n0) | hard | roof
+    w = once(fix(search(P, z, A, B))); taken = raster(shapely.buffer([shapely.LineString(v[0]) for v in w+docks], 1.1), e0, n0) | hard | roof
     wild = vec('osm_land', box); wild = raster(wild.geometry[wild['class'].isin(['wood', 'forest', 'scrub', 'wetland', 'cliff', 'beach', 'shingle', 'bare_rock', 'rock', 'stone', 'scree'])].buffer(2).values, e0, n0)      # the banks and cliffs of a wood are no walls
-    v = once(w+fix(free(P, z, e0, n0, taken | wild))); return [(*x, any(x[0] is y[0] for y in w)) for x in v]
+    v = once(w+fix(free(P, z, e0, n0, taken | wild))); near = shapely.union_all([shapely.LineString(d[0]).buffer(1.2) for d in docks]); shapely.prepare(near); lot = [any(x[0] is y[0] for y in w) for x in v]
+    return [(*x, False, True) for x in docks]+[(*x, l, False) for v_, l in zip(v, lot) for x in ([v_] if not docks else keep(v_, lambda q: ~shapely.contains_xy(near, *q.T)))]
 KINDS = ['concrete', 'stone', 'block', 'timber']
+STUFF = {'concrete - cast in place': 'concrete', 'concrete - pre fab block': 'block', 'mse': 'block', 'rock': 'stone', 'gabien': 'stone', 'wood': 'timber'}
+def known(src, W):
+    """What the District of North Vancouver says its walls are made of, by wall number."""
+    e0, n0 = parse(src); t = vec('dnv_retaining_walls', shapely.box(e0, n0, e0+SRC, n0+SRC))
+    if not len(t) or not W: return {}
+    i, j = shapely.STRtree(t.geometry.values).query_nearest(shapely.linestrings([w[0][[0, -1]] for w in W]), max_distance=1.8, all_matches=False); m = t.material.fillna('').astype(str).str.lower().to_numpy(); return {a: STUFF[m[b]] for a, b in zip(i, j) if m[b] in STUFF}
 def kind(p, h, lot):
     """Nobody records what a wall is made of. High ones and those in public places are concrete; round houses it is a mix, the same along a lot."""
     if h > 1.5 or not lot: return 'concrete'
     c = np.floor(p.mean(0)/18).astype(int); u = np.random.default_rng([int(c[0]), int(c[1])]).random(); return 'concrete' if u < .42 else 'stone' if u < .74 else 'block' if u < .9 or h > 1.1 else 'timber'
 def main(src):
-    t = time.time(); W = walls(src); h = np.array([np.median(w[2]-w[1]) for w in W])
-    g = gpd.GeoDataFrame(dict(bottom=[w[1].round(2).tolist() for w in W], top=[w[2].round(2).tolist() for w in W], height=h.round(2), kind=[kind(w[0], x, w[3]) for w, x in zip(W, h)], lot=[bool(w[3]) for w in W]), geometry=[shapely.LineString(w[0]) for w in W], crs=CRS)
+    t = time.time(); W = walls(src); h = np.array([np.median(w[2]-w[1]) for w in W]); told = known(src, W)
+    g = gpd.GeoDataFrame(dict(bottom=[w[1].round(2).tolist() for w in W], top=[w[2].round(2).tolist() for w in W], height=h.round(2), kind=[told.get(i) or kind(w[0], x, w[3]) for i, (w, x) in enumerate(zip(W, h))], lot=[bool(w[3]) for w in W], edge=[bool(w[4]) for w in W]), geometry=[shapely.LineString(w[0]) for w in W], crs=CRS)
     OUT.mkdir(parents=True, exist_ok=True); g.to_parquet(OUT/f'{src}.parquet'); L = g.length
-    print(src, f'{len(g)} walls, {L.sum()/1000:.1f} km ({L[g.lot].sum()/1000:.1f} on lot lines), median height {np.median(h) if len(h) else 0:.2f} m, {time.time()-t:.0f} s')
+    print(src, f'{len(g)} walls, {L.sum()/1000:.1f} km ({L[g.lot].sum()/1000:.1f} on lot lines, {L[g.edge].sum()/1000:.1f} on road edges), median height {np.median(h) if len(h) else 0:.2f} m, {time.time()-t:.0f} s')
 if __name__ == '__main__': main(sys.argv[1])

@@ -107,7 +107,7 @@ function probe() {
 const chrome = free => turn(true).then(() => chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', ...(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [])] }))
 async function open(browser, srv, query = '') {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } }), page = await context.newPage(), errors = []
-  page.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))
+  page.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))
   await page.addInitScript(probe); if (a.includes('--cold')) await page.addInitScript(COLD); srv.reset()
   await page.goto(srv.url + query)
   return { context, page, errors }

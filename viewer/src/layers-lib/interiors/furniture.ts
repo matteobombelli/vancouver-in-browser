@@ -22,7 +22,7 @@ export function chair(m: Maker, style: number, wood: number, seat: number) {
     m.soft(0, .43, 0, .37, .03, .36, .012, wood, MAT.metal); legs(.15, .15, -.15, .44, .03, MAT.metal, .05)
     for (const a of [-.16, .16]) m.bar([a, .45, -.17], [a, .82, -.22], .025, wood, MAT.metal); m.soft(0, .7, -.215, .35, .14, .02, .009, wood, MAT.metal); m.box(-.05, .05, .45, .72, -.215, -.2, wood, MAT.metal, 'tb')
   } else if (style === 3) { // upholstered
-    m.soft(0, .38, .01, .46, .11, .45, .04, seat); m.soft(0, .47, -.2, .44, .42, .08, .035, seat); legs(.18, .17, -.18, .4, .035, MAT.wood, .015)
+    m.soft(0, .37, .01, .43, .1, .43, .035, seat); m.soft(0, .46, -.19, .41, .38, .07, .03, seat); legs(.17, .16, -.17, .4, .035, MAT.wood, .015)
   } else { // moulded shell on dowels
     m.soft(0, .42, .02, .44, .05, .42, .024, seat, MAT.gloss); m.soft(0, .5, -.19, .42, .33, .04, .02, seat, MAT.gloss); m.box(-.12, .12, .45, .53, -.2, -.17, seat, MAT.gloss, 'tb'); legs(.13, .13, -.13, .43, .026, MAT.wood, .07)
   }
@@ -47,24 +47,24 @@ export function laid(m: Maker, r: Rng, what: string, w: number, seats: [number, 
   m.small(() => {
     const cup = (x: number, z: number, c = WHITE) => { m.lathe(x, z, h, [[.07, 0], [.075, .012]], 10, c); m.lathe(x, z, h + .012, [[.028, 0], [.04, .035], [.042, .065]], 9, c, MAT.gloss, false); m.lathe(x, z, h + .06, [[.038, 0], [.036, .001]], 9, 0x3b2010, MAT.gloss) }
     if (what === 'cafe') {
-      for (const [x, z] of seats) if (r() < .55) cup(x * .55 + (r() - .5) * .1, z * .55, pick(r, [WHITE, 0x3f5f5a, 0xc9b79a, 0x2b2b2d]))
-      if (r() < .3 && seats[0]) { const [x, z] = seats[0]; laptop(m, x * .45, z * .45, Math.atan2(x, z), h) } else if (r() < .4) { m.lathe(w * .2, 0, h, [[.075, 0], [.08, .01]], 10, WHITE); m.gem(w * .2, h + .035, 0, .05, .03, 0xb5793c, MAT.paint) }
+      for (const [x, z] of seats) if (r() < .55) cup(x + (r() - .5) * .1, z * .33, pick(r, [WHITE, 0x3f5f5a, 0xc9b79a, 0x2b2b2d]))
+      if (r() < .3 && seats[0]) { const [x, z] = seats[0]; laptop(m, x, z * .28, z < 0 ? Math.PI : 0, h) } else if (r() < .4) { m.lathe(w * .2, 0, h, [[.075, 0], [.08, .01]], 10, WHITE); m.gem(w * .2, h + .035, 0, .05, .03, 0xb5793c, MAT.paint) }
       if (r() < .6) { m.lathe(0, 0, h, [[.03, 0], [.035, .05], [.02, .09]], 8, pick(r, [0x8fb0a6, WHITE, 0xc98b6a])); for (let i = 0; i < 4; i++) m.blade(0, h + .08, 0, i * 1.6 + r(), .07, .03, .06, .03, 0x55803f) }
     } else if (what === 'dine' || what === 'fine') {
       for (const [x, z] of seats) {
-        const X = x * .55, Z = z * .55, l = Math.hypot(x, z) || 1, fx = x / l, fz = z / l, put = (o: number, f: number): [number, number] => [X + fz * o - fx * f, Z - fx * o - fz * f] // o to the side, f towards the middle
+        const X = x, Z = z * .33, fx = 0, fz = z < 0 ? -1 : 1, put = (o: number, f: number): [number, number] => [X + fz * o - fx * f, Z - fx * o - fz * f] // o to the side, f towards the middle
         m.lathe(X, Z, h, [[.11, 0], [.125, .012]], 14, WHITE); let [a, b] = put(.17, 0); m.cube(a, h, b, Math.abs(fz) > .5 ? .09 : .16, .012, Math.abs(fz) > .5 ? .16 : .09, what === 'fine' ? WHITE : 0x7a2f2a, MAT.fabric)
         ;[a, b] = put(-.16, 0); m.cube(a, h, b, Math.abs(fz) > .5 ? .018 : .18, .006, Math.abs(fz) > .5 ? .18 : .018, STEEL, MAT.metal); [a, b] = put(-.12, .16); glass(m, a, b, h, what === 'fine')
       }
       m.lathe(0, 0, h, [[.03, 0], [.033, .06]], 8, 0xf6d9a0, MAT.lamp); if (r() < .5) for (const [x, c] of [[.07, WHITE], [.11, 0x33302c]]) m.cyl(x, .05, h, h + .07, .018, 6, c, MAT.gloss)
     } else if (what === 'noodle') {
-      for (const [x, z] of seats) if (r() < .5) { m.lathe(x * .55, z * .55, h, [[.05, 0], [.1, .05], [.105, .07]], 12, pick(r, [0x1d1d1f, WHITE, 0x7f1f1a]), MAT.gloss, false); m.lathe(x * .55, z * .55, h + .055, [[.098, 0], [.09, .002]], 12, 0xb06a2c, MAT.gloss) }
+      for (const [x, z] of seats) if (r() < .5) { m.lathe(x, z * .33, h, [[.05, 0], [.1, .05], [.105, .07]], 12, pick(r, [0x1d1d1f, WHITE, 0x7f1f1a]), MAT.gloss, false); m.lathe(x, z * .33, h + .055, [[.098, 0], [.09, .002]], 12, 0xb06a2c, MAT.gloss) }
       m.cyl(-.06, 0, h, h + .11, .03, 8, 0x33241a, MAT.gloss); for (let i = 0; i < 5; i++) m.bar([-.06 + (r() - .5) * .03, h + .08, 0], [-.06 + (r() - .5) * .07, h + .21, (r() - .5) * .04], .006, 0xb98a58, MAT.wood)
       m.cyl(.04, .02, h, h + .13, .022, 7, 0x2a0e08, MAT.gloss); m.cyl(.04, .02, h + .13, h + .16, .012, 6, 0xb3231b, MAT.gloss); m.cyl(.1, 0, h, h + .14, .025, 7, 0xb3231b, MAT.gloss, .02); m.cube(0, h, -.09, .14, .09, .08, STEEL, MAT.metal)
     } else if (what === 'fast') {
-      for (const [x, z] of seats) if (r() < .45) { const X = x * .5, Z = z * .5; m.cube(X, h, Z, .34, .015, .25, pick(r, [0x7a2f2a, 0x4a3a2c]), MAT.gloss); m.cyl(X + .1, Z, h + .015, h + .14, .032, 8, pick(r, [WHITE, 0xd8322a, 0xe8b030]), MAT.gloss, .04); m.cube(X - .07, h + .015, Z, .12, .06, .12, 0xd9b98a) }
+      for (const [x, z] of seats) if (r() < .45) { const X = x * .9, Z = z * .3; m.cube(X, h, Z, .34, .015, .25, pick(r, [0x7a2f2a, 0x4a3a2c]), MAT.gloss); m.cyl(X + .1, Z, h + .015, h + .14, .032, 8, pick(r, [WHITE, 0xd8322a, 0xe8b030]), MAT.gloss, .04); m.cube(X - .07, h + .015, Z, .12, .06, .12, 0xd9b98a) }
       m.cube(0, h, 0, .12, .1, .08, 0x2c2c2e, MAT.gloss)
-    } else if (what === 'bar') for (const [x, z] of seats) if (r() < .6) glass(m, x * .5, z * .5, h, r() < .4)
+    } else if (what === 'bar') for (const [x, z] of seats) if (r() < .6) glass(m, x + (r() - .5) * .1, z * .33, h, r() < .4)
   })
 }
 export function laptop(m: Maker, x: number, z: number, a: number, y: number, c = 0xb4b7ba) { // its user sits towards angle a
@@ -111,7 +111,7 @@ export function stock(m: Maker, r: Rng, x0: number, x1: number, y: number, z: nu
         const w = Math.min(n * (.022 + r() * .02), left), h = Math.min(high * .95, .17 + r() * .11); m.param = Math.floor(r() * 255); if (!gap) m.box(x, x + w - .001, y, y + h, z - .16, z - .01 - r() * .015, c, MAT.books, 'bk'); x += w
       } else if (what === 'bottles' || what === 'wine' || what === 'jars' || what === 'cans') {
         const tall = what === 'bottles' || what === 'wine', R = what === 'cans' ? .033 : what === 'jars' ? .04 : .036, h = tall ? Math.min(high * .92, .24 + r() * .07) : .118; if (left < R * 2) break
-        for (let k = 0; k < n && x + R * 2 <= x1; k++, x += R * 2 + .006) if (!gap) m.lathe(x + R, z - R - .01, y, tall ? [[R, 0], [R, h * .62], [.013, h * .78], [.013, h]] : [[R, 0], [R, h]], tall ? 6 : 7, c, MAT.bottle)
+        for (let k = 0; k < n && x + R * 2 <= x1; k++, x += R * 2 + .006) if (!gap) m.lathe(x + R, z - R - .01, y, tall ? [[R, 0], [R, h * .62], [.013, h * .78], [.013, h]] : [[R, 0], [R, h]], tall ? 5 : 6, c, MAT.bottle)
       } else if (what === 'folded' || what === 'linen') {
         const w = Math.min(.26 + r() * .05, left), t = Math.min(.035, high * .9 / (n + 1)); if (!gap && w > .15) for (let k = 0; k <= n; k++) { const q = r() < .6 ? c : pick(r, set), o = r() * .01; if (k === n) m.soft(x + w / 2, y + k * t, z - .15 - o, w - .015, t, .27, .014, q); else m.box(x + .008, x + w - .008, y + k * t, y + k * t + t * .93, z - .285, z - .016 - o, q, MAT.fabric, 'kb') } x += w + .02
       } else if (what === 'shoes') { if (left < .22) break; const boot = r() < .3; if (!gap) for (const k of [0, 1]) shoe(m, x + .06 + k * .1, y, z - .15, c, boot); x += .27 }
@@ -146,7 +146,7 @@ export function shelves(m: Maker, r: Rng, w: number, h: number, deep: number, le
 /** Two-sided shop shelving about (x, d), w long. */
 export function gondola(m: Maker, r: Rng, x: number, d: number, yaw: number, w: number, k: Rack, what: Goods | Goods[], h = 1.45, sign?: Lettering, signColour = 0x1f5aa6) {
   const a = Math.sin(yaw) * .22, b = Math.cos(yaw) * .22
-  m.at(x + a, d - b, yaw); shelves(m, r, w, h, .42, 4, k, what); m.at(x - a, d + b, yaw + Math.PI); shelves(m, r, w, h, .42, 4, k, what)
+  m.at(x + a, d - b, yaw); shelves(m, r, w, h, .42, 4, k, what); m.at(x - a, d + b, yaw + Math.PI); shelves(m, r, w, h, .42, 4, k, what); m.at(x, d, yaw); for (const e of [-1, 1]) m.box(e < 0 ? -w / 2 - .02 : w / 2, e < 0 ? -w / 2 : w / 2 + .02, 0, h + .02, -.43, .43, k.frame, k.mat === MAT.wood ? MAT.wood : MAT.paint, 'b') // the ends are closed
   if (sign) for (const t of [0, Math.PI]) { m.at(x, d, yaw + Math.PI / 2 + t); m.cube(0, h + .05, w / 2 + .01, .5, .24, .02, signColour, MAT.gloss); m.text(sign, 0, h + .1, w / 2 + .022, .14, signColour, .46) }
 }
 export function fridge(m: Maker, r: Rng, w: number, what: Goods[], c = 0x2a2c2f, head?: Lettering, h = 2.1) {
@@ -242,7 +242,7 @@ export function plant(m: Maker, r: Rng, h: number, pot: number, style = Math.flo
   else { m.bar([0, ph - .05, 0], [.02, h * .72, .01], .03, 0x6b4f35, MAT.wood); for (let i = 0; i < 26; i++) { const t = r(); m.blade(.015, h * (.42 + t * .42), 0, i * 2.4, h * (.16 + r() * .14) * (1.2 - t * .5), .085, h * .08 * r(), h * .1, pick(r, G)) } } // a small tree
   m.block(p * 2, p * 2, h * .6)
 }
-export function picture(m: Maker, r: Rng, w: number, h: number, y: number, frame = pick(r, [BLACK, 0x9a6b40, WHITE])) { m.cube(0, y - .025, .015, w + .05, h + .05, .03, frame, MAT.wood, 'k'); m.panel(0, y, .032, w, h, 0xf1efe8, MAT.paint); m.param = Math.floor(r() * 255); m.panel(0, y + h * .1, .034, w * .8, h * .8, pick(r, [0xd8574a, 0x2f5d6b, 0xe8b030, 0x7a8f5a, 0x3a3f5a, 0xc98b6a]), MAT.art); m.param = 128 }
+export function picture(m: Maker, r: Rng, w: number, h: number, y: number, frame = pick(r, [BLACK, 0x9a6b40, WHITE])) { m.cube(0, y - .025, .015, w + .05, h + .05, .03, frame, MAT.wood, 'k'); m.panel(0, y, .032, w, h, 0xf1efe8, MAT.paint); m.param = Math.floor(r() * 255); m.panel(0, y + h * .1, .034, w * .8, h * .8, pick(r, [0xb0685a, 0x3a5a66, 0xc0a468, 0x7a8a68, 0x464a5c, 0xb89078, 0xd8cfbe]), MAT.art); m.param = 128 }
 export function screen(m: Maker, w: number, y: number, c = 0x3a6a9a, z = 0) { m.cube(0, y - .015, z - .02, w + .03, w * .5625 + .03, .04, 0x17181a, MAT.gloss, 'k'); m.panel(0, y, z + .002, w, w * .5625, c, MAT.screen) }
 export function mirror(m: Maker, w: number, h: number, y: number, frame: number) { m.cube(0, y - .03, .01, w + .06, h + .06, .03, frame, MAT.wood, 'k'); m.panel(0, y, .027, w, h, 0xd8dee0, MAT.mirror) }
 export function door(m: Maker, w: number, h: number, c: number, trim: number, sign?: Lettering, lit = false) { // a closed door in a wall, its face at z = 0

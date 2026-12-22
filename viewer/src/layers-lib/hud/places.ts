@@ -1,12 +1,14 @@
-/** Nearest street, cross street and neighbourhood from tiles/places/places.bin (see pipeline/places/build.py). */
-const CELL = 100, REACH = 150
+/** Nearest street or trail, cross street, and park or neighbourhood from tiles/places/places.bin (see pipeline/places/build.py). */
+const CELL = 100, REACH = 150, TRAIL = 60, BESIDE = 7 // a trail counts within 60 m; one that runs along a street has to be 7 m nearer than it
+
+type Ring = [string, number[]]
 
 export async function loadPlaces(url: string) {
   const res = await fetch(url)
   if (!res.ok) throw new Error(`${url}: ${res.status}`)
   const buf = await res.arrayBuffer(), len = new DataView(buf).getUint32(0, true)
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))) as
-    { names: string[], areas: [string, number[]][], lineWords: number, junctions: number }
+    { names: string[], trails: number, areas: Ring[], parks: Ring[], lineWords: number, junctions: number }
   const d = new Int16Array(buf, 4 + len)
 
   // grid cell -> offsets of segments (the x of the first end) and, beside each, its name
@@ -29,6 +31,12 @@ export async function loadPlaces(url: string) {
     crossings[d[o + 3]].push([d[o], d[o + 1], d[o + 2]])
   }
 
+  // parks first; the box each can matter in: a park only inside it, a neighbourhood up to 600 m away
+  const rings = [...head.parks.map(r => [...r, true] as const), ...head.areas.map(r => [...r, false] as const)].map(([name, p, is]) => {
+    const xs = p.filter((_, i) => !(i & 1)), zs = p.filter((_, i) => i & 1), m = is ? 0 : 600
+    return [name, p, { is, x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, z0: Math.min(...zs) - m, z1: Math.max(...zs) + m }] as const
+  })
+
   let last = -1
   return {
     street(x: number, z: number): { name: string, cross?: string } | null {
@@ -40,7 +48,7 @@ export async function loadPlaces(url: string) {
         for (let k = 0; k < c.length; k += 2) {
           const o = c[k], ax = d[o], az = d[o + 1], vx = d[o + 2] - ax, vz = d[o + 3] - az
           const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1)))
-          const dist = Math.hypot(x - ax - vx * t, z - az - vz * t)
+          const off = Math.hypot(x - ax - vx * t, z - az - vz * t), dist = c[k + 1] < head.trails ? off : off < TRAIL ? off + BESIDE : Infinity
           if (dist < best) { best = dist; name = c[k + 1] }
           if (c[k + 1] === last) held = Math.min(held, dist)
         }
@@ -55,10 +63,11 @@ export async function loadPlaces(url: string) {
       }
       return { name: head.names[name], cross: cross === undefined ? undefined : head.names[cross] }
     },
-    /** The local area here, or the closest within 600 m: the boundaries stop at the shore. */
+    /** The park here, else the neighbourhood, else the closest one within 600 m: the boundaries stop at the shore. */
     area(x: number, z: number) {
       let best = 600, found: string | null = null
-      for (const [area, p] of head.areas) {
+      for (const [area, p, park] of rings) {
+        if (x < park.x0 || x > park.x1 || z < park.z0 || z > park.z1) continue
         let inside = false, edge = Infinity
         for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
           const ax = p[i], az = p[i + 1], vx = p[j] - ax, vz = p[j + 1] - az
@@ -67,7 +76,7 @@ export async function loadPlaces(url: string) {
           edge = Math.min(edge, Math.hypot(x - ax - vx * t, z - az - vz * t))
         }
         if (inside) return area
-        if (edge < best) { best = edge; found = area }
+        if (!park.is && edge < best) { best = edge; found = area }
       }
       return found
     },

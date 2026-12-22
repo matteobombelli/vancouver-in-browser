@@ -1,12 +1,13 @@
-"""Label the roof points, run roofer, and build stacked flat blocks where roofer can't or is wrong."""
-import os, json, subprocess, shutil, numpy as np, laspy, shapely
-from mapbox_earcut import triangulate_float64
+"""Roof points of every building -> its shape: roofs of ordinary buildings (house.py), level parts of flat and tall ones (stack.py), bridges, and what was built after the scan."""
+import os, numpy as np, shapely
+from concurrent.futures import ProcessPoolExecutor
 from scipy import ndimage as ndi
 from rasterio.transform import from_origin
 from shapely.geometry.polygon import orient
-from pipeline.common.grid import ROOT, WORK
-from concurrent.futures import ThreadPoolExecutor
-from pipeline.buildings.footprints import R, N, FOOT, raster, trace, polys, read
+from pipeline.buildings import house, stack
+from pipeline.buildings.footprints import R, N, FOOT, HALF, raster, trace, read
+from pipeline.buildings.shape import polys, biggest, bearing, turn, lines_of, tidy, honest
+from pipeline.buildings.solid import solid, placed, tri
 
 def label(s, fp, all_fp):
     """LAS classes for roofer: 6 roof, 5 other high (trees, walls), 1 low, 2 ground. Sets s['roof'] = top roof point per cell."""
@@ -25,50 +26,6 @@ def label(s, fp, all_fp):
     gr = np.zeros(N*N, 'f4'); gr[cell[s['c'] == 2]] = 1
     s['open'] = ndi.binary_opening(ndi.uniform_filter(gr.reshape(N, N), 5) > .25)          # the ground is seen here
     s['cls'] = c
-
-def write_las(s, path):
-    k = (s['cls'] == 6) | (s['cls'] == 2)
-    h = laspy.LasHeader(point_format=6, version='1.4'); h.offsets = [s['x0'], s['y1']-N*R, 0]; h.scales = [.001]*3
-    f = laspy.LasData(h); f.x, f.y, f.z = s['x'][k], s['y'][k], s['z'][k]; f.classification = s['cls'][k]
-    f.return_number, f.number_of_returns = s['rn'][k], s['nr'][k]; f.write(path)
-
-def tri(rings):
-    p = np.concatenate(rings); r = rings[0]-rings[0][0]; n = np.cross(r, np.roll(r, -1, 0)).sum(0); l = np.linalg.norm(n)
-    if l < 1e-6: return None
-    n /= l; a = int(np.argmax(abs(n))); q = np.delete(p-p[0], a, 1); t = triangulate_float64(q, np.cumsum([len(x) for x in rings]).astype('uint32')).reshape(-1, 3)
-    if len(t) == 0: return None
-    if np.dot(np.cross(p[t[:, 1]]-p[t[:, 0]], p[t[:, 2]]-p[t[:, 0]]).sum(0), n) < 0: t = t[:, ::-1]
-    return p, t, n
-
-def parse_roofer(path):
-    """CityJSONSeq -> {bid: (ground, {lod: [(is_wall, points, triangles, normal)]})}."""
-    head, out = None, {}
-    for line in open(path):
-        d = json.loads(line)
-        if head is None: head = d['transform']; continue
-        s = d.get('transform', head); V = np.array(d['vertices'], float).reshape(-1, 3)*s['scale']+s['translate']; at, lods = {}, {'1.2': [], '2.2': []}
-        for o in d['CityObjects'].values():
-            at |= o.get('attributes', {})
-            for g in o.get('geometry', []):
-                if g['lod'] not in lods: continue
-                for f, sv in zip(g['boundaries'][0], g['semantics']['values'][0]):
-                    ty = g['semantics']['surfaces'][sv]['type']
-                    if ty != 'GroundSurface' and (r := tri([V[x] for x in f])): lods[g['lod']].append((ty == 'WallSurface', *r))
-        if lods['2.2'] and lods['1.2']: out[at['bid']] = (at['rf_h_ground'], lods)
-    return out
-
-def roofer(s, fp, src):
-    """Four quarters of the tile, two at a time on one thread each."""
-    d = WORK/'G5'; d.mkdir(parents=True, exist_ok=True); rf = d/f'rf_{src}'; shutil.rmtree(rf, ignore_errors=True)
-    write_las(s, d/f'{src}_roofer.las.tmp.las'); os.replace(d/f'{src}_roofer.las.tmp.las', d/f'{src}_roofer.las')
-    c = fp.geometry.centroid; q = 2*(c.x > c.x.median())+(c.y > c.y.median())
-    def run(k):
-        f = d/f'{src}_fp{k}.gpkg'; f.unlink(missing_ok=True); fp[q == k][['bid', 'geometry']].to_file(f, driver='GPKG')
-        subprocess.run([str(ROOT/'tools/bin/roofer/bin/roofer'), '--jobs', '1', '--lod12', '--lod22', '--srs', 'EPSG:26910', '--id-attribute', 'bid', '--complexity-factor', '0.6', '--lod11-fallback-time', '15000',
-                        f'{src}_roofer.las', f.name, f'rf_{src}/{k}'], cwd=d, check=True, stdout=subprocess.DEVNULL)
-        f.unlink()
-    with ThreadPoolExecutor(2) as pool: list(pool.map(run, sorted(q.unique())))
-    out = {k: v for p in rf.rglob('*.city.jsonl') for k, v in parse_roofer(p).items()}; shutil.rmtree(rf, ignore_errors=True); (d/f'{src}_roofer.las').unlink(missing_ok=True); return out
 
 def window(s, g):
     """Cells of a polygon's bounding box: (row, col, size, transform)."""
@@ -103,11 +60,6 @@ def score(faces, s, g):
     if not both.any(): return np.inf, np.inf, 0, 0.
     return np.median(abs(top[both]-Z[both])), abs(np.percentile(top[both], 95)-np.percentile(Z[both], 95)), int(both.sum()), both.sum()/ok.sum()
 
-def fit(faces, s, g):
-    """Share of the truth cells the model is within 1.5 m of."""
-    i, j, n, tr, top, ok = samples(s, g)
-    return float((abs(surface(faces, s, i, j, n, tr)[ok]-top[ok]) < 1.5).mean())
-
 def prism(g, z0, z1, under=False):
     """Vertical walls and a flat top; under=True closes the bottom too, for things that stand clear of the ground."""
     g = orient(g, 1.0); rings = [np.asarray(r.coords)[:-1] for r in (g.exterior, *g.interiors)]; faces = []
@@ -116,39 +68,6 @@ def prism(g, z0, z1, under=False):
             if (q := tri([np.array([[*a, z0], [*b, z0], [*b, z1], [*a, z1]])])): faces.append((True, *q))
     if (q := tri([np.c_[r, np.full(len(r), z1)] for r in rings])): faces.append((False, *q))
     if under and (q := tri([np.c_[r[::-1], np.full(len(r), z0)] for r in rings])): faces.append((False, *q))
-    return faces
-
-def levels_of(h, flat):
-    """Roof heights of one building: the flat regions grown on the roof raster (25 m2 or more), then whatever is left over, levels 2 m or more apart."""
-    lab, n = ndi.label(flat); found = [(float(np.median(h[lab == k])), int((lab == k).sum())) for k in range(1, n+1) if (lab == k).sum()*R*R >= 25]
-    rest = h[~np.isnan(h)]
-    for v, _ in found: rest = rest[abs(rest-v) > 1.5]
-    while len(rest)*R*R >= 25:                                                      # sloped or broken roofs
-        c, e = np.histogram(rest, bins=np.arange(rest.min(), rest.max()+4, 2.)); k = int(c.argmax()); v = float(np.median(rest[(rest >= e[k]) & (rest <= e[k+1])]))
-        if c[k]*R*R < 12: break
-        found.append((v, int(c[k]))); rest = rest[abs(rest-v) > 1.5]
-    out = []
-    for v, m in sorted(found, key=lambda f: -f[1]):                                 # biggest first; near ones join it
-        if all(abs(v-w) >= 2 for w in out): out.append(v)
-    return sorted(out) or [float(np.nanmedian(h))]
-
-def blocks(s, g, ground, beside):
-    """Stacked flat parts, one step per roof level, each inside the one below. None without enough points."""
-    i, j, n, tr, top, ok = samples(s, g)
-    if ok.sum() < 8: return None
-    inside = raster([g], n=n, tr=tr, dtype='uint8') > 0
-    ix = ndi.distance_transform_edt(~ok, return_distances=False, return_indices=True); filled = ndi.median_filter(top[tuple(ix)], 3)
-    flat = (ndi.maximum_filter(filled, 3)-ndi.minimum_filter(filled, 3) < .8) & inside
-    lv = levels_of(np.where(inside, filled, np.nan), flat)
-    lv[0] = max(lv[0], ground+2.5); faces = prism(g, ground, lv[0]); below, prev = g, lv[0]
-    for v in lv[1:]:
-        if v <= prev+1: continue
-        m = ndi.binary_opening(inside & (filled > (prev+v)/2))
-        here = [q.simplify(.1) for p in trace(m, s, i, j) for q in polys(shapely.make_valid(p).intersection(below)) if q.area >= 25
-                and (2*q.area/q.length >= 3 or q.distance(beside) > 3)]                  # a thin step against a neighbour is its overhang
-        if not here: continue
-        for q in here: faces += prism(q, prev, v)
-        below, prev = shapely.union_all(here), v
     return faces
 
 def bridges(s, fp):
@@ -173,31 +92,6 @@ def bridges(s, fp):
         out[row.bid] = (min(z0, top-1.5), top)
     return out
 
-def caps(s, g, faces, ground):
-    """Small flat blocks where the scan stands over 3 m above the model: tower crowns, penthouses, setbacks."""
-    added = []
-    for _ in range(2):
-        i, j, n, tr, top, ok = samples(s, g)
-        Z = np.maximum(surface(faces+added, s, i, j, n, tr), ground); inside = raster([g.buffer(-1.5)], n=n, tr=tr, dtype='uint8') > 0
-        m = ndi.binary_opening(ndi.binary_closing(ok & (top-Z > 3), np.ones((3, 3))) & inside, np.ones((3, 3)))
-        for p in trace(m, s, i, j):
-            for q in polys(shapely.make_valid(p).intersection(g)):
-                sel = (raster([q], n=n, tr=tr, dtype='uint8') > 0) & ok
-                if q.area >= 12 and sel.sum() >= 8: added += prism(q.simplify(.1), float(np.percentile(Z[sel], 20)), float(np.percentile(top[sel], 70)))
-    return added
-
-def ground_of(s, g):
-    i, j, n, tr = window(s, g.buffer(3)); m = raster([g.buffer(3)], n=n, tr=tr, dtype='uint8') > 0
-    return float(np.percentile(s['g'][i:i+n, j:j+n][m], 5)) if m.any() else float(s['g'][i, j])
-
-def ramps(faces, s):
-    """Roof faces that run from the street up to a roof: a plane fitted across a plaza or a canopy, seldom a real roof."""
-    for wall, p, t, n in faces:
-        if wall or n[2] < .1 or np.hypot(*n[:2])/n[2] < .12 or np.ptp(p[:, 2]) < 1: continue
-        k = p[:, 2].argmin(); i, j = np.clip([int((s['y1']-p[k, 1])/R), int((p[k, 0]-s['x0'])/R)], 0, N-1)
-        if p[k, 2]-s['g'][i, j] < (3 if np.ptp(p[:, 2]) > 2.5 else 2.2): return True
-    return False
-
 def agree(faces, s, g):
     """Share of the footprint where model and scan are within 1.5 m, with open ground counted as ground (fit() looks at roof points only)."""
     i, j, n, tr = window(s, g)
@@ -215,56 +109,103 @@ def trimmed(s, g):
     left = g.difference(shapely.union_all(cut).buffer(.2)).buffer(-.6).buffer(.6, join_style='mitre').simplify(.3).intersection(g)
     return shapely.union_all([q for q in polys(left) if q.area >= 20])
 
-def honest(s, fp, all_fp, out):
-    """Rebuild from flat blocks, without the open plazas, wherever that is nearer the scan than what we have. Sets x['outline'] where the footprint shrank."""
-    for x, row in zip(out, fp.itertuples()):
-        g = row.geometry
-        if x['method'] in ('bridge', 'post2022'): continue
-        tall = row.height if row.height > 0 else 3.2*row.floors if row.floors > 0 else 0; i, j, n, tr = window(s, g)
-        if tall > 12 and n > 0:                                                     # a building site in the scan, a tower on the map: built since
-            m = raster([g], n=n, tr=tr, dtype='uint8') > 0; w = np.s_[i:i+n, j:j+n]
-            if (s['open'][w] & (s['hgt'][w] < 1.5))[m].mean() > .3 and tall > np.percentile(s['hgt'][w][m], 90)+8:
-                b = prism(g, x['ground'], x['ground']+tall); x.update(method='post2022', lod={'1.2': b, '2.2': b}); continue
-        old = x['lod']['2.2']; a = agree(old, s, g); ramp = ramps(old, s)
-        if not (ramp or a < .85): continue
-        left = trimmed(s, g); beside = shapely.union_all(all_fp.geometry.values[[k for k in all_fp.sindex.query(g.buffer(3)) if all_fp.bid.iat[k] != x['bid']]])
-        new = [f for q in polys(left) for f in blocks(s, q, x['ground'], beside) or []]
-        if not new: continue
-        new += caps(s, g, new, x['ground']); b = agree(new, s, g)
-        # clearly nearer, or about as near if there is a ramp to lose (a real pitched roof fits almost perfectly and stays); never at the price of the tower
-        if b > a+(.05 if not ramp else -.05 if a < .95 else -.01) and score(new, s, g)[1] < max(score(old, s, g)[1]+1.5, 2):
-            x.update(method=x['method']+'>open', lod={'1.2': new, '2.2': new}, agree=(a, b))
-            if left.area < g.area-15: x['outline'] = left
+def base_of(s, g):
+    """The lowest ground around a building (less a twentieth: a pit or a stair well)."""
+    c = shapely.get_coordinates(shapely.segmentize(g.buffer(.8, join_style='mitre').exterior, 1.5)); i = np.clip(((s['y1']-c[:, 1])/R).astype(int), 0, N-1); j = np.clip(((c[:, 0]-s['x0'])/R).astype(int), 0, N-1)
+    return float(np.percentile(s['g'][i, j], 5))
+
+def points(s, geoms):
+    """The scan's points on every building: [(n, 4) x, y, z, weight]. Echoes from inside a crown weigh little, walls are left out."""
+    lab = raster(list(geoms), np.arange(1, len(geoms)+1), tr=s['tr'], touched=True).ravel(); cell = s['cell']; k = np.flatnonzero((lab[cell] > 0) & (s['c'] < 2) & (s['hag'] > 1.8) & (s['hag'] < 260)); c = cell[k]; z = s['z'][k]
+    w = np.where(s['nr'][k] == 1, 1., np.where(s['rn'][k] == s['nr'][k], .5, .15)); top = np.full(N*N, -np.inf, 'f4'); q = w > .4; np.maximum.at(top, c[q], z[q]); w = np.where(s['veg'].ravel()[c], w*.4, w); q = z > top[c]-1; k, w = k[q], w[q]
+    o = np.argsort(lab[cell[k]], kind='stable'); l = lab[cell[k]][o]; P = np.c_[s['x'][k], s['y'][k], s['z'][k], w][o]; at = np.searchsorted(l, np.arange(1, len(geoms)+2)); return [P[a:b] for a, b in zip(at[:-1], at[1:])]
+
+def shared(O, near):
+    """Which walls of an outline stand against a neighbour (its outline in the same frame)."""
+    a, b, d, l = lines_of(O); return shapely.dwithin(shapely.points((a+b)/2), near, .35) if near is not None else np.zeros(len(a), bool)
+
+def porch_of(O, parts, z0, front, built, bid):
+    """The low roof in front of a house, if it is one that stands on posts: as good as always before 1950, often later."""
+    b = O.bounds; ax = int(abs(front[1]) > abs(front[0])); s = int(front[ax] > 0); edge = b[ax+2*s]
+    if abs(front[ax]) < .8: return None
+    for p in parts:
+        w = p.box[3-2*ax]-p.box[2-2*ax]; deep = p.box[2*ax+1]-p.box[2*ax]; m = [0, 0]; m[ax] = edge; m[1-ax] = (p.box[2-2*ax]+p.box[3-2*ax])/2; z = p.z(*(np.array([v]) for v in m))[0]-z0; m[ax] = p.box[2*ax+1-s]-(.6 if s else -.6)
+        if p.top or p.poly is not None or abs(p.box[2*ax+s]-edge) > .1 or not 1.2 < deep < 3.9 or w < 2. or not 2.2 < z < 4.7: continue
+        up = house.height([q for q in parts if q is not p], *(np.array([v]) for v in m))[0]
+        if up-z0 > z+.9 and (bid*2654435761 >> 9) % 100 < (92 if built < 1950 else 80 if not np.isfinite(built) else 60): return p
+
+def floor_of(g, p, front, a, c):
+    """The porch's floor as a rectangle, its first side the front, and the underside of its roof, in map coordinates."""
+    b = g.bounds; r = np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]); ax = int(abs(front[1]) > abs(front[0])); r = np.roll(r, -(({(1, 0): 0, (0, 1): 1, (1, 1): 2, (0, 0): 3})[(ax, int(front[ax] > 0))]), 0); q = turn(r, -a)+c
+    m = np.array([(b[0]+b[2])/2, (b[1]+b[3])/2]); f = p.planes[np.argmin(p.planes[:, 0]+p.planes[:, 1:]@m)]; g_ = turn(f[1:], -a); return dict(ring=q, plane=np.array([f[0]-g_@c-.16, *g_]))
+
+def shape_of(job):
+    """One building, in its own frame -> dict for the tile (see reconstruct)."""
+    bid, g, P, z0, near, known, front, built, tall, guess = job; a = bearing(g); c = np.array(g.centroid.coords[0]); to = lambda x: shapely.transform(x, lambda t: turn(t-c, a)); O = orient(to(g), 1.); S = np.c_[turn(P[:, :2]-c, a), P[:, 2:]]; shapely.prepare(O); known = [orient(to(k), 1.) for k in known]; S = S[shapely.contains_xy(O, S[:, 0], S[:, 1])]
+    area = O.area; sure = S[S[:, 3] > .4]; method = 'roof'; n = len(sure); seen = len(np.unique(np.floor(sure[:, :2]), axis=0))/max(area, 1) if n else 0
+    if tall:                                                                       # built after the scan: the height on record
+        parts, e, method = (house.common(O, z0+max(tall-1.6, 2.6), guess) if tall < 11 and area < 400 else [house.Part((O.bounds[0], O.bounds[2], O.bounds[1], O.bounds[3]), np.array([[z0+tall, 0, 0]]), poly=O)]), np.nan, 'post2022'
+    elif n < 8: parts, e, method = house.common(O, z0+(guess[2] if guess else 3.), guess), np.nan, 'guess'
+    else:
+        high = np.percentile(sure[:, 2], 95)-z0
+        if area < 450 and high < 16:
+            parts, e = house.fit(O, S)
+            if e > .2 and area > 120: q, f = stack.fit(O, S, known); parts, e, method = (q, f, 'levels') if f+.004*len(q) < e+.004*len(parts)-.03 else (parts, e, method)
+            if guess and (e > .27 or seen < .25) and area < 330:                  # hardly seen: what stands around here, at the height the scan gives
+                q = house.common(O, None, guess, S); f = stack.error(q, S)
+                if f < e+.05: parts, e, method = q, f, 'guess'
+        else:
+            parts, e = stack.fit(O, S, known); method = 'levels'
+            if e > .1 and high < 40: q, f = house.fit(O, S); parts, e, method = (q, f, 'roof') if f+.004*len(q) < e+.004*len(parts) else (parts, e, method)
+    for p in parts: p.planes[:, 0] += max(0., z0+2.2-p.planes[:, 0].max()) if p.kind == 'flat' else 0.
+    size = lambda p: p.poly.area if p.poly is not None else (p.box[1]-p.box[0])*(p.box[3]-p.box[2]); steep = sum(size(p) for p in parts if p.pitch >= .1 and not p.top); rows = steep > .45*sum(size(p) for p in parts if not p.top) and method != 'levels'
+    pitch = max([p.pitch for p in parts], default=0); over = (.25 if area < 60 else .4+.1*(pitch > .5)+.05*((bid*2654435761 >> 7) % 3-1)) if rows and area < 1500 else 0.
+    if over: over = min(over, .09*min(O.bounds[2]-O.bounds[0], O.bounds[3]-O.bounds[1]))
+    by = np.where(shared(O, to(near) if near is not None else None), 0., over); porch = porch_of(O, parts, z0, turn(front, a), built, bid) if front is not None and area < 330 and method == 'roof' else None; X = solid(O, parts, z0, by, porch); few = [p for p in parts if not p.top and (p.poly is None or p.poly is O or p.poly.area > .12*area or p.planes[0, 0]-z0 > 25)]
+    far = X['faces'] if len(few) == len(parts) else solid(O, [house.Part(p.box, p.planes, p.kind, p.pitch, p.ridge, poly=p.poly) for p in few], z0, by)['faces']; back = lambda f: placed(f, a, c); wall = shapely.transform(X['outline'], lambda t: turn(t, -a)+c); wall = wall if wall.is_valid else honest(wall)
+    hall = floor_of(X['open'], porch, turn(front, a), a, c) if X['open'] is not None else None
+    main = max(parts, key=size); eave = float(np.median([f[1][:, 2].max() for f in X['faces'] if f[0]]+[z0])-z0)
+    return dict(bid=bid, method=method, ground=z0, lod={'1.2': back(far), '2.2': back(X['faces'])}, outline=wall, over=over, eaves=dict(roof=back(X['roof']), trim=back(X['trim'])) if over else None, error=e, seen=float(seen), kind=main.kind, pitch=float(main.pitch), eave=eave, open=hall)
+
+def safe(job):
+    try: return shape_of(job)
+    except Exception as err:                                                       # one odd outline must not stop a tile
+        bid, g, P, z0, *_ = job; z = float(np.median(P[:, 2])) if len(P) else z0+3; f = prism(g, z0, max(z, z0+2.5)); return dict(bid=bid, method='plain', why=repr(err), ground=z0, lod={'1.2': f, '2.2': f}, outline=g, over=0., eaves=None, error=np.nan, seen=0., kind='flat', pitch=0., eave=z-z0)
+
+def many(jobs, workers=2):
+    if len(jobs) < 40: return [safe(j) for j in jobs]
+    with ProcessPoolExecutor(workers) as pool: return list(pool.map(safe, jobs, chunksize=max(len(jobs)//40, 4)))
 
 def reconstruct(s, fp, all_fp):
-    """-> list of dicts per footprint: bid, method, ground, lod {'1.2': faces, '2.2': faces}."""
-    label(s, fp, all_fp); rfd = roofer(s, fp, s['src']); out = []; clear = bridges(s, fp)
+    """-> list of dicts per footprint: bid, method, ground, lod {'1.2': faces, '2.2': faces} (walls, then the roof within the walls), outline (the walls'), over (overhang), eaves (roof with overhang; fascias and soffits)."""
+    label(s, fp, all_fp); clear = bridges(s, fp); tree = shapely.STRtree(all_fp.geometry.values); jobs, out = [], {}; geoms = []; e0, n0 = s['x0'], s['y1']-N*R; part = read('osm_building_parts', shapely.box(e0, n0, e0+N*R, n0+N*R)).geometry.explode(index_parts=False).values; ptree = shapely.STRtree(part); road = read('osm_roads', shapely.box(e0, n0, e0+N*R, n0+N*R)); road = road[road['class'].isin(HALF) & ~road.is_tunnel.fillna(False).astype(bool)].geometry.values; rtree = shapely.STRtree(road)
     for row in fp.itertuples():
-        g, r = row.geometry, rfd.get(row.bid); ground = r[0] if r else ground_of(s, g); method = None
-        if row.bid in clear:
-            b = prism(g, *clear[row.bid], under=True)
-            out.append(dict(bid=int(row.bid), method='bridge', ground=ground, lod={'1.2': b, '2.2': b})); continue
-        usable = False
-        if r:
-            med, he, _, cov = score(r[1]['2.2'], s, g); usable = med <= 1 and cov > .9
-            if np.isnan(med) or (usable and he <= 2): method, lods = 'roofer', r[1]
-        if method is None:
-            beside = shapely.union_all(all_fp.geometry.values[[k for k in all_fp.sindex.query(g.buffer(3)) if all_fp.bid.iat[k] != row.bid]])
-            b = blocks(s, g, ground, beside)
-            if b is not None:
-                # nearer the scan wins: first the height (95th percentile), then the share of cells that agree
-                if r and not usable and not (med > 1 and score(b, s, g)[0] > med): r_ok = False
-                else: r_ok = r is not None
-                if r_ok and (score(r[1]['2.2'], s, g)[1] < 2, fit(r[1]['2.2'], s, g)+.05*usable) >= (score(b, s, g)[1] < 2, fit(b, s, g)): method, lods = 'roofer', r[1]
-                else: method, lods = 'blocks', {'1.2': b, '2.2': b}
-            elif r: method, lods = 'roofer', r[1]
-            else:
-                h = row.height if row.height > 0 else 3.2*(row.floors if row.floors > 0 else 1)
-                b = prism(g, ground, ground+max(h, 2.5)); method, lods = 'post2022', {'1.2': b, '2.2': b}
-        med, he, _, _ = score(lods['2.2'], s, g)
-        if (med > .5 or he > 1) and (extra := caps(s, g, lods['2.2'], ground)):
-            m2, h2, _, _ = score(lods['2.2']+extra, s, g)
-            if m2 <= med+.1 and (h2 < he-.5 or m2 < med-.2): method, lods = method+'+caps', {k: v+extra for k, v in lods.items()}
-        out.append(dict(bid=int(row.bid), method=method, ground=ground, lod=lods))
-    honest(s, fp, all_fp, out)
-    return out
+        g = row.geometry
+        if row.lid: i, j, n, tr, top, ok = samples(s, g); z0 = base_of(s, g); st = float(np.median(s['g'][i:i+n, j:j+n][raster([g], n=n, tr=tr, dtype='uint8') > 0])); z = top[ok & (top > st+5)]; b = prism(g, st+4.7, max(float(np.median(z)) if len(z) else 0., st+7.5), under=True); out[row.bid] = dict(bid=int(row.bid), method='bridge', ground=z0, lod={'1.2': b, '2.2': b}, over=0., eaves=None)
+        elif row.bid in clear: b = prism(g, *clear[row.bid], under=True); out[row.bid] = dict(bid=int(row.bid), method='bridge', ground=base_of(s, g), lod={'1.2': b, '2.2': b}, over=0., eaves=None)
+        geoms.append(g)
+    pts = points(s, geoms); keep = {}
+    for row, g, P in zip(fp.itertuples(), geoms, pts):
+        if row.bid in out: continue
+        tall = row.height if row.height > 0 else 3.2*row.floors if row.floors > 0 else 0; i, j, n, tr = window(s, g); w = np.s_[i:i+n, j:j+n]; m = raster([g], n=n, tr=tr, dtype='uint8') > 0; bare = (s['open'][w] & (s['hgt'][w] < 1.5))[m].mean() if m.any() else 0; high = np.percentile(s['hgt'][w][m], 90) if m.any() else 0
+        site = tall > 5 and (bare > .3 and tall > max(12, high+8) or bare > .6 and high < 2 or row.built > 2022 and tall > high+3)                 # a building site in the scan, a building on the map: built since
+        if not site and bare > .1: g = max(polys(trimmed(s, g)), key=lambda q: q.area, default=g)
+        q = [k for k in tree.query(g.buffer(1)) if all_fp.bid.iat[k] != row.bid]; near = shapely.union_all(all_fp.geometry.values[q]) if q else None; known = [biggest(tidy(x)) for k in ptree.query(g, 'intersects') for x in [part[k].intersection(g)] for x in polys(x) if x.area > 20 and x.area < .97*g.area]
+        front = None
+        if g.area < 330 and len(road):
+            c = np.array(g.centroid.coords[0]); k = rtree.query_nearest(g.centroid, max_distance=60, all_matches=False)
+            if len(k): v = shapely.get_coordinates(shapely.shortest_line(g.centroid, road[k[0]]))[1]-c; front = v/max(np.hypot(*v), 1e-6)
+        jobs.append((int(row.bid), g, P, base_of(s, g), near, known, front, float(row.built), tall if site else 0, None)); keep[row.bid] = jobs[-1]
+    res = many(jobs); by = {x['bid']: x for x in res}
+    # second look at the ones the scan hardly shows: the shape most neighbours have
+    ok = [x for x in res if x['error'] < .22 and x['method'] == 'roof' and 45 < x['outline'].area < 330]; poor = [x for x in res if x['outline'].area < 330 and x['method'] != 'levels' and not (x['error'] < .27 and x['seen'] > .25)]
+    if len(ok) > 5 and poor:
+        T = shapely.STRtree([x['outline'].centroid for x in ok]); again = []
+        for x in poor:
+            c = x['outline'].centroid; near = [ok[k] for k in T.query(c, 'dwithin', 150)] or ok; same = [y for y in near if (y['outline'].area < 60) == (x['outline'].area < 60)] or near; pitched = [y for y in same if y['pitch'] > .1]; first = lambda v: v[len(v)//2]
+            if not pitched or len(pitched) < .4*len(same): guess = ('flat', 0., first(sorted(y['eave'] for y in same)))
+            else: kinds = [y['kind'] if y['kind'] in ('hip', 'hipflat') else 'gable' for y in pitched]; guess = (max(sorted(set(kinds)), key=kinds.count), first(sorted(y['pitch'] for y in pitched)), first(sorted(y['eave'] for y in same)))
+            again.append(keep[x['bid']][:-1]+(guess,))
+        for x in many(again): by[x['bid']] = x
+    print('second look:', len(poor), '| shapes', {k: sum(x['method'] == k for x in by.values()) for k in ('roof', 'levels', 'guess', 'post2022', 'plain')}, '|', *sorted({x['why'][:90] for x in by.values() if 'why' in x})[:4])
+    out |= by; return [out[k] for k in fp.bid]

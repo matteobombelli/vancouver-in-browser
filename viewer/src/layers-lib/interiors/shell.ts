@@ -2,19 +2,27 @@ import { MAT, type Maker } from './maker'
 import * as F from './furniture'
 import { mix, tone, STEEL, BLACK, WHITE, CHROME, BRASS } from './furniture'
 import type { Look, Shop } from './look'
-import { Plan, T, type Words } from './plan'
+import { dress, Plan, T, type Words } from './plan'
 import type { Lettering } from './text'
 import { trades } from './trades'
 // The room itself: floor, walls, the front with its real openings, door leaves, lamps.
+const BACK = .07
 export interface Opening { x0: number; x1: number; y0: number; y1: number; door?: boolean }
 export function openings(rec: Shop): Opening[] {
-  const { bays: b, W, H, door } = rec, out: Opening[] = []
+  const { bays: b, W, top: H, door } = rec, out: Opening[] = []
   for (let i = 0; i < b.n; i++) { const x0 = Math.max(b.px + (i + b.lo) * b.pitch, .12), x1 = Math.min(b.px + (i + b.hi) * b.pitch, W - .12), y0 = Math.max(b.y0 + b.s0 * i, .02), y1 = Math.min(b.y1 + b.s1 * i, H - .03); if (x1 - x0 > .1 && y1 - y0 > .2) out.push({ x0, x1, y0, y1 }) }
   if (door.kind) out.push({ x0: Math.max(door.x - door.w / 2, .03), x1: Math.min(door.x + door.w / 2, W - .03), y0: 0, y1: Math.min(door.h, H - .03), door: true })
   return out
 }
+/** Where a painted window runs on past the room, a pier stands in front of the rest of it: up to the room's first own window, or only over the sliver of the bay before that. */
+export function piers(rec: Shop): Opening[] {
+  const o = openings(rec).filter(h => !h.door), a = o[0], z = o[o.length - 1], { px, pitch, lo, hi, n } = rec.bays, W = rec.W, out: Opening[] = []; if (!a) return out
+  if (rec.sl) out.push({ ...a, x0: -rec.sl, x1: px + lo * pitch < 0 ? a.x0 : Math.min(a.x0, px + (hi - 1) * pitch + .02) })
+  if (rec.sr) out.push({ ...z, x0: px + (n - 1 + hi) * pitch > W ? z.x1 : Math.max(z.x1, px + (n + lo) * pitch - .02), x1: W + rec.sr })
+  return out.filter(h => h.x1 > h.x0 + .01)
+}
 /** Height of the top of the door leaves: shops and lobbies have a light above them. */
-export const leafTop = (rec: Shop) => { const h = Math.min(rec.door.h, rec.H - .03); return rec.door.kind !== 4 && h > 2.45 ? Math.max(h - .42, 2.02) : h - .07 }
+export const leafTop = (rec: Shop) => { const h = Math.min(rec.door.h, rec.top - .03); return rec.door.kind !== 4 && h > 2.45 ? Math.max(h - .42, 2.02) : h - .07 }
 /** Where the leaves of the door hang: from, to, which edge they turn about. Lobbies wider than 2.7 m have a pair in the middle and glass beside it. */
 export function leaves(rec: Shop): { a: number; b: number; pair: boolean; slide: boolean } {
   const { door, W } = rec; let a = Math.max(door.x - door.w / 2, .03) + .07, b = Math.min(door.x + door.w / 2, W - .03) - .07; if (door.kind === 3 && b - a > 2.6) { const c = (a + b) / 2; a = c - .98; b = c + .98 }
@@ -23,29 +31,33 @@ export function leaves(rec: Shop): { a: number; b: number; pair: boolean; slide:
 export const glassAt = (rec: Shop) => Math.max(rec.back, .04)
 /** The grid of lamps: how many across and inwards, their height and how soft their light is. */
 export function lamps(rec: Shop, l: Look) { const n = l.lamp === 'panel' ? 2.4 : l.lamp === 'globe' ? 3.4 : 2.7, low = l.lamp === 'pendant' ? Math.min(Math.max(2.05, rec.H - 1), 2.75) : l.lamp === 'globe' ? rec.H - .45 : rec.H - .12; return { nx: Math.max(1, Math.round(rec.W / n)), nz: Math.max(1, Math.round(rec.D / (n + .3))), y: Math.min(low, rec.H - .1), soft: l.lamp === 'panel' || l.lamp === 'strip' ? .5 : .25 } }
-const FRAMES = [0x353535, 0x969899, 0x1c2f2a, 0xc9c9c5]
+const FRAMES = [0x3f3f3f, 0x959799, 0x38594f, 0xcbcbc8]
 
 /** Builds a room in small steps; the caller decides how many to take a frame. The maker's `fine` half leaves the shell out. */
 export function* furnish(m: Maker, rec: Shop, l: Look, words: Words, name: Lettering | undefined): Generator<unknown, Plan> {
-  const p = new Plan(m, rec, l, words, name), { W, D, H } = p; yield* trades(p); m.at(0, 0); if (m.fine) return p
+  m.bound = [rec.W, rec.D]; const p = new Plan(m, rec, l, words, name), { W, D, H } = p, top = rec.top; yield* trades(p); if (!'house vacant garage worship gallery'.includes(rec.kind)) dress(p); m.at(0, 0); if (m.fine) return p; const step = D / lamps(rec, l).nz, S = top > H ? Math.max(.35, Math.min(.9, step / 2 - .62)) : 0 // so far from the glass the ceiling comes down
   const holes = openings(rec), zg = glassAt(rec), ext = rec.wall, uv = (a: number, b: number, c: number, d: number) => [a, b, c, b, c, d, a, d], paint = MAT.paint
-  m.quad([0, 0, 0], [W, 0, 0], [W, 0, -D], [0, 0, -D], l.floor, l.floorMat, [0, 0, W, 0, W, D, 0, D]); m.quad([0, H, -D], [W, H, -D], [W, H, 0], [0, H, 0], l.ceiling, l.ceilingMat, [0, D, W, D, W, 0, 0, 0])
-  m.quad([0, 0, -D], [W, 0, -D], [W, H, -D], [0, H, -D], l.accent, l.accentMat, uv(0, 0, W, H)); m.quad([0, 0, 0], [0, 0, -D], [0, H, -D], [0, H, 0], l.wall, l.wallMat, uv(0, 0, D, H)); m.quad([W, 0, -D], [W, 0, 0], [W, H, 0], [W, H, -D], l.wall, l.wallMat, uv(D, 0, 0, H))
+  m.quad([0, 0, 0], [W, 0, 0], [W, 0, -D], [0, 0, -D], l.floor, l.floorMat, [0, 0, W, 0, W, D, 0, D]); m.quad([0, H, -D], [W, H, -D], [W, H, -S], [0, H, -S], l.ceiling, l.ceilingMat, [0, D, W, D, W, S, 0, S])
+  if (S) { m.quad([0, top, -S], [W, top, -S], [W, top, 0], [0, top, 0], l.ceiling, paint); m.quad([0, H, -S], [W, H, -S], [W, top, -S], [0, top, -S], l.ceilingMat === paint ? l.ceiling : l.trim, paint) }
+  m.quad([0, 0, -D], [W, 0, -D], [W, H, -D], [0, H, -D], l.accent, l.accentMat, uv(0, 0, W, H)); m.quad([0, 0, 0], [0, 0, -D], [0, top, -D], [0, top, 0], l.wall, l.wallMat, uv(0, 0, D, top)); m.quad([W, 0, -D], [W, 0, 0], [W, top, 0], [W, top, -D], l.wall, l.wallMat, uv(D, 0, 0, top))
+  if (rec.kind !== 'house' && D > 5) trims(m, l, W, D, H, step)
   if (l.dado) { const [y, c, k] = l.dado, z = -T; for (const [a, b, u, v] of [[0, .012, z, -D], [W - .012, W, z, -D]]) m.box(a, b, 0, y, v, u, c, k, 'bkf'); m.box(0, W, 0, y, -D, -D + .012, c, k, 'lrbk'); for (const [a, b, u, v] of [[0, .035, z, -D], [W - .035, W, z, -D], [0, W, -D + .035, -D]]) m.box(a, b, y, y + .04, v, u, tone(c, .85), k === MAT.subway ? MAT.gloss : k, 'k') }
   const home = rec.kind === 'house', sk = home ? .14 : .09, sc = home ? l.trim : mix(l.trim, l.wall, .3); m.box(0, .014, 0, sk, -D, -T, sc, paint, 'lbkf'); m.box(W - .014, W, 0, sk, -D, -T, sc, paint, 'rbkf'); m.box(0, W, 0, sk, -D, -D + .014, sc, paint, 'lrbk'); yield
-  // the front wall: a grid over the edges of all openings. What is not open is wall, inside and out; between open and wall lies a reveal
-  const xs = [...new Set([0, W, ...holes.flatMap(h => [h.x0, h.x1])])].sort((a, b) => a - b), ys = [...new Set([0, H, ...holes.flatMap(h => [h.y0, h.y1])])].sort((a, b) => a - b)
+  // the front wall: a grid over the edges of all openings. What is not open is wall, inside and out (the outer face well behind the city's wall, whose plane is only true to 3 cm); between open and wall lies a reveal
+  const xs = [...new Set([0, W, ...holes.flatMap(h => [h.x0, h.x1])])].sort((a, b) => a - b), ys = [...new Set([0, top, ...holes.flatMap(h => [h.y0, h.y1])])].sort((a, b) => a - b)
   const open = (i: number, j: number) => { if (i < 0 || j < 0 || i >= xs.length - 1 || j >= ys.length - 1) return false; const x = (xs[i] + xs[i + 1]) / 2, y = (ys[j] + ys[j + 1]) / 2; return holes.some(h => x > h.x0 && x < h.x1 && y > h.y0 && y < h.y1) }
   for (let j = 0; j < ys.length - 1; j++) for (let i = 0; i < xs.length - 1; i++) {
     const a = xs[i], b = xs[i + 1], c = ys[j], d = ys[j + 1]
-    if (!open(i, j)) { m.quad([b, c, -T], [a, c, -T], [a, d, -T], [b, d, -T], l.wall, l.wallMat, uv(b, c, a, d)); m.quad([a, c, 0], [b, c, 0], [b, d, 0], [a, d, 0], ext, paint); continue }
-    if (!open(i - 1, j)) m.quad([a, c, 0], [a, c, -T], [a, d, -T], [a, d, 0], l.trim, paint)
-    if (!open(i + 1, j)) m.quad([b, c, -T], [b, c, 0], [b, d, 0], [b, d, -T], l.trim, paint)
-    if (!open(i, j + 1)) m.quad([a, d, -T], [b, d, -T], [b, d, 0], [a, d, 0], l.trim, paint)
-    if (j > 0 && !open(i, j - 1)) m.quad([a, c, 0], [b, c, 0], [b, c, -T], [a, c, -T], l.trim, paint)
+    if (!open(i, j)) { m.quad([b, c, -T], [a, c, -T], [a, d, -T], [b, d, -T], l.wall, l.wallMat, uv(b, c, a, d)); m.quad([a, c, -BACK], [b, c, -BACK], [b, d, -BACK], [a, d, -BACK], ext, paint); continue }
+    for (const [u, v, k] of [[0, -zg, ext], [-zg, -T, l.trim]]) { // the reveal: as the wall outside the glass, painted inside it
+      if (!open(i - 1, j)) m.quad([a, c, u], [a, c, v], [a, d, v], [a, d, u], k, paint)
+      if (!open(i + 1, j)) m.quad([b, c, v], [b, c, u], [b, d, u], [b, d, v], k, paint)
+      if (!open(i, j + 1)) m.quad([a, d, v], [b, d, v], [b, d, u], [a, d, u], k, paint)
+      if (j > 0 && !open(i, j - 1)) m.quad([a, c, u], [b, c, u], [b, c, v], [a, c, v], k, paint)
+    }
   }
-  // a rim round the front, so that nothing behind the city's wall is painted for nothing
-  const X = .3; for (const [a, b, c, d] of [[-X, 0, -X, H + X], [W, W + X, -X, H + X], [0, W, H, H + X], [0, W, -X, 0]]) m.quad([a, c, 0], [b, c, 0], [b, d, 0], [a, d, 0], ext, paint); yield
+  // the piers: only here does the room's own face show in the street, because a cover takes the painted window away
+  for (const h of piers(rec)) m.quad([h.x0, h.y0, 0], [h.x1, h.y0, 0], [h.x1, h.y1, 0], [h.x0, h.y1, 0], ext, paint); yield
   // window frames as the painted ones: outer frame, uprights, a transom
   const fc = FRAMES[rec.frame] ?? BLACK, fw = rec.house ? .065 : .05, dr = holes.find(h => h.door), gloss = MAT.gloss
   for (const h of holes) if (!h.door) {
@@ -68,9 +80,16 @@ export function* furnish(m: Maker, rec: Shop, l: Look, words: Words, name: Lette
   }
   m.param = 128; m.at(0, 0); if (l.lamp === 'track') for (let k = 0; k < g.nz; k++) { const z = -(k + .5) * D / g.nz; m.box(.4, W - .4, H - .06, H - .03, z - .015, z + .015, dark, MAT.metal, '') }
   if (l.ceilingMat !== MAT.ceiling && l.ceiling < 0x909090 && H > 2.9) { // a bare ceiling has its air duct on show
-    m.at(W * .78, 0); const q = (i: number): [number, number] => [Math.cos(i / 10 * 6.283) * .16, H - .22 + Math.sin(i / 10 * 6.283) * .16]; for (let k = 0; k < 10; k++) { const [a, b] = q(k), [c, d] = q(k + 1); m.quad([a, b, -D], [a, b, -T], [c, d, -T], [c, d, -D], 0xb9bdc0, MAT.metal, [0, 0, D, 0, D, .1, 0, .1]) } m.at(0, 0)
+    m.at(W * .78, 0); const q = (i: number): [number, number] => [Math.cos(i / 10 * 6.283) * .16, H - .22 + Math.sin(i / 10 * 6.283) * .16]; for (let k = 0; k < 10; k++) { const [a, b] = q(k), [c, d] = q(k + 1); m.quad([a, b, -D], [a, b, -T - S], [c, d, -T - S], [c, d, -D], 0xb9bdc0, MAT.metal, [0, 0, D, 0, D, .1, 0, .1]) } m.at(0, 0)
   }
   yield; return p
+}
+/** What breaks up the long side walls: a painted band, flat pilasters with beams between the lamps, or rails and a cornice. */
+function trims(m: Maker, l: Look, W: number, D: number, H: number, step: number) {
+  const k = l.style % 3, P = MAT.paint, both = (y0: number, y1: number, t: number, d0: number, d1: number, c: number, mat = P) => { m.box(0, t, y0, y1, -d1, -d0, c, mat, 'l'); m.box(W - t, W, y0, y1, -d1, -d0, c, mat, 'r') }
+  if (k === 0) { both(2.32, H, .004, T, D, mix(l.wall, l.accent, .28)); both(2.29, 2.33, .02, T, D, mix(l.trim, l.wall, .3)) }
+  else if (k === 1) for (let d = step; d < D - .5; d += step) { both(0, H, .016, d - .16, d + .16, tone(l.wall, .93)); if (l.lamp !== 'track' || H > 2.9) m.box(0, W, H - .16, H, -d - .11, -d + .11, l.ceilingMat === MAT.wood ? l.ceiling : mix(l.ceiling, l.wall, .4), l.ceilingMat === MAT.wood ? MAT.wood : P, 'tlr') }
+  else { both(H - .09, H, .07, T, D, l.trim); both(2.15, 2.2, .022, T, D, l.trim); m.box(0, W, H - .09, H, -D, -D + .07, l.trim, P, 'lrbk') }
 }
 function doorway(m: Maker, rec: Shop, l: Look, dr: Opening, zg: number, words: Words) { // frame, light above, leaves, exit sign, mat
   const { door } = rec, home = door.kind === 4, main = door.kind === 3, c = door.colour, z0 = -zg - .05, z1 = -zg + .05, a = dr.x0 + .07, b = dr.x1 - .07, top = leafTop(rec), g = MAT.gloss, { a: A, b: B, pair, slide } = leaves(rec)
@@ -85,6 +104,6 @@ function doorway(m: Maker, rec: Shop, l: Look, dr: Opening, zg: number, words: W
     }
     m.leaf = 0
   }
-  if (home) return; const x = (dr.x0 + dr.x1) / 2; if (rec.H > dr.y1 + .3) { m.at(x, T, Math.PI); m.param = 130; m.cube(0, dr.y1 + .06, .03, .36, .17, .05, 0x2a2b2d, MAT.gloss); m.panel(0, dr.y1 + .075, .06, .33, .14, 0xf4f1e8, MAT.lamp); m.param = 128; m.text(words.EXIT, 0, dr.y1 + .085, .068, .12, 0xc8322a, .3) }
+  if (home) return; const x = (dr.x0 + dr.x1) / 2, high = dr.y1 - .07 - top - .06; if (rec.num && !main && high > .12) { const t = String(rec.num), h = Math.min(.2, high * .75), w = h * .56; m.param = 255; for (let i = 0; i < t.length; i++) m.text(words[t[i]], x + (i - (t.length - 1) / 2) * w, top + .06 + (high - h) / 2, z1 + .004, h, BLACK, w * 1.3); m.param = 128 } if (rec.top > dr.y1 + .3) { m.at(x, T, Math.PI); m.param = 130; m.cube(0, dr.y1 + .06, .03, .36, .17, .05, 0x2a2b2d, MAT.gloss); m.panel(0, dr.y1 + .075, .06, .33, .14, 0xf4f1e8, MAT.lamp); m.param = 128; m.text(words.EXIT, 0, dr.y1 + .085, .068, .12, 0xc8322a, .3) }
   m.at(x, T + .6, 0, .004); const w = (dr.x1 - dr.x0) / 2 - .05; m.quad([-w, 0, .5], [w, 0, .5], [w, 0, -.5], [-w, 0, -.5], 0x3a3a3c, MAT.carpet); m.at(0, 0); void l
 }

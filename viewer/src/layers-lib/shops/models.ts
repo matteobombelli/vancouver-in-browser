@@ -110,7 +110,10 @@ function steps() {
     const o = { tint: 1, part: n - 1 }, run = 1 / (n + 1.6)          // the top landing is deeper than a tread
     for (let i = 0; i < n; i++) {
       const z1 = i === n - 1 ? 1 - (n - 1) * run : (n - i) * run
-      k.box(L(), R(), i ? M(i / n) : Z(-.6), M((i + 1) / n), i === n - 1 ? Z(0) : M(1 - (n - 1) * run + (n - 2 - i) * run), M(i === n - 1 ? z1 : 1 - i * run), WHITE, o)
+const y0 = i ? M(i / n) : Z(-.6), y1 = M((i + 1) / n, -.04), top = M((i + 1) / n), z0 = i === n - 1 ? Z(0) : M(1 - (n - 1) * run + (n - 2 - i) * run), z = i === n - 1 ? z1 : 1 - i * run, f = M(z, -.028), RISER = 0xb8b8b8
+      k.quad([[L(), y0, f], [R(), y0, f], [R(), y1, f], [L(), y1, f]], [0, 0, 1], RISER, o); k.quad([[R(), y0, f], [R(), y0, z0], [R(), y1, z0], [R(), y1, f]], [1, 0, 0], RISER, o); k.quad([[L(), y0, z0], [L(), y0, f], [L(), y1, f], [L(), y1, z0]], [-1, 0, 0], RISER, o)
+      const s0 = M(z, -.026), under = M((i + 1) / n, -.065); k.quad([[L(), under, s0], [R(), under, s0], [R(), y1, s0], [L(), y1, s0]], [0, 0, 1], 0x4c4c4c, o) // the shadow under the tread
+      k.box(L(-.02), R(.02), y1, top, z0, M(z), WHITE, o)
     }
     if (n < 3) continue
     for (const x of [L(.04), R(-.08)]) {

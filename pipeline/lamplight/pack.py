@@ -3,8 +3,8 @@ Into viewer/public/tiles/lamplight/:
   SRC.png      lamp map, 2 m a pixel, row 0 = north, with 1 pixel of the neighbours all round (752 x 752): r = light, g = warmth, b = ground height / 200 m
   SRC.bin      the tile's own lamp heads, 8 bytes each (index.json), ordered so that the first ninth and the first third are even samples
   SRC.far.bin  that first third, for tiles seen from far off
-  far.png      the whole city's lamp map at 12 m a pixel; shore.bin: heads by the water (float32 x, y, z, warmth, world), for the reflections
-  index.json   which tiles exist and have light, where far.png lies, and the city's tiles
+  far.png      the whole region's lamp map at 12 m a pixel; shore.bin: heads by the water (float32 x, y, z, warmth, world), for the reflections
+  index.json   which tiles exist and have light, where far.png lies, and all tiles (`city`)
 Lamps are the ones the viewer draws (pipeline/furniture), the neighbours' too: run furniture on all tiles first."""
 import sys, os, json, time, zlib, functools, numpy as np, shapely
 from PIL import Image
@@ -13,9 +13,11 @@ from pipeline.common import parts
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.ground import height
 from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse, lock
-from pipeline.common.scan import read, city
+from pipeline.common.region import region
+from pipeline.common.scan import read
 from pipeline.furniture.read import poles
 from pipeline.furniture.pack import toward
+from pipeline.furniture.towns import records
 from pipeline.streets.pack import vectors
 
 PX, N = 2.0, int(SRC/2)          # metres per pixel, map side inside the 1 pixel border
@@ -128,8 +130,8 @@ def write(path, data):
 
 @functools.lru_cache(1)
 def extent():
-    """The city's tiles and the box of the far map: west, south, east, north."""
-    c = city(); e, n = zip(*map(parse, c)); return c, (min(e), min(n), max(e)+SRC, max(n)+SRC)
+    """All tiles and the box of the far map: west, south, east, north."""
+    c = list(region()); e, n = zip(*map(parse, c)); return c, (min(e), min(n), max(e)+SRC, max(n)+SRC)
 
 def joinfar():
     held = lock('join_lamplight_far'); c, (w, s, e, n) = extent(); k = SRC//FAR
@@ -137,7 +139,7 @@ def joinfar():
     for f in sorted((MINE/'far').glob('*.npy')):
         x, y = parse(f.stem)
         if w <= x < e and s <= y < n: r, q = (n-y-SRC)//FAR, (x-w)//FAR; img[r:r+k, q:q+k] = np.load(f)
-    img[[0, -1]] = 0; img[:, [0, -1]] = 0            # the viewer clamps to this rim outside the city
+    img[[0, -1]] = 0; img[:, [0, -1]] = 0            # the viewer clamps to this rim outside the map
     write(CITY/'far.png', Image.fromarray(img))
     write(CITY/'shore.bin', b''.join(np.load(f).tobytes() for f in sorted((MINE/'shore').glob('*.npy'))))
 
@@ -148,7 +150,7 @@ def run(src):
     mine = (L['e'] >= e0) & (L['e'] < e0+SRC) & (L['n'] >= n0) & (L['n'] < n0+SRC)
     rec = np.zeros(int(mine.sum()), REC); lit = 0.; shore = np.zeros((0, 4), 'f4'); has = False
     if len(L['e']):
-        load, _ = vectors(src); H = height(src); g = warmth(L, load)
+        load = records(vectors(src)[0], shapely.Polygon()); H = height(src); g = warmth(L, load)
         v, warm, level = lightmap(src, L, g, load, lambda x, y: np.maximum(H(x, y), .45))
         has = bool(v.max() > .004)
     if has:
