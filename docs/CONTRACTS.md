@@ -30,7 +30,7 @@ Read this whole page before writing code. If your job seems to need a change her
 ## Output formats
 - **Streamed meshes:** GLB + 3D Tiles through `pipeline/common/tiles.py` (`glb`, `node`, `tileset`, `compress`). See `pipeline/terrain/pack.py` for a full example.
 - **Points (trees, poles, hydrants...):** one little-endian `.bin` for the area plus a `.json` header giving the record layout.
-- **Building mesh attributes:** `TEXCOORD_0` = metres along the wall, metres above the building's base. `_FACADE` (u8 x4) = is-wall, wall style, seed, spare. `COLOR_0` = wall or roof colour (sRGB bytes).
+- **Building mesh attributes:** `TEXCOORD_0` = metres along the wall, metres above the building's base. `_FACADE` (u8 x4) = is-wall, wall style 1-7, seed, floor height in units of 0.025 m (0 = unknown). `COLOR_0` = the real wall or roof colour (sRGB bytes) from `pipeline/style`; the shader must use it as the wall's base tint for EVERY style, glass included (it is the glass tint for styles 1 and 2).
 
 ## Viewer layers
 One file `viewer/src/layers/<name>.ts` per layer, default-exporting a `LayerFactory` (`viewer/src/core/types.ts`). It's picked up automatically. Layers never import each other. Stream tiles with `streamTiles` from `core/tileset.ts`. WebGL2, three.js 0.188. Prefer `onBeforeCompile` on a standard material over a custom shader, so lights, shadows and fog keep working. Run `cd viewer && npx tsc --noEmit` before finishing.
