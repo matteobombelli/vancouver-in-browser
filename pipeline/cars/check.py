@@ -2,6 +2,22 @@
 import sys, json, numpy as np, shapely, pandas as pd
 from pipeline.common.grid import OUT, ORIGIN, SLICE
 from pipeline.cars.pack import Tile, SIZE, footprint, contacts, surface, unit
+from pipeline.cars.decks import find
+from pipeline.rooftops.scene import box_samples
+
+def deck_check(sc, rec, e, n, y, u):
+    """No car over a roof edge, overlapping another, or with a wheel more than 5 cm off the drawn roof."""
+    boxes, off, over = [], [0.], 0
+    for k in range(len(rec)):
+        kind = u['kind'][rec['kind'][k]]; W = SIZE[kind][1]; L = rec['length'][k]*u['length']; a = rec['heading'][k]/65536*2*np.pi
+        c = np.array([e[k], n[k]]); d = np.array([np.sin(a), np.cos(a)]); boxes.append(footprint(c, d, L, W))
+        i, j = sc.cells(*box_samples(e[k], n[k], L, W, np.arctan2(d[1], d[0]))); over += len(np.unique(sc.id[i, j])) != 1 or not sc.id[i[0], j[0]]
+        pitch, roll = rec['pitch'][k]*u['tilt'], rec['roll'][k]*u['tilt']
+        z = y[k]+np.array([1, 1, -1, -1])*np.tan(pitch)*.31*L+np.array([1, -1, 1, -1])*np.tan(roll)*(W/2-.14)
+        off.append(np.abs(z-sc.z[sc.cells(*contacts(c, d, L, W, kind).T)]).max())
+    overlaps = sum(boxes[a].intersection(boxes[b]).area > .01 for a in range(len(boxes)) for b in range(a))
+    print(json.dumps(dict(on_car_park_roofs=len(rec), over_edge=over, overlaps=overlaps, wheel_off_max_m=round(float(max(off)), 3))))
+    assert over == 0 and overlaps == 0 and max(off) <= .05
 
 def run(src):
     t = Tile(src); d = OUT/'cars'; head = json.load(open(d/'cars.json'))
@@ -9,6 +25,9 @@ def run(src):
     o, s, u = head['origin'], head['scale'], head['units']
     e = ORIGIN[0]+o[0]+s*rec['x']; n = ORIGIN[1]-(o[2]+s*rec['z']); y = o[1]+s*rec['y']
     m = (e >= t.e0) & (e < t.e0+1500) & (n >= t.n0) & (n < t.n0+1500); rec, e, n, y = rec[m], e[m], n[m], y[m]
+    sc, bids, _ = find(src); i, j = sc.cells(e, n)                    # over a car-park roof and up at its height
+    up = np.isin(sc.id[i, j], bids) & (y > t.G(np.c_[e, n])+1)
+    deck_check(sc, rec[up], e[up], n[up], y[up], u); rec, e, n, y = rec[~up], e[~up], n[~up], y[~up]
     kinds = np.array(u['kind'])[rec['kind']]; inv = rec['flags'] & u['flags']['invented'] > 0
     a = rec['heading']/65536*2*np.pi; D = np.c_[np.sin(a), np.cos(a)]; C = np.c_[e, n]; L = rec['length']*u['length']
     boxes = np.array([footprint(c, dd, l, SIZE[k][1]) for c, dd, l, k in zip(C, D, L, kinds)])

@@ -42,6 +42,10 @@ class Scene:
         s.all = (x, y, z, i, j)
         return pd.DataFrame(dict(x=x[high], y=y[high], z=z[high], h=h[high], multi=multi[high], bid=s.id[i[high], j[high]]))
 
+def main_angle(g):
+    g = max(getattr(g, 'geoms', [g]), key=lambda p: p.area); d = np.diff(np.asarray(g.simplify(.8).exterior.coords), axis=0)
+    return np.angle((np.hypot(*d.T)*np.exp(4j*np.arctan2(d[:, 1], d[:, 0]))).sum())/4
+
 def box_samples(x, y, w, d, a):
     """Grid of points over a rotated box (w along angle a)."""
     u, v = np.meshgrid(np.linspace(-w/2, w/2, max(int(w/.12)+2, 3)), np.linspace(-d/2, d/2, max(int(d/.12)+2, 3)))

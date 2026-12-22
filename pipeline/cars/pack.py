@@ -1,6 +1,6 @@
 """Vehicles: python -m pipeline.cars.pack [SRC ...]
 Real ones are fitted to the LiDAR returns 0.3-4 m above streets, lanes, surface car parks and driveways; a few are
-invented at parking meters and motorcycle bays (flagged). Each tile becomes data/work/S8/parts/SRC.npy, merged into cars.bin."""
+invented at parking meters and motorcycle bays (flagged). Cars on car-park roofs come from decks.py. Each tile becomes data/work/S8/parts/SRC.npy, merged into cars.bin."""
 import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
@@ -401,8 +401,11 @@ def run(src):
     for car in sorted(found, key=lambda c: -c['pts']): placed.add(car)
     real = len(placed.cars); extra = invent(t, placed); cars = placed.cars
     one_way(t, cars); colours(cars, list(parse(src)))
-    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(t, cars))
-    stats = dict(candidates=len(found), real=real, rejected_shape=why, rejected_place=placed.why, **extra,
+    from pipeline.cars.decks import find
+    up = [dict(c) for c in find(src)[2]]                             # car-park roofs, dealt and painted on their own seed
+    if up: settle(up, [*parse(src), 18]); colours(up, [*parse(src), 18])
+    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(t, cars+up))
+    stats = dict(on_decks=len(up), candidates=len(found), real=real, rejected_shape=why, rejected_place=placed.why, **extra,
                  where=pd.Series([c['where'] for c in cars[:real]]).value_counts().to_dict(),
                  moving=sum(bool(c['flags'] & MOVING) for c in cars), kinds=pd.Series([c['kind'] for c in cars]).value_counts().to_dict())
     print(src, stats, f'in {time.time()-start:.0f}s')

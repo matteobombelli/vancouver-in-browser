@@ -6,14 +6,11 @@ from scipy.sparse.csgraph import connected_components
 from shapely.geometry.polygon import orient
 from pipeline.common.grid import OUT, WORK, LEAF, ORIGIN, parse, leaves, corner, world
 from pipeline.common import tiles
-from pipeline.rooftops.scene import Scene, NAMES, REC, SCALE, R, box_samples
+from pipeline.rooftops.scene import NAMES, REC, SCALE, R, box_samples, main_angle
+from pipeline.cars import decks
 C = .5                                    # cell of the unit search, in the building's own frame
 HOUSE = {'house', 'detached', 'terrace', 'shed', 'garage', 'roof', 'greenhouse'}
 GREYS = [(150, 154, 156), (168, 170, 170), (128, 133, 136), (196, 196, 190), (206, 204, 196), (140, 104, 82)]   # galvanised, off-white, a little rust
-
-def main_angle(g):
-    g = max(getattr(g, 'geoms', [g]), key=lambda p: p.area); d = np.diff(np.asarray(g.simplify(.8).exterior.coords), axis=0)
-    return np.angle((np.hypot(*d.T)*np.exp(4j*np.arctan2(d[:, 1], d[:, 0]))).sum())/4
 
 def regions(u, v, h):
     """Cells of one building's high points, joined where neighbours are at about the same height. Returns a label per point."""
@@ -94,7 +91,13 @@ def units(sc, pts):
                 out.append(dict(bid=bid, x=bx, y=by, z=base, w=w, d=d, h=H, a=ang, kind=classify(w, d, H), real=True))
     return out, why
 
-def filler(sc, found):
+def without_cars(pts, cars):
+    """The high points that are not a parked car's (decks.py)."""
+    keep = np.ones(len(pts), bool); P = shapely.points(pts.x.to_numpy(), pts.y.to_numpy())
+    for c in cars: keep &= ~((pts.bid.to_numpy() == c['bid']) & shapely.dwithin(P, c['box'], .25))
+    return pts[keep]
+
+def filler(sc, found, car_parks=()):
     """A few small things on big bare flat roofs. Seeded by building id; keeps clear of everything the scan saw."""
     out = []; taken = np.zeros_like(sc.inside)
     x, y, z, i, j = sc.all; hi = z > sc.zmax[i, j]+.35; taken[i[hi], j[hi]] = True
@@ -108,6 +111,7 @@ def filler(sc, found):
     for q in found: used[q['bid']] = used.get(q['bid'], 0)+q['w']*q['d']
     for ci, cj, bid in zip(np.split(ii, cut), np.split(jj, cut), ids[np.r_[0, cut]] if len(ids) else []):
         area = len(ci)*R*R; row = sc.fp.loc[bid]; tall = row.roof_max-row.ground
+        deck = bid in car_parks          # only drains belong among parking bays
         if area < 120 or tall < 7 or row['class'] in HOUSE or used.get(bid, 0) > .08*area: continue
         rng = np.random.default_rng(int(bid)); a = main_angle(row.geometry); mine = []
         def put(kind, w, d, h, turn=0, n=1):
@@ -119,7 +123,9 @@ def filler(sc, found):
                     if any(np.hypot(x-m['x'], y-m['y']) < (max(w, d)+max(m['w'], m['d']))/2+.5 for m in mine): continue
                     mine.append(dict(bid=bid, x=x, y=y, z=float(sc.z[i, j].min())-.02, w=w, d=d, h=h, a=ang, kind=kind, real=False)); break
         k = int(np.clip(area/250, 1, 5))
-        put('drain', .4, .4, .07, n=k+1); put('vent', .45, .45, rng.uniform(.45, .9), n=k+int(rng.integers(3)))
+        put('drain', .4, .4, .07, n=k+1)
+        if deck: out += mine; continue
+        put('vent', .45, .45, rng.uniform(.45, .9), n=k+int(rng.integers(3)))
         if rng.random() < .6: put('hatch', 1.1, .9, .35)
         if rng.random() < .5: put('duct', rng.uniform(3, 8), .4, .55, turn=np.pi/2*rng.integers(2), n=int(rng.integers(1, 3)))
         if rng.random() < .25 and area > 300: put('skylight', 1.8, 1.4, .55, n=int(rng.integers(2, 5)))
@@ -218,9 +224,13 @@ def warning_lights(sc):
 
 def run(src):
     t0 = time.time(); lap = lambda n: print(f'{n} {time.time()-t0:.0f}s', flush=True)
-    sc = Scene(src); lap('roofs'); pts = sc.points(); lap(f'{len(pts)} high points')
-    found, why = units(sc, pts); lap(f'{len(found)} measured, rejected {why}')
-    made = filler(sc, found); lap(f'{len(made)} invented')
+    sc, parks, cars = decks.find(src); lap(f'roofs, {len(cars)} cars on car parks'); pts = sc.points(); lap(f'{len(pts)} high points')
+    found, why = units(sc, without_cars(pts, cars)); lap(f'{len(found)} measured, rejected {why}')
+    before, _ = units(sc, pts[pts.bid.isin(parks)])
+    for b in parks:
+        was = sum(q['bid'] == b for q in before); now = sum(q['bid'] == b for q in found)
+        print(f'car park {b} at {sc.fp.geometry[b].centroid.x:.0f},{sc.fp.geometry[b].centroid.y:.0f}: cars {sum(c["bid"] == b for c in cars)}, measured units {was} -> {now}')
+    made = filler(sc, found, parks); lap(f'{len(made)} invented')
     rims = parapets(sc); lap('rims')
     e0, n0 = parse(src); OFFSET = [e0-ORIGIN[0]-100, -20, -(n0-ORIGIN[1])-1600]
     leaf = lambda x, y: f'{e0+int(np.clip((x-e0)//LEAF, 0, 2))*LEAF}_{n0+int(np.clip((y-n0)//LEAF, 0, 2))*LEAF}'
