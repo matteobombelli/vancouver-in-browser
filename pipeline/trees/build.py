@@ -5,6 +5,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import min_weight_full_bipartite_matching
 from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.landmarks import outline
 from pipeline.trees.detect import detect, R
 from pipeline.trees.kinds import kind_of
 from pipeline.trees.merge import merge, PARTS
@@ -113,6 +114,8 @@ def build(name):
     slim = (t.height > 20) & (t.height/t.radius > 8) & t.index.isin(near); t = t[~slim].reset_index(drop=True)
     found = len(t)
     t, stats = join(t, d, *records(name))
+    # flagpoles, masts and lamps on a landmark's decks pass for trees; keep only recorded ones there
+    on = gpd.GeoSeries.from_xy(t.e, t.n).intersects(outline().buffer(5)).to_numpy() & (t.rec == -1).to_numpy(); t = t[~on].reset_index(drop=True); stats['on_landmarks_dropped'] = int(on.sum())
     PARTS.mkdir(parents=True, exist_ok=True); t.to_parquet(PARTS/f'{name}.parquet')
     print(dict(tile=name, tower_edges_dropped=int(slim.sum()), detected=found, **stats, out=len(t), seconds=round(time.time()-start)))
 

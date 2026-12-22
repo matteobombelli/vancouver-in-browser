@@ -2,15 +2,14 @@
 import sys, time, pickle, subprocess, numpy as np, pandas as pd, geopandas as gpd
 from pipeline.common.grid import ROOT, WORK, OUT
 from pipeline.common import tiles
-from pipeline.common.landmarks import replaced
+from pipeline.common.landmarks import replaced, outline
 from pipeline.buildings.footprints import load, footprints
 from pipeline.buildings.reconstruct import reconstruct
 from pipeline.buildings import pack
 
 def landmark_bids(fp):
     """Buildings a hand-made landmark stands in for: listed by id, or mostly inside the listed outlines (other sources' copies)."""
-    ids = replaced(); g = pd.concat([gpd.read_parquet(WORK/'vec'/f'osm_{t}.parquet', columns=['id', 'geometry']) for t in ('buildings', 'building_parts')])
-    area = g.geometry[g.id.isin(ids)].union_all()
+    ids, area = replaced(), outline()
     return set(fp.bid[fp.id.astype(str).isin(ids) | (fp.geometry.intersection(area).area > .6*fp.area)])
 
 def main(src):
