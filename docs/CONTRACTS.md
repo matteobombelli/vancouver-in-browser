@@ -41,7 +41,7 @@ One folder per landmark, `landmarks/<slug>/`: `build.py` (pure code geometry, no
 ## Screenshots
 `node viewer/tools/shot.mjs OUT.png --at E,N,height,heading,pitch [--only terrain,buildings,yourlayer]`
 
-Map metres and degrees; heading 0 = north, clockwise; pitch negative = down. It prints load time, true frame cost, draw calls, triangles and any console errors. It must print `"errors":[]`. Good views of the slice:
+Map metres and degrees; heading 0 = north, clockwise; pitch negative = down. Height is above SEA LEVEL: downtown streets lie at 5 to 45 m (Burrard at Alberni: 31 m), so eye height there is ground + 1.7. It prints load time, true frame cost, draw calls, triangles and any console errors. It must print `"errors":[]`. Good views of the slice:
 
 | View | `--at` |
 |---|---|
