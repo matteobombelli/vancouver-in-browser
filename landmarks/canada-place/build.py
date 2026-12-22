@@ -1,7 +1,7 @@
 """Canada Place: five fabric sails, the ship-like pier building, the prow and the Pan Pacific tower. All numbers measured on the 2022 scan.
 usage (from the repo root): uv run python landmarks/canada-place/build.py
 Modelled in the pier's own frame: u = metres along the pier (to the north-east), v = metres to its north-west, h = height."""
-import pathlib, shutil, subprocess, sys, numpy as np, shapely
+import json, pathlib, shutil, struct, subprocess, sys, numpy as np, shapely
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from pipeline.common.grid import ROOT, OUT, parse, corner
 from pipeline.common import tiles
@@ -214,13 +214,24 @@ def mesh():
     pos = (np.array(P)@R.T+[ORIGIN[0]-e0, ORIGIN[1]-n0, 0])@W.T
     return pos, np.array(N)@R.T@W.T, np.array(C)
 
+MATS = [('white', .75, 0, None), ('glass', .12, .35, None), ('sails', .7, 0, (.15, .155, .18))]            # name, roughness, metalness, light at night
+
 if __name__ == '__main__':
-    pos, nrm, col = mesh()
-    rows = np.c_[pos.round(3), (nrm*127).round(), col.round()]
-    u, I = np.unique(rows, axis=0, return_inverse=True)
-    prim = {'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4')}
+    pos, nrm, col = mesh(); prims = []
+    like = lambda *cs: np.any([np.abs(col-c).max(1) < .01 for c in cs], 0)
+    which = np.where(like(GLASS, GLASS_HOTEL), 1, np.where(like(FABRIC), 2, 0)).reshape(-1, 3)[:, 0].repeat(3)
+    for k in range(3):
+        rows = np.c_[pos.round(3), (nrm*127).round(), col.round()][which == k]
+        u, I = np.unique(rows, axis=0, return_inverse=True)
+        prims.append({'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4'), 'material': k})
     tmp = ROOT/'data/work/L1/glb'; shutil.rmtree(tmp, ignore_errors=True)        # compress alone, so no one else's GLB is touched
-    tiles.glb(tmp/f'{SLUG}.glb', [prim], TILE); tiles.compress(tmp)
-    out = OUT/'landmarks'/f'{SLUG}.glb'; out.parent.mkdir(parents=True, exist_ok=True); shutil.move(tmp/f'{SLUG}.glb', out)
-    print(len(I)//3, 'triangles', len(u), 'vertices', round(out.stat().st_size/1024), 'KB')
+    tiles.glb(tmp/f'{SLUG}.glb', prims, TILE, [m[0] for m in MATS]); tiles.compress(tmp)
+    b = (tmp/f'{SLUG}.glb').read_bytes(); n = struct.unpack('<I', b[12:16])[0]; j = json.loads(b[20:20+n])        # glb() has no roughness or light
+    for mat in j['materials']:
+        _, rough, metal, light = next(m for m in MATS if m[0] == mat['name']); mat['pbrMetallicRoughness'] = {'roughnessFactor': rough, 'metallicFactor': metal}
+        if light: mat['emissiveFactor'] = list(light)
+    js = json.dumps(j, separators=(',', ':')).encode(); js += b' '*(-len(js) % 4); rest = b[20+n:]
+    out = OUT/'landmarks'/f'{SLUG}.glb'; out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(struct.pack('<III', 0x46546C67, 2, 20+len(js)+len(rest))+struct.pack('<II', len(js), 0x4E4F534A)+js+rest); shutil.rmtree(tmp)
+    print(len(pos)//3, 'triangles', [len(p['indices'])//3 for p in prims], round(out.stat().st_size/1024), 'KB')
     subprocess.run([sys.executable, '-m', 'pipeline.common.landmarks'], check=True, cwd=ROOT)
