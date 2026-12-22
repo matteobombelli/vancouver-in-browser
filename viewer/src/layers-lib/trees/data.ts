@@ -1,56 +1,70 @@
-// trees.bin -> one texel per tree (x, y | kind << 13, z, height | radius << 8), grouped by 250 m cell. No object per tree.
-// Within a cell the trees are in the order of thinRank(), so the far level can draw a prefix of the cell as a fair sample.
-export interface Header { count: number; stride: number; origin: number[]; scale: number; fields: [string, string, number][] }
-export const CELL = 250, SUB = 4, BLOCK = 32, TEX = 2048
-const RANGES = SUB * SUB * 2 // per cell: 4x4 sub-squares x two shapes (broadleaf, conifer)
+// Records of one source tile -> per 250 m cell, four floats a tree (x, y, z, packed), ready to be copied into instance buffers.
+// packed = height/0.5 + 256 radius/0.1 + 65536 kind + 524288 rank: under 2^24, so exact in a float.
+// A cell's trees are kept twice: by (62 m square, shape) for the near and middle shapes, and by rank, so that the far cards
+// can draw a prefix of the cell as a fair sample of it.
+import { offsets, type Index, type Tile } from '../../core/parts'
+
+export const CELL = 250, SUB = 4, RANKS = 32, CLUMPS = 500
 export const isConifer = (kind: number) => kind === 1 || kind === 6
 const mix = (a: number) => { a ^= a >>> 16; a = Math.imul(a, 0x7feb352d); a ^= a >>> 15; a = Math.imul(a, 0x846ca68b); return (a ^ (a >>> 16)) >>> 0 }
-/** Same as the shader's: a fixed random number per tree, of which the top 8 bits order the cell. */
-const thinRank = (x: number, y: number, z: number) => mix(mix(Math.imul(x, 73856093) ^ Math.imul(z, 19349663) ^ y)) >>> 24
 
-export function bucket(h: Header, buf: ArrayBuffer) {
-  const v = new DataView(buf), at = Object.fromEntries(h.fields.map(f => [f[0], f[2]])), n = h.count
-  const [ox, oy, oz] = h.origin, s = h.scale, cols = Math.ceil(65536 * s / CELL), sub = CELL / SUB
-  const keys = new Uint32Array(n), perKey = new Uint32Array(cols * cols * RANGES)
-  for (let i = 0; i < n; i++) {
-    const p = i * h.stride, x = v.getUint16(p + at.x, true) * s, z = v.getUint16(p + at.z, true) * s
-    const cx = x / CELL | 0, cz = z / CELL | 0
-    const k = ((cz * cols + cx) * RANGES) + ((((z / sub | 0) % SUB) * SUB + ((x / sub | 0) % SUB)) * 2) + (isConifer(v.getUint8(p + at.kind)) ? 1 : 0)
-    keys[i] = k; perKey[k]++
-  }
-  // occupied cells: their block range in the texture, bounds, and the sub-ranges into `order`
-  let cells = 0, blocks = 0
-  const count = new Uint32Array(cols * cols)
-  for (let k = 0; k < perKey.length; k++) count[k / RANGES | 0] += perKey[k]
-  for (let c = 0; c < count.length; c++) if (count[c]) { cells++; blocks += Math.ceil(count[c] / BLOCK) }
-  const ix = new Int32Array(cells), iz = new Int32Array(cells), first = new Uint32Array(cells), size = new Uint32Array(cells)
-  const lo = new Float32Array(cells).fill(1e9), hi = new Float32Array(cells).fill(-1e9)
-  const start = new Uint32Array(cells * RANGES + 1), cellOf = new Int32Array(cols * cols)
-  for (let c = 0, j = 0, b = 0, o = 0; c < count.length; c++) {
-    if (!count[c]) continue
-    cellOf[c] = j; ix[j] = c % cols; iz[j] = c / cols | 0; first[j] = b; size[j] = count[c]; b += Math.ceil(count[c] / BLOCK)
-    for (let r = 0; r < RANGES; r++) { start[j * RANGES + r] = o; o += perKey[c * RANGES + r] }
-    start[(j + 1) * RANGES] = o; j++
-  }
-  const rows = Math.max(1, Math.ceil(blocks * BLOCK / TEX)), texels = new Uint16Array(rows * TEX * 4)
-  const order = new Uint32Array(n), next = start.slice(), filled = new Uint32Array(cells)
-  const rank = new Uint8Array(n), at_ = new Uint32Array(257), byRank = new Uint32Array(n)
-  for (let i = 0; i < n; i++) {
-    const p = i * h.stride
-    rank[i] = thinRank(v.getUint16(p + at.x, true), v.getUint16(p + at.y, true) | (v.getUint8(p + at.kind) << 13), v.getUint16(p + at.z, true))
-    at_[rank[i] + 1]++
-  }
-  for (let r = 0; r < 256; r++) at_[r + 1] += at_[r]
-  for (let i = 0; i < n; i++) byRank[at_[rank[i]]++] = i
-  for (let m = 0; m < n; m++) {
-    const i = byRank[m], p = i * h.stride, k = keys[i], c = k / RANGES | 0, j = cellOf[c], t = first[j] * BLOCK + filled[j]++, y = v.getUint16(p + at.y, true)
-    order[next[j * RANGES + k % RANGES]++] = t
-    const height = v.getUint8(p + at.height)
-    texels[t * 4] = v.getUint16(p + at.x, true); texels[t * 4 + 1] = y | (v.getUint8(p + at.kind) << 13); texels[t * 4 + 2] = v.getUint16(p + at.z, true)
-    texels[t * 4 + 3] = height | (v.getUint8(p + at.radius) << 8)
-    const wy = oy + y * s
-    lo[j] = Math.min(lo[j], wy); hi[j] = Math.max(hi[j], wy + height * .5)
-  }
-  return { cells, blocks, rows, texels, order, start, ix, iz, first, size, lo, hi, origin: [ox, oy, oz], scale: s }
+export interface Cell {
+  x: number; z: number; lo: number; hi: number
+  near: Float32Array; start: Uint32Array // start[square * 2 + conifer]
+  far: Float32Array; upto: Uint32Array // upto[r] = trees with rank < r
 }
-export type Trees = ReturnType<typeof bucket>
+export function* cellsOf(h: Index, t: Tile, d: DataView, out: Map<string, Cell>) {
+  const at = offsets(h), n = d.byteLength / h.stride, S = h.scale as number, KEYS = SUB * SUB * 2, sub = CELL / SUB
+  const all = new Float32Array(n * 4), key = new Uint16Array(n), rank = new Uint8Array(n), of = new Map<number, number[]>()
+  for (let i = 0; i < n; i++) {
+    const p = i * h.stride, x = d.getUint16(p + at.x, true), z = d.getUint16(p + at.z, true), kind = d.getUint8(p + at.kind)
+    const wx = t.x + x * S, wz = t.z + z * S, cx = Math.floor(x * S / CELL), cz = Math.floor(z * S / CELL)
+    rank[i] = mix(Math.imul(x, 73856093) ^ Math.imul(z, 19349663)) % RANKS
+    all[i * 4] = wx; all[i * 4 + 1] = d.getUint16(p + at.y, true) * S - 10; all[i * 4 + 2] = wz
+    all[i * 4 + 3] = d.getUint8(p + at.height) + d.getUint8(p + at.radius) * 256 + kind * 65536 + rank[i] * 524288
+    key[i] = (Math.floor(z * S / sub) % SUB * SUB + Math.floor(x * S / sub) % SUB) * 2 + +isConifer(kind)
+    const c = cz * 16 + cx; let list = of.get(c)
+    if (!list) of.set(c, list = [])
+    list.push(i)
+    if (i % 2000 === 1999) yield
+  }
+  for (const [c, list] of of) {
+    const start = new Uint32Array(KEYS + 1), upto = new Uint32Array(RANKS + 1)
+    for (const i of list) { start[key[i] + 1]++; upto[rank[i] + 1]++ }
+    for (let k = 0; k < KEYS; k++) start[k + 1] += start[k]
+    for (let r = 0; r < RANKS; r++) upto[r + 1] += upto[r]
+    const near = new Float32Array(list.length * 4), far = new Float32Array(list.length * 4), a = start.slice(), b = upto.slice()
+    let lo = 1e9, hi = -1e9
+    for (const i of list) {
+      const s = all.subarray(i * 4, i * 4 + 4)
+      near.set(s, a[key[i]]++ * 4); far.set(s, b[rank[i]]++ * 4)
+      lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1] + (s[3] & 255) * .5)
+    }
+    const x = t.x + c % 16 * CELL, z = t.z + (c >> 4) * CELL
+    out.set(x + ',' + z, { x, z, lo, hi, near, start, far, upto })
+    yield
+  }
+}
+
+export interface Clumps { x: number; z: number; lo: number; hi: number; data: Float32Array }
+/** The far file (4 bytes a clump, pipeline/trees/pack.py) -> the same four floats, in 500 m cells. */
+export function* clumpsOf(h: Index, t: Tile, d: DataView, out: Map<string, Clumps>) {
+  const of = new Map<number, number[]>()
+  for (let p = 0; p < d.byteLength; p += 4) {
+    const s = mix(Math.imul(p + 1, 73856093) ^ Math.imul(t.x | 0, 19349663) ^ (t.z | 0))
+    // stored in 6 m steps: shake them off the grid
+    const x = Math.min(Math.max(d.getUint8(p) * h.q + (s & 255) / 255 * 5 - 2.5, 0), 1499.9), z = Math.min(Math.max(d.getUint8(p + 1) * h.q + (s >> 8 & 255) / 255 * 5 - 2.5, 0), 1499.9)
+    const y = d.getUint8(p + 2) - 10, what = d.getUint8(p + 3), radius = (what >> 4 & 7) + 2, height = ((what & 15) + 1) * 3
+    const c = Math.floor(z / CLUMPS) * 4 + Math.floor(x / CLUMPS); let list = of.get(c)
+    if (!list) of.set(c, list = [])
+    list.push(t.x + x, y, t.z + z, height * 2 + radius * 10 * 256 + (what >> 7) * 65536)
+    if (p % 8000 === 7996) yield
+  }
+  for (const [c, list] of of) {
+    const x = t.x + c % 4 * CLUMPS, z = t.z + (c >> 2) * CLUMPS, data = new Float32Array(list)
+    let lo = 1e9, hi = -1e9
+    for (let i = 0; i < data.length; i += 4) { lo = Math.min(lo, data[i + 1]); hi = Math.max(hi, data[i + 1] + (data[i + 3] & 255) * .5) }
+    out.set(x + ',' + z, { x, z, lo, hi, data })
+    yield
+  }
+}

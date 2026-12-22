@@ -2,13 +2,15 @@
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, type IUniform, type Material } from 'three'
 
 import { share } from '../../core/day'
+import { RANKS } from './data'
 
 export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3
-/** Cross-fade bands in metres: near -> mid and mid -> far. */
-export const BAND = [[225, 275], [1050, 1300]] as const
-/** Far trees thin out beyond this distance, and the ones left widen to cover the same ground. */
-export const THIN = 1500, KEEP = .1
-export type Uniforms = Record<'uTree' | 'uList' | 'uLeaf' | 'uEye' | 'uOrigin' | 'uScale' | 'uSunDir', IUniform>
+/** Cross-fade bands in metres: near shape -> middle shape -> one card a tree; then cards -> clumps, and clumps -> nothing. */
+export const BAND = [[180, 230], [600, 800]] as const
+export const CARD_END = [1900, 2300] as const, CLUMP_END = [6500, 7500] as const
+/** Cards thin out beyond this distance, and the ones left widen to cover the same ground. */
+export const THIN = 1200, KEEP = .25
+export type Uniforms = Record<'uLeaf' | 'uEye' | 'uSunDir', IUniform>
 
 const NOISE = /* glsl */`
 float hash3(vec3 p) { p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -17,8 +19,8 @@ float noise3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f
     mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x), mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y), f.z); }
 `
 const VERT_PARS = /* glsl */`
-uniform highp usampler2D uTree, uList;
-uniform vec3 uEye, uOrigin; uniform float uScale;
+attribute vec4 aTree; // x, y, z, height/0.5 + 256 radius/0.1 + 65536 kind + 524288 rank (data.ts)
+uniform vec3 uEye;
 #if LEVEL != 2
 attribute float aCrown; attribute vec4 aCard;
 varying vec2 vLeafUv;
@@ -42,40 +44,50 @@ vec3 leafColour(uint kind, float a, float b) {
   return green;
 }
 void treeVertex(out vec3 p, out vec3 n) {
-#if LEVEL == 2
-  uint entry = texelFetch(uList, ivec2((gl_InstanceID / 32) & 255, (gl_InstanceID / 32) >> 8), 0).r;
-  int id = int(entry) * 32 + gl_InstanceID % 32;
-#else
-  int id = int(texelFetch(uList, ivec2(gl_InstanceID & 255, gl_InstanceID >> 8), 0).r);
-#endif
-  uvec4 t = texelFetch(uTree, ivec2(id & 2047, id >> 11), 0);
-  vec3 base = uOrigin + uScale * vec3(t.x, t.y & 8191u, t.z);
-  uint kind = t.y >> 13u;
-  float h = float(t.w & 255u) * .5, r = float(t.w >> 8u) * .1;
+  uint w = uint(aTree.w);
+  vec3 base = aTree.xyz;
+  uint kind = (w >> 16u) & 7u;
+  float h = float(w & 255u) * .5, r = float((w >> 8u) & 255u) * .1;
   float conifer = float(kind == 1u || kind == 6u), column = float(kind == 5u), spread = float(kind == 4u);
-  uint s = mixBits(t.x * 73856093u ^ t.z * 19349663u ^ t.y);
+  uint s = mixBits(uint(int(floor(base.x * 16.))) * 73856093u ^ uint(int(floor(base.z * 16.))) * 19349663u);
   float ra = float(s & 1023u) / 1023., rb = float((s >> 10u) & 1023u) / 1023., rc = float(s >> 20u) / 4095.;
   float d = distance(uEye, base);
   float f1 = smoothstep(${BAND[0][0]}., ${BAND[0][1]}., d), f2 = smoothstep(${BAND[1][0]}., ${BAND[1][1]}., d);
+  float f3 = smoothstep(${CARD_END[0]}., ${CARD_END[1]}., d);
   vTree = vec4(conifer, rc, f1, f2);
+#ifdef CLUMP
+  vTree.zw = vec2(0., f3);
+#elif LEVEL == 2
+  vTree.zw = vec2(f3, f2);
+#endif
   r *= kind == 6u ? .72 : mix(1., .82, column) * mix(1., 1.1, spread);
   bool gone = h <= 0.;
 #if LEVEL == 0
   gone = gone || f1 >= 1.;
 #elif LEVEL == 1
   gone = gone || f1 <= 0. || f2 >= 1.;
+#elif defined(CLUMP)
+  float shrink = 1. - smoothstep(${CLUMP_END[0]}., ${CLUMP_END[1]}., d), wider = shrink;
+  h *= shrink;
+  gone = gone || f3 <= 0. || shrink <= 0.;
 #elif LEVEL == 2
   float keep = clamp(pow(${THIN}. / d, 1.5), ${KEEP}, 1.), wider = inversesqrt(keep);
-  gone = gone || f2 <= 0. || float(mixBits(s) >> 24u) >= keep * 256.;
+  gone = gone || f2 <= 0. || f3 >= 1. || float(w >> 19u) >= keep * ${RANKS}.;
 #endif
   treePush = 0.;
   vLeaf = vec4(leafColour(kind, ra, rb) * (.85 + .3 * rc), 1.);
 #if LEVEL == 2
   vec3 c = base + vec3(0., h * mix(mix(.64, .55, column), .48, conifer), 0.), e = normalize(uEye - c);
+#ifdef CLUMP
+  c.y = base.y + h * .5;
+#endif
   vec3 right = normalize(vec3(e.z, 0., -e.x) + vec3(1e-4, 0., 0.)), up = cross(e, right);
   float steep = e.y * e.y; // seen from above, every crown is a disc
   float wide = r * mix(1., .72, conifer * (1. - steep)) * wider;
   float tall = mix(h * mix(mix(mix(.37, .45, column), .31, spread), .5, conifer), r * mix(1., .8, conifer) * wider, steep);
+#ifdef CLUMP
+  tall = mix(h * .5, r * shrink * .6, steep); // down to the ground, as many crowns at many heights are
+#endif
   p = c + e * r * .5 + right * position.x * wide + up * position.y * tall;
   n = e; vCard = vec3(position.xy, steep); vRight = right; vUp = up; vToEye = e; vMetre = vec3(0.);
   treePush = r * 1.2;
@@ -132,7 +144,12 @@ if (dn < vTree.z) discard;
 #elif LEVEL == 1
 if (dn >= vTree.z || dn < vTree.w) discard;
 #else
+// a card fades in as the middle shapes (or, a clump, the single cards) fade out, on the same dots
+#ifdef CLUMP
 if (dn >= vTree.w) discard;
+#else
+if (dn >= vTree.w || dn < vTree.z) discard;
+#endif
 #endif
 float ao = 1., clump = 1.;
 #if LEVEL == 2
@@ -178,11 +195,11 @@ const GLOW = /* glsl */`
   totalEmissiveRadiance += (mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .55) * .4 - diffuseColor.rgb) * lampLight(vDay); }
 `
 
-export function treeMaterial(level: number, conifer: boolean, u: Uniforms): Material {
+export function treeMaterial(level: number, conifer: boolean, u: Uniforms, clump = false): Material {
   const depth = level === CASTER
   const m = depth ? new MeshDepthMaterial() : new MeshStandardMaterial({ roughness: 1, envMapIntensity: .8 })
   m.side = m.shadowSide = level === FAR ? FrontSide : DoubleSide
-  m.defines = { ...m.defines, LEVEL: level }
+  m.defines = { ...m.defines, LEVEL: level, ...(clump && { CLUMP: 1 }) }
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, u)
     s.vertexShader = 'uniform vec3 uSunDir;\n' + VERT_PARS + s.vertexShader
