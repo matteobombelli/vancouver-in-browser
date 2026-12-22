@@ -1,13 +1,14 @@
 // node data/work/S13/check.mjs   (dev server on 5199). Time-of-day panel: drag, keys, focus, address, clock, sizes.
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 const out = new URL('../../data/work/S13/', import.meta.url).pathname, errs = [], fails = []
 const ok = (name, v, info = '') => { console.log(v ? 'ok  ' : 'FAIL', name, info); if (!v) fails.push(name) }
-const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })
+const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }))
 // loads only what the panel needs; add --pictures for whole-city screenshots (slow)
 const full = process.argv.includes('--pictures'); let page
 const open = async (query, opts = { viewport: { width: 1600, height: 900 } }) => {
   await page?.close(); const p = page = await (await b.newContext(opts)).newPage()
-  p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
+  p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
   await p.routeWebSocket(/./, () => {})
   await p.goto(`http://localhost:5199/?${query}${full ? '' : '&only=fly,hud,sky,terrain'}`); await p.waitForFunction('window.van', null, { timeout: 30000 })
   let n = 0; for (let i = 0; i < 100 && n < 4; i++) { n = await p.evaluate('van.idle()') ? n + 1 : 0; await p.waitForTimeout(250) }

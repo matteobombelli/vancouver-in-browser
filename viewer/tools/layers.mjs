@@ -2,12 +2,13 @@
 // usage: node viewer/tools/layers.mjs [--views harbour,street | --at E,N,h,heading,pitch] [--root data/work/P1/base] [--hour 21] [--size 1600x900]
 // all = whole frame; cpu = until render() returns; tiny = the same frame on 1/64 of the pixels (what corners and calls cost); shadow = extra for a frame that redraws the shadows
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { serve, VIEWS } from './serve.mjs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, [width, height] = opt('size', '1600x900').split('x').map(Number)
 const views = opt('at') ? { here: opt('at').split(',').map(Number) } : Object.fromEntries((opt('views')?.split(',') ?? Object.keys(VIEWS)).map(v => [v, VIEWS[v]]))
-const s = await serve(opt('root')), b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }), errs = []
+const s = await serve(opt('root')), b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
 try {
-  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => m.type() === 'error' && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
+  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
   await p.addInitScript(() => { Error.stackTraceLimit = 60; const tools = window.__THREE_DEVTOOLS__ = new EventTarget(); let mine
     tools.addEventListener('observe', e => { const s = e.detail; if (!s.isScene || mine) return; mine = s; const add = s.add; s.add = function (...o) { const n = new Error().stack.match(/src\/layers\/(\w+)\.ts/)?.[1]; for (const x of o) x.userData.layer ??= n; return add.apply(this, o) } }) })
   await p.goto(`${s.url}?at=${Object.values(views)[0]}${opt('hour') ? '&hour=' + opt('hour') : ''}`); await p.waitForFunction('window.van', null, { timeout: 60000 })

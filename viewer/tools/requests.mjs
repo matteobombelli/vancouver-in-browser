@@ -1,8 +1,9 @@
 // What does a view download, per layer and level? usage: node viewer/tools/requests.mjs [E,N,height,heading,pitch] [WxH] [folder to serve, e.g. data/work/P1/base]
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { serve } from './serve.mjs'
 const [at = '491250,5460700,520,180,-24', size = '1600x900', root] = process.argv.slice(2), own = root && await serve(root), [width, height] = size.split('x').map(Number)
-const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }), sum = {}
+const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), sum = {}
 try {
   const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {})
   const jobs = []; p.on('requestfinished', r => jobs.push(r.response().then(async s => { const u = new URL(r.url()).pathname; if (!u.startsWith('/tiles/')) return; const k = u.split('/').slice(2, u.split('/').length > 4 ? 4 : 3).join('/'), n = (await s.body().catch(() => [])).length; const e = sum[k] ??= [0, 0]; e[0]++; e[1] += n })))

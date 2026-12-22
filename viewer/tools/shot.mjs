@@ -1,13 +1,15 @@
 // Screenshot + cost of one view, in its own headless Chrome. Needs the dev server on 5199.
-// usage: node viewer/tools/shot.mjs OUT.png [--at E,N,height,heading,pitch] [--only terrain,buildings] [--size 1600x900] [--wait 20] [--dpr 2] [--hour 21] [--root FOLDER: serve this copy of viewer/ instead]
+// usage: node viewer/tools/shot.mjs OUT.png [--at E,N,height,heading,pitch] [--only terrain,buildings] [--size 1600x900] [--wait 20] [--dpr 2] [--hour 21] [--shade off] [--root FOLDER: serve this copy of viewer/ instead]
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { serve } from './serve.mjs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, out = a[0], own = opt('root') && await serve(opt('root'))
 const [w, h] = opt('size', '1600x900').split('x').map(Number), u = new URL(own?.url ?? 'http://localhost:5199/')
+u.searchParams.set('shade', opt('shade', 'on')) // else a busy machine would switch it off
 for (const k of ['at', 'only', 'hour']) if (opt(k)) u.searchParams.set(k, opt(k))
-const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }) // frame rate stays capped: uncapped, cheap scenes starved the screenshot and every other job on the machine
+const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })) // frame rate stays capped: uncapped, cheap scenes starved the screenshot and every other job on the machine
 const p = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: +opt('dpr', 1) }), errs = []
-p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
+p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
 try {
   await p.routeWebSocket(/./, () => {}) // no live reload when another job saves a file
   await p.goto(u.href.replaceAll('%2C', ',')); await p.waitForFunction('window.van', null, { timeout: 60000 })

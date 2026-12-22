@@ -1,6 +1,7 @@
 // Walks through the city in headless Chrome and checks that walls hold, bridges carry and the feet stay on the ground.
 // usage: node viewer/tools/walk.mjs [--shots FOLDER] [--root FOLDER]    needs the dev server on 5199 (or --root)
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { serve } from './serve.mjs'
 const a = process.argv.slice(2), opt = k => { const i = a.indexOf('--' + k); return i < 0 ? null : a[i + 1] }, own = opt('root') && await serve(opt('root')), base = own?.url ?? 'http://localhost:5199/'
 // name, start (map metres, eye height, heading), seconds of walking ahead, what must hold afterwards
@@ -10,7 +11,7 @@ const WALKS = [
   ['over a bridge', '489926,5458032,80,64,-88', 6, 'bridge'],
   ['up a hill', '491500,5454600,140,0,0', 6, 'moves'],
 ]
-const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }); let bad = 0
+const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })); let bad = 0
 try {
   const one = async ([name, at, seconds, must]) => {
     const p = await b.newPage({ viewport: { width: 800, height: 450 } }), errs = []; p.on('pageerror', e => errs.push(String(e))); await p.routeWebSocket(/./, () => {})

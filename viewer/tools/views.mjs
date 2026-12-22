@@ -1,13 +1,14 @@
 // How long does a frame take in the views that are hard on the machine? One page, camera moved from view to view; about 40 s.
 // usage: node viewer/tools/views.mjs [--only a,b] [--without a,b] [--size 1600x900] [--hour 21] [--views harbour,street]
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { readdirSync } from 'node:fs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, [width, height] = opt('size', '1600x900').split('x').map(Number)
 const all = readdirSync(new URL('../src/layers/', import.meta.url)).filter(f => f.endsWith('.ts')).map(f => f.slice(0, -3)).filter(n => !['hud', 'perf'].includes(n)), cut = opt('without', '').split(',')
 const VIEWS = { harbour: [491250, 5460700, 520, 180, -24], towers: [491250, 5459250, 90, 150, -8], street: [491120, 5459050, 45, 135, -12], creek: [491600, 5458300, 60, 330, -10], place: [492000, 5459800, 80, 215, -8], spit: [485000, 5456600, 90, 100, -14], south: [492700, 5450000, 900, 0, -22], commercial: [494900, 5456400, 110, 15, -22], houses: [494000, 5453000, 95, 300, -10], whole: [484500, 5455500, 1600, 95, -22] }
-const want = opt('views')?.split(',') ?? Object.keys(VIEWS), b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }), errs = []
+const want = opt('views')?.split(',') ?? Object.keys(VIEWS), b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
 try {
-  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e))); await p.routeWebSocket(/./, () => {})
+  const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e))); await p.routeWebSocket(/./, () => {})
   await p.goto(`http://localhost:5199/?at=${VIEWS[want[0]]}&only=${(opt('only')?.split(',') ?? all).filter(n => !cut.includes(n))}${opt('hour') ? '&hour=' + opt('hour') : ''}`); await p.waitForFunction('window.van', null, { timeout: 20000 })
   console.log('view'.padEnd(12) + ['ms', 'calls', 'Mtris', 'wait s'].map(s => s.padStart(8)).join(''))
   for (const v of want) {

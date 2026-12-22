@@ -2,16 +2,17 @@
 // usage: node viewer/tools/versus.mjs OLD_FOLDER NEW_FOLDER OUT_DIR [only these poses] [WxH]     a folder like viewer/ or data/work/P1/base (index.html, src, public, node_modules)
 // writes OUT_DIR/<pose>.png: old, new, and the difference x4. `differs` = share of pixels more than 24/255 apart in any colour
 import { chromium } from 'playwright-core'; import { PNG } from 'pngjs'; import { mkdirSync, writeFileSync } from 'node:fs'
+import { turn } from './turn.mjs'
 import { serve, VIEWS } from './serve.mjs'
 const [old, now, dir, only = '', size = '1600x900'] = process.argv.slice(2), [width, height] = size.split('x').map(Number); mkdirSync(dir, { recursive: true })
 const POSES = { // height below 10 = above the ground there; the sixth number is the hour
   eye_downtown: [491120, 5459050, 1.7, 135, 3], eye_kits: [489300, 5457290, 1.7, 100, 2], eye_main: [492385, 5456300, 1.7, 180, 3], street: VIEWS.street, towers: VIEWS.towers, creek: VIEWS.creek, commercial: VIEWS.commercial,
   houses: VIEWS.houses, harbour: VIEWS.harbour, south: VIEWS.south, whole: VIEWS.whole, night_eye: [491000, 5458900, 1.7, 45, 5, 21], night_harbour: [...VIEWS.harbour, 21] }
 const want = Object.entries(POSES).filter(([k]) => !only || only.split(',').some(o => k.includes(o))), errs = [[], []]
-const servers = [await serve(old), await serve(now)], b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })
+const servers = [await serve(old), await serve(now)], b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }))
 try {
   const pages = []
-  for (const [i, s] of servers.entries()) { const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => m.type() === 'error' && errs[i].push(m.text().slice(0, 300))); p.on('pageerror', e => errs[i].push(String(e))); await p.goto(`${s.url}?at=${want[0][1].slice(0, 5)}`); await p.waitForFunction('window.van', null, { timeout: 60000 }); await p.addStyleTag({ content: '#ui { display: none }' }); pages.push(p) }
+  for (const [i, s] of servers.entries()) { const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {}); p.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errs[i].push(m.text().slice(0, 300))); p.on('pageerror', e => errs[i].push(String(e))); await p.goto(`${s.url}?shade=on&at=${want[0][1].slice(0, 5)}`); await p.waitForFunction('window.van', null, { timeout: 60000 }); await p.addStyleTag({ content: '#ui { display: none }' }); pages.push(p) }
   console.log('pose'.padEnd(15) + ['old ms', 'new ms', 'calls', 'new', 'Mtris', 'new', 'differs', 'mean'].map(t => t.padStart(8)).join(''))
   for (const [name, [e, n, h, hd, pt, hour = 15.2]] of want) {
     const shots = []

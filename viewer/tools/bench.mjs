@@ -1,16 +1,18 @@
 // Repeatable speed test against a production build served on its own port, in headless Chrome.
-// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold]
+// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold] [--root FOLDER: test this copy of viewer/ instead]
 // writes data/work/V7/<name>.json (default bench-<time>) and prints the table (also saved beside it as .txt)
 import { chromium } from 'playwright-core'
+import { turn } from './turn.mjs'
 import { COLD } from './cold.mjs'
 import { build, preview } from 'vite'
 import net from 'node:net'
 import os from 'node:os'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }
-const root = fileURLToPath(new URL('..', import.meta.url)), work = fileURLToPath(new URL('../../data/work/V7/', import.meta.url)), outDir = work + 'dist'
+const root = resolve(opt('root', fileURLToPath(new URL('..', import.meta.url)))), work = fileURLToPath(new URL('../../data/work/V7/', import.meta.url)), outDir = work + 'dist'
 const parts = opt('only', 'load,flight,layers,memory').split(','), stamp = new Date().toISOString().slice(0, 19).replace(/:/g, '')
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const loadavg = () => +os.loadavg()[0].toFixed(1)
@@ -34,8 +36,8 @@ async function server(mbit = 0, delay = 0) {
       const body = Buffer.concat(chunks), done = typeof x === 'function' ? x : typeof enc === 'function' ? enc : cb
       c.bytes += body.length; c.by[key] = (c.by[key] ?? 0) + body.length
       if (res.statusCode >= 400) c.failed.push(`${res.statusCode} ${req.url}`)
-      const finish = () => end(body.length ? body : undefined, () => { c.active--; c.lastEnd = Date.now(); done?.() })
-      if (!mbit) { finish(); return res }
+      const finish = rest => end(rest?.length ? rest : undefined, () => { c.active--; c.lastEnd = Date.now(); done?.() })
+      if (!mbit) { finish(body); return res }
       // one shared link: each 16 KB piece waits its turn
       let i = 0
       setTimeout(function send() {
@@ -48,15 +50,20 @@ async function server(mbit = 0, delay = 0) {
     }
     next()
   }
+  const TYPE = { '.json': 'application/json', '.glb': 'model/gltf-binary', '.webp': 'image/webp', '.png': 'image/png', '.wasm': 'application/wasm', '.js': 'text/javascript' }
+  const tiles = (req, res, next) => {
+    const f = join(root, 'public', decodeURIComponent(req.url.split('?')[0])); let s; try { s = statSync(f) } catch {}
+    if (!s?.isFile()) return next(); res.setHeader('Content-Type', TYPE[extname(f)] ?? 'application/octet-stream'); res.end(readFileSync(f))
+  }
   const port = await freePort()
-  const s = await preview({ root, logLevel: 'error', build: { outDir }, preview: { port, strictPort: true }, plugins: [{ name: 'count', configurePreviewServer: s => void s.middlewares.use(count) }] })
+  const s = await preview({ root, logLevel: 'error', build: { outDir }, preview: { port, strictPort: true }, plugins: [{ name: 'count', configurePreviewServer: s => void s.middlewares.use(count).use(tiles) }] })
   const reset = () => Object.assign(c, { bytes: 0, requests: 0, lastEnd: 0, by: {}, failed: [] })
   return { c, reset, url: `http://localhost:${port}/`, close: () => { s.httpServer.closeAllConnections(); s.httpServer.close() } }
 }
 
 // ---------- in the page, before anything else: note what happens in each frame ----------
 function probe() {
-  const P = window.__p = { first: 0, lastBusy: 0, ev: {}, buffers: 0, textures: 0, bufferBytes: 0, scene: null }
+  const P = window.__p = { first: 0, usable: 0, lastBusy: 0, ev: {}, buffers: 0, textures: 0, bufferBytes: 0, scene: null }
   const note = (k, v = 1) => { P.ev[k] = (P.ev[k] ?? 0) + v }
   const G = WebGL2RenderingContext.prototype, hook = (name, f) => { const o = G[name]; G[name] = function (...x) { f.apply(this, x); return o.apply(this, x) } }
   hook('linkProgram', () => note('shader compile'))
@@ -91,15 +98,16 @@ function probe() {
     const v = window.van, t = performance.now()
     if (!v || !v.idle()) P.lastBusy = t
     if (v && v.frames.length && !P.first) P.first = t
+    if (v?.usable?.()) P.usable ||= t; else P.usable = 0
     requestAnimationFrame(watch)
   }
   requestAnimationFrame(watch)
 }
 
-const chrome = free => chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', ...(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [])] })
+const chrome = free => turn(true).then(() => chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', ...(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [])] }))
 async function open(browser, srv, query = '') {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } }), page = await context.newPage(), errors = []
-  page.on('console', m => m.type() === 'error' && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))
+  page.on('console', m => (m.type() === 'error' || m.text().startsWith('WebGL:')) && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))
   await page.addInitScript(probe); if (a.includes('--cold')) await page.addInitScript(COLD); srv.reset()
   await page.goto(srv.url + query)
   return { context, page, errors }
@@ -108,10 +116,10 @@ async function open(browser, srv, query = '') {
 async function settle(page, srv, limit = 60) {
   const t0 = Date.now()
   for (;;) {
-    const s = await page.evaluate(() => ({ now: performance.now(), busy: window.__p.lastBusy, first: window.__p.first, origin: performance.timeOrigin, van: !!window.van }))
+    const s = await page.evaluate(() => ({ now: performance.now(), busy: window.__p.lastBusy, first: window.__p.first, usable: window.__p.usable, origin: performance.timeOrigin, van: !!window.van }))
     const last = Math.max(s.busy, srv && srv.c.lastEnd ? srv.c.lastEnd - s.origin : 0)
-    if (s.van && s.first && !(srv?.c.active) && s.now - last > 1000) return { loaded: true, first_ms: Math.round(s.first), settled_ms: Math.round(last) }
-    if (Date.now() - t0 > limit * 1000) return { loaded: false, first_ms: Math.round(s.first), settled_ms: Math.round(s.now) }
+    if (s.van && s.first && !(srv?.c.active) && s.now - last > 1000) return { loaded: true, first_ms: Math.round(s.first), usable_ms: Math.round(s.usable), settled_ms: Math.round(last) }
+    if (Date.now() - t0 > limit * 1000) return { loaded: false, first_ms: Math.round(s.first), usable_ms: Math.round(s.usable), settled_ms: Math.round(s.now) }
     await sleep(100)
   }
 }
@@ -126,7 +134,7 @@ async function firstView(browser, srv, runs) {
     await context.close()
   }
   const col = k => all.map(r => r[k])
-  return { bytes: median(col('bytes')), requests: median(col('requests')), loaded: all.every(r => r.loaded), first_picture_ms: { best: best(col('first_ms')), median: median(col('first_ms')) }, settled_ms: { best: best(col('settled_ms')), median: median(col('settled_ms')) }, runs: all }
+  return { bytes: median(col('bytes')), requests: median(col('requests')), loaded: all.every(r => r.loaded), first_picture_ms: { best: best(col('first_ms')), median: median(col('first_ms')) }, usable_ms: { best: best(col('usable_ms')), median: median(col('usable_ms')) }, settled_ms: { best: best(col('settled_ms')), median: median(col('settled_ms')) }, runs: all }
 }
 
 // ---------- b. flight ----------
@@ -255,7 +263,7 @@ async function memory(browser, srv) {
 const t0 = Date.now(), cores = os.cpus().length
 mkdirSync(work, { recursive: true })
 const out = { when: new Date().toISOString(), cores, load_start: loadavg() }
-await build({ root, logLevel: 'error', build: { outDir, emptyOutDir: true } })
+await build({ root, logLevel: 'error', build: { outDir, emptyOutDir: true, copyPublicDir: false } }) // the tiles are served from where they are
 const servers = [], browsers = []
 try {
   const fast = await server(), slow = await server(50, 20); servers.push(fast, slow)
@@ -279,7 +287,7 @@ const put = (k, v, noisy, load) => { S[k] = [v, noisy, load] }
 for (const [k, r] of [['first', out.first_view], ['50Mbit', out.first_view_50mbit]]) if (r) {
   const load = Math.max(...r.runs.map(x => x.load))
   put(`${k} MB downloaded`, +(r.bytes / 1e6).toFixed(2), false, load); put(`${k} requests`, r.requests, false, load)
-  for (const m of ['first_picture_ms', 'settled_ms']) for (const s of ['best', 'median']) put(`${k} ${m} ${s}`, r[m][s], true, load)
+  for (const m of ['first_picture_ms', 'usable_ms', 'settled_ms']) for (const s of ['best', 'median']) put(`${k} ${m} ${s}`, r[m][s], true, load)
 }
 if (out.flight) for (const k of ['p50', 'p95', 'p99', 'worst', 'over_16_7', 'over_33', 'frames', 'groundAt_ms']) put(`flight ${k}`, out.flight[k], true, out.flight.load)
 if (out.flight) for (const [k, v] of Object.entries(out.flight.totals)) put(`flight ${k}`, v, true, out.flight.load)
