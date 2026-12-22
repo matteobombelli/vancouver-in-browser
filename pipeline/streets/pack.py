@@ -5,7 +5,7 @@ from scipy.ndimage import map_coordinates, median_filter
 from shapely import LineString, Point
 from pipeline.common.grid import ROOT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
-from pipeline.ground.paint import HALF, SIDEWALK, LANE_HALF          # same carriageway rule as the ground paint
+from pipeline.ground.paint import HALF, SIDEWALK, LANE_HALF, verge          # same carriageway rule as the ground paint
 from pipeline.terrain.pack import dtm
 STEP, N = 2.5, 600                                                   # terrain LOD0 spacing, cells per source tile
 CONCRETE, KERB, ASPHALT, WHITE, YELLOW, GREEN = (174, 171, 163), (190, 187, 179), (122, 121, 120), (226, 226, 220), (224, 176, 40), (62, 128, 82)
@@ -32,9 +32,15 @@ def surfaces(load, r):
     road = U(shapely.buffer(r.geometry[drive].values, np.asarray(half, float))).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
     alley = r.subclass.astype(str).eq('alley')
     lanes = U([U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.asarray(np.where(w[alley].notna(), w[alley]/2, LANE_HALF), float)))]).difference(parcels)
-    closed = road.buffer(5, quad_segs=4).buffer(-5, quad_segs=4).intersection(row).union(road)
+    shut = lambda g: g.buffer(5, quad_segs=4).buffer(-5, quad_segs=4)
+    fast = r['class'][drive].eq('motorway').to_numpy(); L = r.geometry[drive].values
+    if fast.any():                                                   # never pave the bank between the motorway and a street beside it; only the corners where a ramp meets one
+        near = shapely.buffer(L, np.asarray(half, float)); own = [U(near[k]).intersection(road) for k in (fast, ~fast)]
+        meet = U(L[fast]).intersection(U(L[~fast]).buffer(.5)); closed = U([shut(own[0]), shut(own[1]), shut(road).intersection(meet.buffer(20))])
+    else: closed = shut(road)
+    closed = closed.intersection(row).union(road)
     parks = load('city_parks_polygon_representation')
-    walk = closed.buffer(5.5, quad_segs=4).intersection(row).difference(U([closed, lanes, U(parks.geometry)]))
+    walk = closed.buffer(5.5, quad_segs=4).intersection(row).difference(U([closed, lanes, U(parks.geometry), verge(r)]))
     walk = walk.buffer(-.5, join_style='mitre').buffer(.5, join_style='mitre').simplify(.08)   # drop slivers
     return road, closed, walk
 
@@ -99,6 +105,35 @@ def ribbon(l, off, width, dash=False):
 def across(c, t, n, lo, hi, along, width):
     """Rectangle spanning lateral lo..hi, centred `along` metres down the road from c."""
     m = c+t*along; return shapely.Polygon([m+n*lo-t*width/2, m+n*hi-t*width/2, m+n*hi+t*width/2, m+n*lo+t*width/2])
+
+def highway(r):
+    """Lines of the motorway: each carriageway is a one-way line on the map. -> yellow (left edge), white (lanes and right edge), concrete barrier between the two directions."""
+    m = r[r['class'].eq('motorway') & (r.oneway != 0)]; link = m.is_link.astype(str).eq('True'); yellow, white, wall = [], [], []
+    def joined(g, o):
+        q = [a if b > 0 else a.reverse() for a, b in zip(g, o)]
+        return [Line(p, 'motorway', 'motorway') for p in parts(shapely.line_merge(shapely.MultiLineString(q), directed=True)) if p.length > 12] if q else []
+    main, ramps = joined(m.geometry[~link], m.oneway[~link]), joined(m.geometry[link], m.oneway[link]); tree = shapely.STRtree([l.g for l in main])
+    for lines, others in ((main, ramps), (ramps, main)):
+        block = U([shapely.buffer(o.g, 5.2 if others is main else 2.1, cap_style='flat') for o in others])       # an edge line stops where the other joins
+        for l in lines:
+            l.s = np.arange(0, l.L+4, 4).clip(max=l.L); l.c = np.zeros(len(l.s)); half = 2.3
+            if lines is main:
+                p, t, n = l.at(l.s); gap = np.full(len(p), np.nan)
+                for k in range(len(p)):                               # the other direction, on the left
+                    for i in tree.query(shapely.LineString([p[k], p[k]+n[k]*32]), predicate='intersects'):
+                        x = main[i].g.intersection(shapely.LineString([p[k]+n[k]*3, p[k]+n[k]*32]))
+                        if main[i] is l or x.is_empty: continue
+                        c = shapely.get_coordinates(x)[0]; u = main[i].at([main[i].g.project(Point(c))])[1][0]
+                        if u@t[k] < -.8: gap[k] = np.nanmin([gap[k], (c-p[k])@n[k]])
+                near = np.isfinite(gap); half = float(np.clip(np.median(gap[near])/2-.7, 3.7, 5.5)) if near.mean() > .3 else 5.5
+                q = p+n*(gap/2)[:, None]
+                if np.median(t[:, 0]+.01*t[:, 1]) > 0:                # once, not from both sides
+                    for run in np.split(np.arange(len(p)), np.flatnonzero(np.diff(near.astype(int)))+1):
+                        if near[run[0]] and len(run) > 3: wall.append(LineString(median_filter(q[run], (5, 1), mode='nearest')).buffer(.3, cap_style='flat'))
+                lanes = 3 if half > 4.8 else 2
+                for k in range(1, lanes): white += ribbon(l, half-2*half*k/lanes, .12, dash=True)
+            yellow += [g.difference(block) for g in ribbon(l, half, .13)]; white += [g.difference(block) for g in ribbon(l, -half, .13)]
+    return U(yellow), U(white), U(wall)
 
 def paint(load, r, road, closed):
     lines = centre_lines(r); J = junctions(lines)
@@ -207,8 +242,8 @@ def paint(load, r, road, closed):
     stop = U(stops) if stops else shapely.Polygon(); cw = U(cross)
     excl = U([U(Z).buffer(1, quad_segs=2), cw.buffer(1.4, quad_segs=2), stop.buffer(.2)])
     clip = lambda g: U(g).difference(excl).intersection(inner)
-    lay = [clip(yellow), U([clip(white), U(walkmarks).intersection(inner), stop]), clip(green)]
-    return dict(yellow=lay[0], white=lay[1], green=lay[2]), dict(crosswalks=len(cross), stop_bars=len(stops), junctions=len(J))
+    hy, hw, wall = highway(r); lay = [U([clip(yellow), hy.intersection(inner)]), U([clip(white), U(walkmarks).intersection(inner), stop, hw.intersection(inner)]), clip(green)]
+    return dict(yellow=lay[0], white=lay[1], green=lay[2], wall=wall), dict(crosswalks=len(cross), stop_bars=len(stops), junctions=len(J))
 
 class Ground:
     """The terrain mesh's own surface: 2.5 m grid, split SW-NE, never below 0.45."""
@@ -257,7 +292,7 @@ def flat_layer(G, geom, lift, colour, tol):
     T = drape(G, geom, tol); xy = T.reshape(-1, 2)
     return np.c_[xy, G(xy)+lift], np.tile([0, 0, 1.], (len(xy), 1)), np.tile(colour, (len(xy), 1)), np.arange(len(xy)).reshape(-1, 3)
 
-def kerbs(G, walk):
+def kerbs(G, walk, high=.15, colour=KERB):
     a, b = [], []
     for p in polygons(shapely.orient_polygons(walk)):
         for ring in [p.exterior, *p.interiors]:
@@ -265,9 +300,9 @@ def kerbs(G, walk):
     a, b = np.concatenate(a or [np.zeros((0, 2))]), np.concatenate(b or [np.zeros((0, 2))]); d = b-a; L = np.linalg.norm(d, axis=1); a, b, d, L = a[L > .05], b[L > .05], d[L > .05], L[L > .05]
     inside = lambda q: (q[:, 0] > G.e0) & (q[:, 0] < G.e0+SRC) & (q[:, 1] > G.n0) & (q[:, 1] < G.n0+SRC)
     k = inside((a+b)/2); a, b, d, L = a[k], b[k], d[k], L[k]; za, zb = G(a), G(b)
-    P = np.stack([np.c_[a, za-.02], np.c_[b, zb-.02], np.c_[b, zb+.15], np.c_[a, za+.15]], 1).reshape(-1, 3)
+    P = np.stack([np.c_[a, za-.02], np.c_[b, zb-.02], np.c_[b, zb+high], np.c_[a, za+high]], 1).reshape(-1, 3)
     Nn = np.repeat(np.c_[d[:, 1]/L, -d[:, 0]/L, np.zeros(len(L))], 4, 0); I = (np.arange(len(L))[:, None]*4+[0, 1, 2, 0, 2, 3]).reshape(-1, 3)
-    return P, Nn, np.tile(KERB, (len(P), 1)), I
+    return P, Nn, np.tile(colour, (len(P), 1)), I
 
 def pack(src, chunks):
     """chunks: (map xyz, map normal, sRGB, triangles). One merged, welded mesh per leaf."""
@@ -298,6 +333,7 @@ def run(src):
     C = dict(sidewalk=flat_layer(G, walk_in, .15, CONCRETE, .03), kerb=kerbs(G, walk), fill=flat_layer(G, fill, .012, ASPHALT, .008))
     for name, lift, colour in (('green', .02, GREEN), ('white', .03, WHITE), ('yellow', .03, YELLOW)):
         C[name] = flat_layer(G, marks[name].intersection(edge), lift, colour, .008)
+    if not marks['wall'].is_empty: w = marks['wall'].intersection(edge); C['wall'] = flat_layer(G, w, .85, CONCRETE, .05); C['wall_sides'] = kerbs(G, w, .85, CONCRETE)
     count, size = pack(src, C.values())
     print(stats, {k: len(v[3]) for k, v in C.items()}, f'tris {count}, {size/1e6:.2f} MB, {time.time()-t:.0f} s')
 

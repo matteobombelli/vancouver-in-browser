@@ -20,6 +20,11 @@ AREA = {'grass': 'grass', 'park': 'grass', 'meadow': 'grass', 'pitch': 'grass', 
         'pedestrian': 'plaza', 'plaza': 'plaza', 'beach': 'sand', 'sand': 'sand', 'wood': 'wood', 'forest': 'wood', 'shrub': 'wood', 'scrub': 'wood', 'religious': 'lot'}
 
 SCALE = WORK/'G3/scale.json'
+def verge(r):
+    """Ground beside the motorway and its ramps: grass, no sidewalk, except where a street runs along it."""
+    m = r['class'].eq('motorway'); street = r['class'].isin([k for k in HALF if k != 'motorway'])
+    if not m.any(): return shapely.Polygon()
+    return shapely.union_all(shapely.buffer(r.geometry[m].values, 24)).difference(shapely.union_all(shapely.buffer(r.geometry[street].values, 11)))
 def paint(src):
     e0, n0 = parse(src); box = shapely.box(e0-40, n0-40, e0+SRC+40, n0+SRC+40)
     def load(name):
@@ -56,7 +61,7 @@ def paint(src):
     half = np.where(w[drive].notna(), w[drive]/2, np.minimum(r['class'][drive].map(HALF), np.where(r.is_link[drive].astype(str).eq('True'), 4.5, 99)))
     road = union(shapely.buffer(r.geometry[drive].values, np.asarray(half, float))).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
     lanes = union([union(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), union(buf(sub.eq('alley'), LANE_HALF))]).difference(parcels)
-    add(row, 'sidewalk'); add(lanes, 'lane'); add(road, 'asphalt')
+    add(row, 'sidewalk'); add(verge(r).intersection(row), 'grass'); add(lanes, 'lane'); add(road, 'asphalt')
 
     # things on top
     ped = lu[lu['class'].eq('pedestrian')]; add(ped.geometry, 'plaza')
