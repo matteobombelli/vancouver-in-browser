@@ -25,6 +25,7 @@ export function warmer(ctx: Ctx) {
       renderer.setViewport(0, 0, 1, 1); renderer.render(scene, eye)
       m.layers.mask = was.layers; m.frustumCulled = was.cull; if (many.isInstancedMesh) many.count = was.count; if (geo.isInstancedBufferGeometry) geo.instanceCount = was.inst
       for (const o of shown) o.visible = false
+      if (m.userData.prime) { m.removeFromParent(); m.geometry.dispose() } // fetched only for this (core/tileset.ts)
     }
     return end(false)
   }

@@ -1,12 +1,13 @@
 // What makes single frames slow? Flies the bench path on the dev server under the CPU profiler and explains the longest frames. About 45 s.
-// usage: node viewer/tools/hitch.mjs [count]
+// usage: node viewer/tools/hitch.mjs [count] [--cold]
 import { chromium } from 'playwright-core'
 import { readFileSync } from 'node:fs'
+import { COLD } from './cold.mjs'
 const src = readFileSync(new URL('./bench.mjs', import.meta.url), 'utf8'), PATH = eval(src.match(/const PATH = (\[[\s\S]*?\n\])/)[1]), POSE = eval(src.match(/const POSE = (`[\s\S]*?`)\n/)[1])
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }), p = await b.newPage({ viewport: { width: 1600, height: 900 } })
-await p.routeWebSocket(/./, () => {}); await p.goto('http://localhost:5199/'); await p.waitForFunction('window.van', null, { timeout: 20000 }); await p.evaluate(POSE); await p.evaluate('__pose(0)')
-for (let n = 0, i = 0; i < 80 && n < 6; i++) { n = await p.evaluate('van.idle()') ? n + 1 : 0; await p.waitForTimeout(250) }
-const c = await p.context().newCDPSession(p); await c.send('Profiler.enable'); await c.send('Profiler.setSamplingInterval', { interval: 250 }); await c.send('Profiler.start')
+if (process.argv.includes('--cold')) await p.addInitScript(COLD); await p.routeWebSocket(/./, () => {}); await p.goto('http://localhost:5199/'); await p.waitForFunction('window.van', null, { timeout: 20000 }); await p.evaluate(POSE); await p.evaluate('__pose(0)')
+const t0 = Date.now(); for (let n = 0, i = 0; i < 160 && n < 6; i++) { n = await p.evaluate('van.idle()') ? n + 1 : 0; await p.waitForTimeout(250) }
+console.log('ready after', Date.now() - t0, 'ms'); const c = await p.context().newCDPSession(p); await c.send('Profiler.enable'); await c.send('Profiler.setSamplingInterval', { interval: 250 }); await c.send('Profiler.start')
 const slow = await p.evaluate(secs => new Promise(done => {
   const v = van, g = v.ctx.renderer.getContext(), px = new Uint8Array(4), out = [], seen = new Set(); v.ctx.renderer.setAnimationLoop(null)
   const fresh = () => { const f = []; v.ctx.scene.traverseVisible(o => { if (o.isMesh || o.isPoints || o.isLineSegments) { if (!seen.has(o.uuid)) { seen.add(o.uuid); let q = o; while (q.parent && q.parent !== v.ctx.scene) q = q.parent; f.push(`${q.name || q.type}/${o.name || o.type}/${o.material.name || o.material.type}`) } } }); return f }

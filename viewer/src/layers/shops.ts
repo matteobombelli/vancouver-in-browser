@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, Euler, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial,
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, DoubleSide, Euler, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial,
   PlaneGeometry, Quaternion, RedFormat, TextureLoader, Vector2, Vector3, type Texture, type WebGLProgramParametersWithUniforms } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { LayerFactory } from '../core/types'
@@ -56,6 +56,15 @@ const make: LayerFactory = async ctx => {
   const head = await fetch('/tiles/shops/shops.json').then(r => r.json())
   const shapes = [new BoxGeometry(), awning(), new BoxGeometry(), new PlaneGeometry(), cafe()]
   let pending = 0
+  const build = (shape: BufferGeometry, kind: number, n: number, atlas: Texture) => {
+    const g = shape.clone()
+    for (const [a, k] of [['aGlow', 1], ['aFar', 1], ['aRect', 4]] as const) g.setAttribute(a, new InstancedBufferAttribute(new Float32Array(n * k), k))
+    const m = new InstancedMesh(g, material(kind, atlas, head.cap), n)
+    m.setColorAt(0, new Color()); m.count = 0; m.visible = false; m.frustumCulled = false; m.receiveShadow = kind !== GLASS; m.castShadow = kind === AWNING; return m
+  }
+  // one hidden sign of each kind from the start: shops arrive in mid-flight, and their shaders must be ready by then (core/warm.ts)
+  const blank = new DataTexture(new Uint8Array(1), 1, 1, RedFormat); blank.needsUpdate = true
+  shapes.forEach((shape, kind) => ctx.scene.add(build(shape, kind, 1, blank)))
   async function load(name: string) {
     pending++
     const [buf, atlas] = await Promise.all([fetch(`/tiles/shops/${name}.bin`).then(r => r.arrayBuffer()), new TextureLoader().loadAsync(`/tiles/shops/${name}.png`)])
@@ -71,10 +80,7 @@ const make: LayerFactory = async ctx => {
     }
     const group = new Group(), meshes = shapes.map((shape, kind) => {
       if (!most[kind]) return null
-      const g = shape.clone(), n = most[kind]
-      for (const [a, k] of [['aGlow', 1], ['aFar', 1], ['aRect', 4]] as const) g.setAttribute(a, new InstancedBufferAttribute(new Float32Array(n * k), k))
-      const m = new InstancedMesh(g, material(kind, atlas, head.cap), n)
-      m.setColorAt(0, new Color()); m.count = 0; m.frustumCulled = false; m.receiveShadow = kind !== GLASS; m.castShadow = kind === AWNING; group.add(m); return m
+      const m = build(shape, kind, most[kind], atlas); group.add(m); return m
     })
     ctx.scene.add(group); pending--
     let last = ''

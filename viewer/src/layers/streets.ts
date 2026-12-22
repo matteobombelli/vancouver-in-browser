@@ -48,7 +48,7 @@ ${MATERIALS}`)
       if (gSky > 0.) { vec3 V = normalize(vStreet - cameraPosition); totalEmissiveRadiance += mirror(reflect(V, vec3(0, 1, 0)), .8) * (.04 + .96 * pow(1. + min(V.y, 0.), 5.)) * .09 * gSky; }`)
   }
   // drawn before the terrain, which then skips the pixels under a sidewalk instead of working out their detail for nothing
-  const s = streamTiles(ctx, 'streets', mesh => { mesh.renderOrder = -1; return mat })
+  const s = streamTiles(ctx, 'streets', mesh => { mesh.renderOrder = -1; return mat }, 6, true)
   s.tiles.group.name = 'streets'
   return {
     name: 'streets', busy: s.busy,

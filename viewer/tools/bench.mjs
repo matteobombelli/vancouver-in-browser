@@ -1,7 +1,8 @@
 // Repeatable speed test against a production build served on its own port, in headless Chrome.
-// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name]
+// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold]
 // writes data/work/V7/<name>.json (default bench-<time>) and prints the table (also saved beside it as .txt)
 import { chromium } from 'playwright-core'
+import { COLD } from './cold.mjs'
 import { build, preview } from 'vite'
 import net from 'node:net'
 import os from 'node:os'
@@ -99,7 +100,7 @@ const chrome = free => chromium.launch({ channel: 'chrome', headless: true, args
 async function open(browser, srv, query = '') {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } }), page = await context.newPage(), errors = []
   page.on('console', m => m.type() === 'error' && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))
-  await page.addInitScript(probe); srv.reset()
+  await page.addInitScript(probe); if (a.includes('--cold')) await page.addInitScript(COLD); srv.reset()
   await page.goto(srv.url + query)
   return { context, page, errors }
 }
