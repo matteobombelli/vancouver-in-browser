@@ -4,14 +4,28 @@ from scipy import ndimage as ndi
 from scipy.spatial import Delaunay
 import geopandas as gpd
 from shapely import contains_xy, union_all
-from pipeline.common.grid import WORK, OUT, world, corner
+from pipeline.common.grid import WORK, OUT, SRC, world, corner, parse
+from pipeline.common.region import region
 from pipeline.common import tiles
 from pipeline.backdrop.fetch import BOX, R, run as fetch
-CITY = (483000, 5449500, 499500, 5463000)   # detailed city (a box for now): backdrop land is dropped 15 m in it
-MAPPED = (482250, 5448100, 499900, 5464050)    # where the vector map covers
+MAPPED = 600   # the vector map covers the region and this many metres round it
 NAME = f'{BOX[0]}_{BOX[1]}'
 
 def en(i, j): return BOX[0]+(j+.5)*R, BOX[3]-(i+.5)*R
+def real(E, N):
+    """Raster cells inside the finished tiles of the region: the backdrop hides under them."""
+    m = np.zeros(E.shape, bool)
+    for t in region():
+        if (OUT/'terrain/2'/f'{t}.glb').exists(): e0, n0 = parse(t); m |= (E > e0) & (E < e0+SRC) & (N > n0) & (N < n0+SRC)
+    return m
+def lowest(E, N, m, h):
+    """Lowest finished ground in each raster cell of the region (the cell's edges too), elsewhere the coarse height."""
+    from pipeline.common.ground import height
+    out = np.where(m, np.inf, h); a = np.arange(-15, 16, 7.5); dx, dy = map(np.ravel, np.meshgrid(a, a))
+    for t in region():
+        e0, n0 = parse(t); k = np.nonzero(m & (E > e0) & (E < e0+SRC) & (N > n0) & (N < n0+SRC))
+        if len(k[0]): x, y = np.clip(E[k][:, None]+dx, e0, e0+SRC-.01), np.clip(N[k][:, None]+dy, n0, n0+SRC-.01); out[k] = np.nanmin(height(t)(x.ravel(), y.ravel()).reshape(x.shape), 1)
+    return np.where(np.isfinite(out), out, h)
 def load():
     if not (WORK/'D8/dem.npz').exists(): fetch()
     h = np.nan_to_num(np.load(WORK/'D8/dem.npz')['z'], nan=0.)
@@ -24,13 +38,12 @@ def load():
     w |= (E < 480000) & (N < 5434000)
     # round the city the 30 m heights blur narrow water (False Creek, Coal Harbour): use the mapped shoreline there
     g = gpd.read_parquet(WORK/'vec/osm_water.parquet'); g = g[g.geom_type.isin(['Polygon', 'MultiPolygon']) & (g.area > 15000)]
-    e0, n0, e1, n1 = MAPPED; k = np.nonzero((E > e0) & (E < e1) & (N > n0) & (N < n1)); w[k] = contains_xy(union_all(g.geometry.buffer(0).values), E[k], N[k])
-    return h, w, E, N
+    m = real(E, N); k = np.nonzero(ndi.distance_transform_edt(~m)*R < MAPPED); w[k] = contains_xy(union_all(g.geometry.buffer(0).values), E[k], N[k])
+    return h, w, E, N, m
 
-def spacing(E, N):
-    d = np.hypot(np.maximum(np.maximum(CITY[0]-E, E-CITY[2]), 0), np.maximum(np.maximum(CITY[1]-N, N-CITY[3]), 0))
-    s = np.clip(60+(d-1500)*190/15000, 60, 250)
-    return np.where(d == 0, 160, s)   # hidden under the real city, so no need for detail there
+def spacing(m):
+    d = ndi.distance_transform_edt(~m)*R; s = np.clip(60+(d-1500)*190/15000, 60, 250)
+    return np.where(m & (ndi.distance_transform_edt(m)*R > 2*R), 160, s)   # hidden under the real city, so no need for detail there
 
 def lattice(mask, step):
     """One cell per (step x step*.866) hexagonal site, as a boolean raster."""
@@ -80,16 +93,17 @@ def colours(h, slope, E, N):
     return np.clip(c*(1+.06*b[..., None]), 0, 255)
 
 def run():
-    h, w, E, N = load(); n = len(h); s = spacing(E, N)
-    city = (E >= CITY[0]) & (E <= CITY[2]) & (N >= CITY[1]) & (N <= CITY[3])
+    h, w, E, N, city = load(); n = len(h); s = spacing(city)
     # sunk so the detailed tiles hide it, yet clear of the water; only at the shore of finished tiles does it go under, or it would stick out into their harbour
     built = np.zeros_like(city)
     for t in (OUT/'terrain/0').glob('*.glb'):
         e0, n0 = map(int, t.stem.split('_')); built |= (E > e0) & (E < e0+500) & (N > n0) & (N < n0+500)
-    built &= ndi.distance_transform_edt(~w)*R < 150; low = np.maximum(h, 3.)-15.*city; z = np.where(w, -10., np.where(built, low, np.maximum(low, 1.5)))
+    # a coarse triangle over a gully or a cliff cuts through the hills: in there take the lowest ground a triangle can reach, not the ground itself
+    under = ndi.minimum_filter(np.where(w, 0, np.minimum(lowest(E, N, city, h), h)), 13)-15.
+    built &= ndi.distance_transform_edt(~w)*R < 150; low = np.where(city, np.minimum(np.maximum(h, 3.)-15., under), np.maximum(h, 3.)); z = np.where(w, -10., np.where(built, low, np.where(city, np.minimum(np.maximum(low, 1.5), under+14), np.maximum(low, 1.5))))   # Richmond lies at 1 m: stay under it
     flat = ndi.maximum_filter(h, 9)-ndi.minimum_filter(h, 9) < 8; s = np.where(flat, np.maximum(s, 160), s)   # deltas need no fine mesh
     s = np.where(city & (ndi.binary_dilation(w, iterations=2) & ndi.binary_dilation(~w, iterations=2)), 60, s)   # but the city's shoreline does
-    P = points(h, w, s)
+    P = points(h, w, s); rim = city & ~ndi.binary_erosion(city) | ndi.binary_dilation(city) & ~city; P |= rim & (np.add(*np.mgrid[0:n, 0:n]) % 2 == 0)   # the step down follows the border
     for _ in range(3):   # add vertices where the mesh misses the ground most: this is what keeps ridges and gullies
         i, j = np.nonzero(P); T = Delaunay(np.c_[j, i]); err = np.abs(surface(T, z[i, j], n)-z)*(~w & ~city)*(ndi.distance_transform_edt(~P) >= 2)
         P |= (err > np.maximum(11, (s-60)*.2+11)) & (err == ndi.maximum_filter(err, 5))
@@ -103,7 +117,7 @@ def run():
     m = {'POSITION': pos.astype('f4'), 'NORMAL': (nrm*127).round().astype('i1'), 'COLOR_0': np.c_[col, np.full(len(col), 255)].round().astype('u1'), 'indices': F.astype('u4').ravel()}
     out = OUT/'backdrop'; tiles.glb(out/'backdrop.glb', [m], NAME); tiles.compress(out)
     print(f'{len(vz)} vertices, {len(F)} triangles, {(out/"backdrop.glb").stat().st_size/1e6:.2f} MB')
-    check(np.c_[ve, vn, vz], F, h, E, N)
+    check(np.c_[ve, vn, vz], F, h, E, N); g = lowest(E, N, city, h); up = (surface(Delaunay(np.c_[j, i]), vz, n)-g)[city & ~w]; print(f'above the real ground in the region: {(up > 0).mean():.3%} of cells, worst {up.max():.1f} m')
 
 def check(V, F, h, E, N):
     for name, e, n0, true in (('Grouse', 494430, 5470360, 1231), ('Seymour', 504000, 5471150, 1449), ('Black', 484150, 5471300, 1217)):
