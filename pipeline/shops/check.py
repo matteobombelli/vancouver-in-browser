@@ -1,73 +1,94 @@
-"""python -m pipeline.shops.check [SRC]  Reads what was written (the .bin) and measures it against the drawn walls and streets."""
-import sys, json, numpy as np, shapely
-from pipeline.common.grid import OUT, WORK, ORIGIN, SLICE
-from pipeline.shops.pack import World, REC, TEXT, CAFE, AWNING, street
+"""Reads the published parts back and checks them against the drawn walls and ground: python -m pipeline.shops.check SRC
+Fails on: a part not fixed to a wall (directly or through its own sign), two owners' signs or doors in one another, a door under or over
+its pavement or steps, steps on the sidewalk or road."""
+import sys, pickle, numpy as np, pandas as pd, shapely
+from pipeline.common.grid import WORK, ORIGIN, OUT
+from pipeline.common import parts
+from pipeline.shops.pack import World, TAGS, SOLID, BOX, AWNING, TEXT, TEXTLIT, TEXTLAMP, NUMBER, SHOPDOOR, MAIN, DOOR, STEPS, GARAGE, CAFE, col, ALL
 
-CORNERS = ['robson/granville', 'robson/burrard', 'robson/thurlow', 'robson/bute', 'granville/smithe', 'granville/west pender', 'west pender/howe',
-           'west hastings/granville', 'davie/thurlow', 'alberni/burrard', 'west georgia/howe', 'water/richards']
-src = sys.argv[1] if len(sys.argv) > 1 else SLICE
-W = World(src); meta = json.load(open(WORK/'S11'/f'{src}.json')); rec = np.fromfile(OUT/'shops'/f'{src}.bin', REC)
-E, N, Y = rec['x']+ORIGIN[0], ORIGIN[1]-rec['z'].astype(float), rec['y'].astype(float); size = np.c_[rec['sx'], rec['sy'], rec['sz']]/1000
-yaw = rec['yaw']/65536*2*np.pi; U = np.c_[np.cos(yaw), np.sin(yaw)]; Nn = np.c_[np.sin(yaw), -np.cos(yaw)]; P = np.c_[E, N]
+def run(src):
+    rec, head = parts.read('shops', src); meta = np.load(WORK/'C6'/f'{src}.npz'); owner, tag = meta['owner'], np.array(TAGS)[meta['tag']]
+    assert len(rec) == len(owner), 'records and owners are from different runs'
+    names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); W = World(src); cx, cy, cz = parts.corner(src); row = head['tiles'][src]['row']
+    x = cx+rec['x']/head['xz']-head['pad']; z = cz+rec['z']/head['xz']-head['pad']; y = rec['y']/100-10
+    P = np.c_[x+ORIGIN[0], ORIGIN[1]-z]; yaw = rec['yaw']/65536*2*np.pi; N = np.c_[np.sin(yaw), -np.cos(yaw)]; U = np.c_[np.cos(yaw), np.sin(yaw)]
+    k = rec['kind']; a, b, u_, w_ = rec['a'].astype(float), rec['b'].astype(float), rec['u'].astype(float), rec['w'].astype(float)
+    letters = (k >= TEXT) & (k <= NUMBER)
+    wide = np.where(letters, a/100*w_/row, a*.05); high = np.where(letters, a/100, b*.02)
+    wide = np.where(k == NUMBER, a/100*head['digit']*b, wide)
+    deep = np.where(np.isin(k, [BOX, AWNING, STEPS, CAFE]), u_/100, np.where(letters, .0, .1))
+    z0 = np.where(np.isin(k, [AWNING, SHOPDOOR, MAIN, DOOR, STEPS, GARAGE, CAFE]), y, y-high/2); z1 = z0+high
+    out0 = np.where(np.isin(k, [BOX]), -deep/2, np.where(np.isin(k, [SHOPDOOR, MAIN, DOOR, GARAGE]), -.02, 0))
+    out1 = np.where(k == BOX, deep/2, np.where(np.isin(k, [SHOPDOOR, MAIN, DOOR, GARAGE]), .1, np.where(k == CAFE, deep/2, deep)))
+    out0 = np.where(k == CAFE, -deep/2, out0)
+    out0 = np.where(tag == 'letters', -.045, out0)                           # loose letters stand 4.5 cm off the wall
 
-# every drawn wall face with its own extent
-F = []
-for b in __import__('pickle').load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')):
-    for w, p, _, n in b['lod']['2.2']:
-        L = np.hypot(n[0], n[1])
-        if w and L > .9:
-            n2 = n[:2]/L; a = p[:, :2]@[-n2[1], n2[0]]; F.append((*n2, np.mean(p[:, :2]@n2), a.min(), a.max(), min(p[:, 2].min(), b['ground']-3), p[:, 2].max()))
-F = np.array(F)
-def gaps(q, y, n):
-    """Signed distance in front of every parallel wall face that reaches this spot."""
-    m = (F[:, :2]@n > .998); f = F[m]; a = f[:, 1]*-q[0]+f[:, 0]*q[1]
-    f = f[(a >= f[:, 3]-.06) & (a <= f[:, 4]+.06) & (y >= f[:, 5]-.05) & (y <= f[:, 6]+.05)]
-    return f[:, :2]@q-f[:, 2]
+    F = []
+    for bl in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')):
+        for wall, p, _, n in bl['lod']['2.2']:
+            L = np.hypot(n[0], n[1])
+            if wall and L > .9:
+                n2 = n[:2]/L; s = p[:, :2]@[-n2[1], n2[0]]; F.append((*n2, np.mean(p[:, :2]@n2), s.min(), s.max(), min(p[:, 2].min(), bl['ground']-3), p[:, 2].max()))
+    F = np.array(F)
+    Fn = F[:, :2]; ends = lambda s: np.multiply.outer(F[:, s], 1)[:, None]*np.c_[-Fn[:, 1], Fn[:, 0]]+F[:, 2, None]*Fn
+    ftree = shapely.STRtree(shapely.linestrings(np.stack([ends(3), ends(4)], 1)))
+    def on_wall(i):
+        """Is the part's back within 6 cm of one wall plane at both of its ends?"""
+        n, u = N[i], U[i]
+        for t in (-.42, .42):
+            q = P[i]+n*out0[i]+u*t*wide[i]; f = F[ftree.query(shapely.Point(q), predicate='dwithin', distance=.5)]; f = f[f[:, :2]@n > .998]; along = f[:, 1]*-q[0]+f[:, 0]*q[1]; yy = (z0[i]+z1[i])/2
+            g = f[(along >= f[:, 3]-.08) & (along <= f[:, 4]+.08) & (yy >= f[:, 5]-.05) & (yy <= f[:, 6]+.05)]
+            if not len(g) or np.abs(g[:, :2]@q-g[:, 2]).min() > .07: return False
+        return True
 
-floating = buried = road = low = 0; polys = []; i = 0; names_cut = []; worst = 0; clear_min = 9
-for s, d in enumerate(meta['placed']):
-    if d['cut']: names_cut.append((d['raw'], d['text']))
-    for tag in d['tags']:
-        r = rec[i]; sx, sy, sz = size[i]; u, n = U[i], Nn[i]; p = P[i]
-        kind = r['kind']; y0, y1 = (Y[i], Y[i]+sy) if kind == AWNING else (Y[i]-sy/2, Y[i]+sy/2)
-        back = p if kind == AWNING else p-n*sz/2
-        if tag in ('board', 'door', 'flat', 'menu', 'awning', 'canopy') or (tag == 'blade' and False):
-            for t in (-.48, 0, .48):
-                for yy in (y0+.02, y1-.02) if tag != 'awning' else (y1-.02,):
-                    g = gaps(back+u*t*sx, yy, n)
-                    if not len(g) or np.abs(g).min() > .05: floating += 1
-                    else: worst = max(worst, np.abs(g).min())
-                    front = back+u*t*sx+n*(sz+.02)
-                    if W.inside(front[None])[0] or ((g < -.05) & (g > -sz-.05)).any(): buried += 1
-        if tag == 'cafe': sx, sz, y0, y1 = 1.5, .85, Y[i], Y[i]+.95
-        o0, o1 = (0, sz) if kind == AWNING else (-sz/2, sz/2)
-        poly = shapely.Polygon([p-u*sx/2+n*o0, p+u*sx/2+n*o0, p+u*sx/2+n*o1, p-u*sx/2+n*o1])
-        if tag in ('board', 'valance', 'awning', 'canopy', 'blade', 'door', 'flat', 'menu', 'aboard', 'cafe'): polys.append((s, poly, y0, y1))
-        if tag in ('awning', 'canopy', 'valance', 'blade'):
-            road += bool(shapely.intersects(W.t.closed, poly))
-            under = W.height(shapely.get_coordinates(poly)[:4]).max(); clear_min = min(clear_min, y0-under); low += y0-under < 2.39
-        if tag in ('cafe', 'aboard'): road += bool(shapely.intersects(W.t.closed, poly))
-        i += 1
-assert i == len(rec)
-geo = np.array([x[1] for x in polys], object); tree = shapely.STRtree(geo); over = []
-for a, b in zip(*tree.query(geo, predicate='intersects')):
-    A, B = polys[a], polys[b]
-    if a < b and A[0] != B[0] and min(A[3], B[3])-max(A[2], B[2]) > .01 and A[1].intersection(B[1]).area > .003: over.append((A[0], B[0]))
-P_ = meta['placed']; named = [d for d in P_ if d['name']]; mv = np.array([d['moved'] for d in named])
-print(f"inventory {meta['shops']}, with a name {meta['named']}, placed {len(named)} ({100*len(named)/meta['named']:.1f}%), papered vacancies {len(P_)-len(named)}")
-print(f"left out: no street wall within 45 m {meta['lost']['no_wall']}, wall full {meta['lost']['full']}, corner clashes / low walls {meta['clashed']}")
-print(f"moved: median {np.median(mv):.1f} m, 95% {np.percentile(mv, 95):.1f} m, max {mv.max():.1f} m; on the address street {100*np.mean([d['street'] == d['faces'] for d in named]):.1f}%")
-print(f'floating > 5 cm: {floating} (worst gap {worst*100:.1f} cm), buried: {buried}, overlaps: {len(over)}, over a carriageway: {road}, overhangs under 2.4 m: {low} (lowest {clear_min:.2f})')
-print('styles', {k: sum(d['style'] == k for d in P_) for k in ('fascia', 'blade', 'awning', 'canopy', 'vacant')})
-print('names cut:', len(names_cut), names_cut)
-print('\nknown corners (name | address | wall faces):')
-shown = 0
-for c in CORNERS:
-    a, b = (x+(' mews' if x == '' else ' street') for x in c.split('/'))
-    ga = shapely.union_all(W.roads[W.names == a]); gb = shapely.union_all(W.roads[W.names == b])
-    if ga.is_empty or gb.is_empty: continue
-    x = ga.intersection(gb.buffer(2)).centroid
-    if x.is_empty or shown == 10: continue
-    near = sorted(named, key=lambda d: np.hypot(d['e']-x.x, d['n']-x.y))[:4]
-    if np.hypot(near[0]['e']-x.x, near[0]['n']-x.y) > 70: continue
-    shown += 1; print(f' {c}: ' + '; '.join(f"{d['name']} | {d['address']} | {d['faces']}" for d in near))
+    groups = {}
+    for i, o in enumerate(owner): groups.setdefault(int(o), []).append(i)
+    floating = []
+    for o, g in groups.items():
+        base = next((i for i in g if tag[i] != 'text'), g[0]); n, u = N[base], U[base]
+        g = [i for i in g if tag[i] != 'cafe']
+        if not g: continue
+        turned = np.abs(N[g]@n) < .5
+        du = np.where(turned, out1[g]-out0[g]+.02, wide[g]); d0 = np.where(turned, P[g]@n-wide[g]/2, P[g]@n+out0[g]); d1 = np.where(turned, P[g]@n+wide[g]/2, P[g]@n+out1[g])
+        lo = np.c_[P[g]@u-du/2, z0[g], d0]; hi = np.c_[P[g]@u+du/2, z1[g], d1]
+        held = np.array([abs(N[i]@n) > .99 and on_wall(i) for i in g])
+        touch = ((lo[:, None] <= hi[None]+.06) & (hi[:, None] >= lo[None]-.06)).all(2)          # records are good to 2.5 cm
+        for _ in range(8): held = held | (touch & held[None]).any(1)
+        floating += [g[j] for j in np.flatnonzero(~held)]
+
+    def poly(i, shrink=.0):
+        n, u, p = N[i], U[i], P[i]; w, o0, o1 = max(wide[i]-2*shrink, .01), out0[i]+shrink, out1[i]-shrink
+        if o1-o0 < .02: o0, o1 = o0-.01, o0+.01
+        return shapely.Polygon([p-u*w/2+n*o0, p+u*w/2+n*o0, p+u*w/2+n*o1, p-u*w/2+n*o1])
+    solid = [i for i in range(len(rec)) if tag[i] in SOLID]
+    geo = np.array([poly(i, .02) for i in solid], object); tree = shapely.STRtree(geo); over = []
+    for i, j in zip(*tree.query(geo, predicate='intersects')):
+        A, B = solid[i], solid[j]
+        if i < j and owner[A] != owner[B] and min(z1[A], z1[B])-max(z0[A], z0[B]) > .03 and geo[i].intersection(geo[j]).area > .004: over.append((A, B))
+
+    doors = np.flatnonzero(np.isin(tag, ['door', 'garage'])); g = np.maximum(W.ground(P[doors]+N[doors]*.1), W.ground(P[doors]+N[doors]*.38)); stairs = {int(owner[i]): i for i in np.flatnonzero(tag == 'steps')}
+    bad = []; road = []
+    for i, gg in zip(doors, g):
+        s = stairs.get(int(owner[i]))
+        if s is None:
+            if not -.04 <= y[i]-gg <= .2: bad.append((i, round(float(y[i]-gg), 3)))
+        else:
+            foot = W.ground((P[s]+N[s]*deep[s])[None])[0]
+            if abs(y[i]-(y[s]+high[s])) > .04 or y[s]-foot > .2 or y[i]-gg < -.04: bad.append((i, y[i]-(y[s]+high[s]), y[s]-foot, y[i]-gg))
+            if poly(s, .03).intersection(W.public).area > .03: road.append(s)
+    hang = [i for i in np.flatnonzero(np.isin(tag, ['awning', 'blade', 'canopy', 'valance'])) if z0[i]-W.ground(shapely.get_coordinates(poly(i))[:4]).max() < 2.2]
+
+    count = pd.Series(tag).value_counts().to_dict()
+    print(f'{src}: {len(rec)} parts {count}')
+    print('  models: ' + ', '.join(f'{n} {int((k == v).sum())}' for n, v in (('shop doors', SHOPDOOR), ('lobbies', MAIN), ('doors', DOOR), ('steps', STEPS), ('garages', GARAGE), ('cafe sets', CAFE), ('house numbers', NUMBER))))
+    shown = {int(o) for o in owner if o >= 0}
+    for role in ('shop', 'building'):
+        have = names.index[names.role == role]; n = sum(i in shown for i in have)
+        print(f'  {role} names shown {n} of {len(have)} ({100*n/max(len(have), 1):.1f}%)')
+    for what, lst in (('parts away from a wall', floating), ('overlapping signs or doors', over), ('doors off their pavement or steps', bad), ('steps on the sidewalk or road', road), ('overhangs under 2.2 m', hang)):
+        first = [(str(tag[e[0]]), P[e[0]].round(1).tolist(), *e[1:]) if isinstance(e, tuple) else (str(tag[e]), P[e].round(1).tolist()) for e in lst[:3]]
+        print(f'  {what}: {len(lst)}', first if lst else '')
+    f = OUT/'shops'; print(f'  bin {(f/f"{src}.bin").stat().st_size//1024} KB, atlas {(f/f"{src}.png").stat().st_size//1024} KB')
+    assert not (floating or over or bad or road), 'check failed'
+
+if __name__ == '__main__': run(sys.argv[1])

@@ -123,7 +123,7 @@ def items(t, d, fp, lidar, cycle_half):
     for p in xy(load('city_drinking_fountains')): add(14, 'drinking', p, reach=2)
     g = load('city_public_washrooms')
     for p, typ in zip(xy(g), g['type'].astype(str)):
-        if typ.endswith('APT'): add(10, 'washroom', p, reach=6)
+        if str(typ).endswith('APT'): add(10, 'washroom', p, reach=6)
     for p in xy(load('city_street_lighting_service_panels')): add(16, 'panel', p, reach=3)
     g = load('city_food_vendors')
     for p in xy(g[g.status.astype(str).eq('open')]): add(13, 'cart', p, 'away', reach=5)

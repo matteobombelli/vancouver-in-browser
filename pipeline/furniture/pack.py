@@ -38,6 +38,7 @@ class Tile:
 
 def toward(xy, lines, tree):
     """Nearest road for each point: (index, nearest point on it, distance)."""
+    if not len(lines): return np.zeros(len(xy), int), xy+[1., 0], np.full(len(xy), np.inf)
     p = shapely.points(xy); i = tree.nearest(p); sl = shapely.shortest_line(p, lines[i])
     near = shapely.get_coordinates(sl).reshape(-1, 2, 2)[:, 1]
     return i, near, np.hypot(*(near-xy).T)
@@ -187,16 +188,16 @@ def records(d, src):
     rec = np.zeros(len(d), REC)
     e0, n0 = parse(src)
     for k, v, scale in (('x', d.e.to_numpy()-(e0-PAD), SCALE), ('y', d.y.to_numpy()+10, SY), ('z', n0+SRC+PAD-d.n.to_numpy(), SCALE)):
-        q = np.round(v/scale); assert not len(q) or (q.min() >= 0 and q.max() < 65536), (k, q.min(), q.max()); rec[k] = q
+        q = np.round(v.astype(float)/scale); assert not len(q) or (q.min() >= 0 and q.max() < 65536), (k, q.min(), q.max()); rec[k] = q
     rec['kind'] = d.kind.map(KINDS.index); rec['heading'] = np.round(d.heading.to_numpy(float)/360*256).astype(int) % 256
     rec['height'] = np.clip(np.round(d.height/H), 0, 255); rec['seed'] = d.seed.to_numpy(float)
     return rec
 
 def run(src):
-    start = time.time(); t = Tile(src); d = items(t); n = len(d)
+    start = time.time(); t = Tile(src); d = items(t) if len(t.roads) else items(t).iloc[:0]; n = len(d)     # no roads: sea or forest
     if n: defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t)
     else: d = d.assign(e=0., n=0., heading=0., deck=np.nan, measured=False, y=0., arm=np.nan, re=np.nan, rn=np.nan, seed=0, height=0.)
-    d, e, names = extras.items(t, d, footprints(t), lidar, CYCLE)
+    d, e, names = extras.items(t, d, footprints(t), lidar, CYCLE) if len(t.roads) else (d, d, [])
     kinds = d.kind.value_counts().to_dict(); measured = int(d.measured.fillna(False).sum()) if len(d) else 0
     d = pd.concat([d, e], ignore_index=True)
     head = dict(scale=[SCALE, SY, SCALE], pad=PAD, units=dict(kind=KINDS, height=H, heading='256 steps, compass, direction the front or arm points',

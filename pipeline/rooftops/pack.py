@@ -1,5 +1,5 @@
 """Things on the roofs: units measured in the scan, parapets, a little invented filler. usage: python -m pipeline.rooftops.pack 490500_5458500"""
-import sys, time, base64, numpy as np, pandas as pd, shapely
+import sys, time, base64, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy import ndimage as ndi
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -223,6 +223,7 @@ def warning_lights(sc):
     return out
 
 def run(src):
+    if not len(gpd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet', columns=['bid', 'geometry'])): return print('no buildings')
     t0 = time.time(); lap = lambda n: print(f'{n} {time.time()-t0:.0f}s', flush=True)
     sc, parks, cars = decks.find(src); lap(f'roofs, {len(cars)} cars on car parks'); pts = sc.points(); lap(f'{len(pts)} high points')
     found, why = units(sc, without_cars(pts, cars)); lap(f'{len(found)} measured, rejected {why}')

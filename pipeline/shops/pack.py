@@ -1,339 +1,509 @@
-"""Shop signs, awnings and doors: python -m pipeline.shops.pack 490500_5458500
-Names and places are the City's storefront inventory (2026). Styles, colours, doors and furniture are INVENTED, seeded by store id."""
-import sys, json, re, time, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely
+"""Shop signs, building names, doors and entrances: python -m pipeline.shops.pack 490500_5458500
+Who is where and where the doors are: pipeline.names (data/work/names). Sign styles, colours, fonts and door designs are INVENTED, seeded by name and place.
+-> tiles/shops/SRC.bin (16 bytes a part, see REC), SRC.png (lettering), index.json; data/work/C6/SRC.npz says who owns which part (for check.py)."""
+import sys, os, re, time, zlib, pickle, numpy as np, pandas as pd, shapely
 from pipeline.common.grid import WORK, OUT, SRC, parse, world
-from pipeline.furniture.pack import Tile
+from pipeline.common import parts
+from pipeline.common.ground import height as bare
+from pipeline.streets.pack import Ground, vectors, surfaces
+from pipeline.buildings.pack import pavement
 from pipeline.shops import atlas
 
-YEAR = 2026
-BOX, AWNING, GLASS, TEXT, CAFE = range(5)
-REC = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('sx', '<u2'), ('sy', '<u2'), ('sz', '<u2'), ('yaw', '<u2'),
-                ('r', 'u1'), ('g', 'u1'), ('b', 'u1'), ('kind', 'u1'), ('glow', 'u1'), ('u', '<u2'), ('v', '<u2'), ('uw', '<u2'), ('vh', '<u2')])
-WHITE, CREAM, BLACK, STEEL, DARK, GLASSDARK = 0xf1efe8, 0xe9dfc4, 0x17181a, 0x9a9fa3, 0x26282a, 0x3b4c55
-# fascia / awning colours by category: (board, letters)
-PALETTE = {
-    'Food & Beverage': [(0x6e1f1c, CREAM), (0x1f3d2e, CREAM), (0x222326, WHITE), (CREAM, 0x3a1d12), (0x17304f, CREAM), (0xc9962c, BLACK), (0x8a3b1c, WHITE)],
-    'Service Commercial': [(0x17304f, WHITE), (0x2b2d30, WHITE), (WHITE, 0x17304f), (0x1d5b63, WHITE), (WHITE, 0x2b2d30), (0x4a5560, WHITE)],
-    'Comparison Goods': [(BLACK, WHITE), (WHITE, BLACK), (0x2b2d30, WHITE), (0xd8d3c8, 0x222222), (0x3a2e2a, CREAM)],
-    'Convenience Goods': [(0x1f6b3a, WHITE), (0xa82a22, WHITE), (0x1f4f9a, WHITE), (0xe4bd2a, BLACK), (WHITE, 0x9a231c)],
-    'Entertainment and Leisure': [(0x3b2352, WHITE), (BLACK, 0xf0d060), (0x6e1f1c, WHITE)],
-    'Automotive Goods & Services': [(0x1f4f9a, WHITE), (0xa82a22, WHITE), (BLACK, WHITE)],
-}
-HOURS = ['OPEN 9–6', 'OPEN 10–7', 'OPEN 11–9', 'MON–SAT 10–6', 'OPEN DAILY', '8 AM – 8 PM']
-BOARDS = ['MENU', 'COFFEE', 'LUNCH', 'OPEN']
-CAFEISH = re.compile(r'caf[eé]|coffee|bakery|bistro|gelato|tea\b|crepe|crêpe|starbucks|blenz|espresso|pizz|sandwich|deli\b|kitchen|restaurant|eatery|grill', re.I)
+BOX, AWNING, TEXT, TEXTLIT, TEXTLAMP, NUMBER, SHOPDOOR, MAIN, DOOR, STEPS, GARAGE, CAFE = range(12)
+TAGS = 'board letters awning valance blade arm lamp paper door number steps garage cafe text canopy'.split()
+SOLID = {'board', 'letters', 'awning', 'valance', 'blade', 'paper', 'door', 'canopy', 'garage'}
+REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('yaw', '<u2'), ('kind', 'u1'), ('col', 'u1'), ('a', 'u1'), ('b', 'u1'), ('u', '<u2'), ('w', '<u2')])
+XZ, PAD = 40., 60.                                    # units of x and z, and how far a tile's parts may reach beyond it
 
-def clean(name):
-    # the file holds some DOS code page bytes (é, ç) read as Windows ones
-    s = name.replace('‚', 'é').replace('‡', 'ç').replace("'", '’')
-    s = re.sub(r'#\s*\d+|\(No\.? ?\d+\)|\(\d{4}\)', '', s)
-    s = re.sub(r'[,\s]+(Ltd|Limited|Inc|Incorporated|Corp|Corporation|ULC|LLP)\b\.?', '', s, flags=re.I)
-    s = ' '.join(s.split()).strip(' ,-&')
-    if s.islower() or (s.isupper() and len(s) > 9): s = ' '.join(w.capitalize() for w in s.split())
-    return s
+WHITE, CREAM, BLACK, DARK, STEEL, GOLD, BRASS, BRONZE, SILVER, PAPER = 0xf1efe8, 0xe9dfc4, 0x17181a, 0x26282a, 0x9a9fa3, 0xd9b45a, 0xb99a5b, 0x3a2f26, 0xc9ccd0, 0xc9b896
+PALETTE = []
+def col(rgb):
+    if rgb not in PALETTE: PALETTE.append(rgb)
+    return PALETTE.index(rgb)
+for c in (WHITE, CREAM, BLACK, DARK, STEEL, GOLD, BRASS, BRONZE, SILVER, PAPER): col(c)
 
-def fit(text, width, tall, least=.27):
-    """Quad height for `text` on a board `width` wide, at most `tall`; words are dropped only if letters would get under ~14 cm."""
-    cut = False
-    while True:
-        h = min(tall, width/atlas.aspect(text))
-        if h >= least or ' ' not in text: return text, h, cut
-        text = text.rsplit(' ', 1)[0].rstrip(' ,-–&('); cut = True
+# kind -> (board and letter colours, fonts)
+LOOK = dict(
+    restaurant=([(0x8a1f1a, CREAM), (0x1f3d2e, CREAM), (0x222326, WHITE), (0xc9962c, BLACK), (0x17304f, CREAM), (CREAM, 0x7a1f14), (0x111111, GOLD)], 'serif slab script narrow type gill'),
+    noodle=([(0xb3231b, 0xffd23f), (0xf2b81f, 0x8f1511), (0x151515, 0xff5a36), (0xd9421c, WHITE), (WHITE, 0xc01f1f), (0x0f6e5a, 0xffe9a8)], 'round chalk slab narrow'),
+    cafe=([(0x3a2a20, CREAM), (CREAM, 0x3a1d12), (0x1f3d33, CREAM), (0x222222, WHITE), (0x8a5a34, WHITE), (0xdfd2bc, 0x2b2b2b)], 'script serif type futura gill'),
+    bar=([(0x111214, GOLD), (0x3b1420, CREAM), (0x14261f, GOLD), (0x222222, WHITE)], 'serif times narrow slab'),
+    bakery=([(CREAM, 0x6b3a1e), (0x6b3a1e, CREAM), (0xe8c9c0, 0x4a2a22), (0x2f4a5a, CREAM)], 'script type serif round'),
+    grocery=([(0x1f6b3a, WHITE), (0xa82a22, WHITE), (0xe4bd2a, BLACK), (WHITE, 0x1f6b3a), (0x2d5d2a, CREAM)], 'sans round narrow slab'),
+    pharmacy=([(WHITE, 0x1f5aa6), (0x1f6b4a, WHITE), (0x1f4f9a, WHITE), (WHITE, 0xb3231b)], 'sans gill'),
+    health=([(WHITE, 0x17506b), (0x1d5b63, WHITE), (0x2b4a63, WHITE), (WHITE, 0x2f6b4a), (0xe9ece8, 0x333a40)], 'sans gill futura'),
+    beauty=([(0x141414, WHITE), (WHITE, 0x222222), (0xe6cfc8, 0x3a2a2a), (0x2b2b2e, GOLD), (0x5b3a63, WHITE)], 'didot futura gill script'),
+    bank=([(0x0e2a4a, WHITE), (0x2b2d30, WHITE), (0x3a4248, WHITE), (WHITE, 0x0e2a4a)], 'sans gill'),
+    clothing=([(BLACK, WHITE), (WHITE, BLACK), (0x2b2d30, WHITE), (0xd8d3c8, 0x222222)], 'futura didot gill times sans'),
+    other=([(0x17304f, WHITE), (0x2b2d30, WHITE), (WHITE, 0x17304f), (BLACK, WHITE), (0x1d5b63, WHITE), (0xd8d3c8, 0x222222), (0x6e1f1c, CREAM), (0x3b2352, WHITE)], 'sans futura gill serif narrow slab'))
+for k, like in dict(sport='clothing', office='health', services='other', industry='other', auto='grocery', hotel='bar', culture='bar', school='health', worship='health', public='bank', apartment='bank').items():
+    LOOK[k] = LOOK[like]
+NOODLE = re.compile(r'pho\b|phở|ramen|noodle|sushi|izakaya|wok|thai|viet|szechuan|sichuan|dumpling|dim sum|bubble|boba|tea\b|taco|pizz|donair|shawarma|curry|burger|chicken|bbq|wonton|hot ?pot', re.I)
+# well-known chains: plain words in their usual colours, no logos
+CHAINS = [(k, b, i, f) for k, b, i, f in [
+    ('starbucks', 0x00623b, WHITE, 'sans'), ('tim hortons', 0xb01e2e, WHITE, 'serif'), ("mcdonald", 0xb5121b, 0xffc72c, 'round'), ('subway', 0x00803c, 0xffd200, 'narrow'), (r'^a&w\b', 0xe86a10, 0x4a2410, 'round'),
+    (r'\brbc\b|royal bank', 0x0051a5, WHITE, 'sans'), (r'^td\b', 0x00823c, WHITE, 'sans'), ('scotiabank', 0xd2001f, WHITE, 'sans'), (r'^bmo\b|bank of montreal', 0x0075be, WHITE, 'sans'), (r'^cibc\b', 0x8b1d41, WHITE, 'sans'),
+    ('national bank', 0xc8102e, WHITE, 'sans'), ('vancity', WHITE, 0xb5121b, 'gill'), ('london drugs', 0x0a3a82, WHITE, 'serif'), ('shoppers drug', WHITE, 0xd2001f, 'sans'), ('safeway', 0xc8102e, WHITE, 'sans'),
+    ('save-on', 0x007a43, 0xffe14d, 'round'), ('whole foods', 0x00543c, WHITE, 'gill'), (r'^iga\b', 0xc8102e, WHITE, 'sans'), ('no frills', 0xffd200, BLACK, 'sans'), (r'7-eleven', WHITE, 0x007a53, 'sans'),
+    ('dollarama', 0x00754a, 0xffd200, 'sans'), ('blenz', 0x2d1a12, WHITE, 'serif'), ('jj bean', 0x3a2418, CREAM, 'slab'), ('waves coffee', 0x123c5a, WHITE, 'gill'), ('freshslice', 0xd2231a, 0xffd200, 'round'),
+    ('telus', WHITE, 0x4b286d, 'round'), ('rogers', 0xc8102e, WHITE, 'sans'), (r'^bell\b', 0x0055a4, WHITE, 'sans'), (r'^fido\b', 0xffd200, BLACK, 'round'), ('lululemon', BLACK, WHITE, 'futura'),
+    ('bc liquor', WHITE, 0x7a1f2b, 'gill'), ('cactus club', 0x111111, WHITE, 'futura'), ('white spot', 0x0a5c36, WHITE, 'serif'), ('aritzia', WHITE, BLACK, 'gill'), ('canada post', WHITE, 0xc8102e, 'sans')]]
 
-WORD = {'W': 'West', 'E': 'East', 'ST': 'Street', 'AV': 'Avenue', 'AVE': 'Avenue', 'PL': 'Place', 'DR': 'Drive', 'DRIVE': 'Drive', 'BLVD': 'Boulevard', 'QUAY': 'Quay'}
-def street(address):
-    """'1000 W PENDER ST' -> ('west pender street', 1000)."""
-    m = re.match(r'\s*(\d+)\S*\s+(.*)', address or ''); num, rest = (int(m[1]), m[2]) if m else (0, address or '')
-    return ' '.join(WORD.get(w, w) for w in rest.upper().split()).lower(), num
+def rng_of(*a): return np.random.default_rng(zlib.crc32(repr(a).encode()))
+def glsl(a, b, c):
+    """facade.ts's hash(), in the same 32-bit floats."""
+    p = np.array([a, b, c], 'f4')*np.float32(.1031); p -= np.floor(p); p += (p*(p[::-1]+np.float32(31.32))).sum(dtype='f4'); v = (p[0]+p[1])*p[2]; return float(v-np.floor(v))
+def lum(rgb): return .3*(rgb >> 16)+.6*(rgb >> 8 & 255)+.1*(rgb & 255)
 
 class World:
     def __init__(s, src):
-        s.t = t = Tile(src); d = WORK/'G5'
-        s.fp = gpd.read_file(d/f'{src}_fp.gpkg'); built = pickle.load(open(d/f'{src}_built.pkl', 'rb'))
-        have = {b['bid'] for b in built}; s.fp = s.fp[s.fp.bid.isin(have)]
-        s.poly = s.fp.geometry.values; s.ptree = shapely.STRtree(s.poly)
-        style = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet'); s.style = dict(zip(style.bid, style['style']))
-        r = t.load('osm_roads'); r = r[r.name.notna() & ~r['class'].isin(['footway', 'cycleway', 'service', 'steps', 'path']) & ~r.is_tunnel.astype(str).eq('True')]
-        s.roads = r.geometry.values; s.names = r.name.str.lower().to_numpy(); s.rtree = shapely.STRtree(s.roads)
-        shapely.prepare(t.walk); shapely.prepare(t.closed)
-        s.faces = []                                  # every drawn wall standing on the ground: (bid, n, u, offset, s0, s1, base, top)
+        s.src = src; s.e0, s.n0 = parse(src); s.o = np.array([s.e0, s.n0]); load, r = vectors(src); _, s.closed, s.walk = surfaces(load, r)
+        s.G = Ground(src); s.H = bare(src); shapely.prepare(s.walk); shapely.prepare(s.closed)
+        s.public = shapely.union(s.walk, s.closed); shapely.prepare(s.public)
+        built = pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb'))
+        st = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').set_index('bid'); st = st[~st.index.duplicated()]
+        foot = pd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet', columns=['bid']); s.high = {}
+        hulls, faces = [], []                          # drawn walls: what facade.ts is given for each
         for b in built:
-            for w, p, _, n in b['lod']['2.2']:
+            bid = b['bid']; y = st.loc[bid] if bid in st.index else None
+            style = int(y['style']) if y is not None else 3; fh = min(round(float(y.floor_height)/.025), 255)*.025 if y is not None else 0
+            sides, high = pavement(b, s.H); s.high[bid] = high; wall = tuple(int(c) for c in y.wall_rgb) if y is not None else (190, 185, 175)
+            for k, (w, p, t, n) in enumerate(b['lod']['2.2']):
                 if not w: continue
                 L = np.hypot(n[0], n[1])
                 if L < .9: continue
-                n2 = np.array([n[0], n[1]])/L; u = np.array([-n2[1], n2[0]]); low = p[:, 2] < b['ground']+.6
+                n2 = np.array([n[0], n[1]])/L; u = np.array([-n2[1], n2[0]]); a = (p[:, :2]-s.o)@u; wide = a.max()-a.min()
+                v = p[:, 2]-b['ground']; low = v < .6
                 if not low.any() or low.all(): continue
-                a = p[:, :2]@u
-                s.faces.append((b['bid'], n2[0], n2[1], float(np.mean(p[:, :2]@n2)), a.min(), a.max(), b['ground'], p[~low, 2].min()))
+                if wide < 1.8 or v.max()-max(v.min(), 0) < 2.5: wide_ = 0
+                else: wide_ = wide
+                g = sides.get(k, (0., 0.))
+                if np.ptp(a[low]) < .3: continue
+                faces.append(dict(bid=bid, p=p[:, :2]-s.o, low=low, n=n2, u=u, off=float(np.mean((p[:, :2]-s.o)@n2)), a=float(a[low].min()), b=float(a[low].max()), x0=float(a.min()), base=b['ground'], top=float(p[~low, 2].min()),
+                                  wide=float(wide_), g=g, high=high, style=style, fh=fh, seed=bid % 251, wall=(wall[0] << 16) | (wall[1] << 8) | wall[2]))
+        s.faces = faces
+        import geopandas as gpd
+        fp = gpd.read_parquet(WORK/'G5'/f'{src}_around.parquet'); s.polys = fp.geometry.values; s.ptree = shapely.STRtree(s.polys)
+        s.cuts = [(shapely.LineString(s.o+np.multiply.outer([f['a']+.02, f['b']-.02], f['u'])+f['off']*f['n']), f['base']-3, f['top']) for f in faces if f['b']-f['a'] > .1]
+        s.ctree = shapely.STRtree([c[0] for c in s.cuts])
+        s.runs = s.join(); s.rtree = shapely.STRtree([r.seg for r in s.runs])
 
-    def height(s, xy):
-        """The drawn pavement under each point."""
-        xy = np.atleast_2d(xy); return s.t.G(xy)+.15*shapely.contains_xy(s.t.walk, *xy.T)
+    def buried(s, t):
+        """Does another drawn wall (a turret, a bay, a pier) stand through or in front of part of this?"""
+        r = t.r
+        for p in t.p:
+            if p['tag'] not in SOLID: continue
+            q, w, z, h = p['q'], p['w'], p['z'], p['h']; z0, z1 = (z, z+h) if p['kind'] in (AWNING, SHOPDOOR, MAIN, DOOR, GARAGE) else (z-h/2, z+h/2)
+            o1 = max(p['out']+(p['d']/2 if p['kind'] == BOX else .08), .45)
+            g = shapely.Polygon(r.xy(np.array([q-w/2+.06, q+w/2-.06, q+w/2-.06, q-w/2+.06]), np.array([.05, .05, o1, o1])))
+            for i in s.ctree.query(g, predicate='intersects'):
+                _, a, b = s.cuts[i]
+                if min(z1, b)-max(z0, a) > .05: return True
+        return False
+
+    def ground(s, xy):
+        """The drawn ground under each point, pavement included."""
+        xy = np.atleast_2d(xy); inx = (xy[:, 0] >= s.e0) & (xy[:, 0] <= s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] <= s.n0+SRC)
+        z = np.where(inx, s.G(xy), np.maximum(s.H(*xy.T), .45)); return z+.15*shapely.contains_xy(s.walk, *xy.T)
     def inside(s, xy):
         hit = np.zeros(len(xy), bool); hit[s.ptree.query(shapely.points(xy), predicate='within')[0]] = True; return hit
 
-    def walls(s):
-        """Faces of one building in one plane, joined; then only the stretches that are open to the pavement."""
+    def join(s):
+        """Faces of one building in one plane, joined into runs; `open` = the stretches with free air in front."""
         groups = {}
-        for f in s.faces: groups.setdefault((f[0], round(f[1], 2), round(f[2], 2)), []).append(f)
-        merged = []
-        for g in groups.values():
-            g.sort(key=lambda f: (round(f[3]/.08), f[4])); cur = None
-            for f in g:
-                if cur and abs(f[3]-cur[3]) < .025 and f[4] <= cur[5]+.05: cur[5] = max(cur[5], f[5]); cur[7] = min(cur[7], f[7])
-                else: cur = list(f); merged.append(cur)
+        for f in s.faces: groups.setdefault(f['bid'], []).append(f)
         runs = []
-        for bid, nx, ny, off, a, b, base, top in merged:
-            if b-a < 2.5: continue
-            n, u = np.array([nx, ny]), np.array([-ny, nx]); k = np.arange(a+.05, b, .25)
-            at = lambda out: k[:, None]*u+(off+out)*n
-            h = s.height(at(.5)); open_ = ~s.inside(at(.35)) & ~s.inside(at(1.2)) & ~shapely.contains_xy(s.t.closed, *at(.8).T) & (top-h > 3.1) & (h > base-2.5)
-            edges = np.flatnonzero(np.diff(np.r_[0, open_.astype(int), 0]))
-            for i, j in edges.reshape(-1, 2):
-                lo, hi = k[i]-.05, min(k[j-1]+.2, b)
-                if hi-lo >= 3.5: runs.append(dict(bid=bid, n=n, u=u, off=off, a=lo, b=hi, base=base, top=top, shops=[]))
-        for r in runs:                                # which street does it look at?
-            r['faces'] = None; p = lambda q: r['u']*q+r['off']*r['n']; q = (r['a']+r['b'])/2
-            ray = shapely.LineString([p(q)+r['n']*.5, p(q)+r['n']*45]); hits = s.rtree.query(ray, predicate='intersects')
-            if len(hits):
-                d = [shapely.distance(shapely.Point(p(q)), shapely.intersection(ray, s.roads[i])) for i in hits]; i = hits[int(np.argmin(d))]
-                if not s.inside(p(q)+r['n']*np.arange(1.5, min(min(d), 18), 1.5)[:, None]).any(): r['faces'] = s.names[i]
-            r['seg'] = shapely.LineString([p(r['a']), p(r['b'])])
-        return [r for r in runs if r['faces']]
+        for g in groups.values():                        # a face joins a run only if it lies in that run's plane to 3 cm
+            mine = []
+            for f in sorted(g, key=lambda f: f['a']-f['b']):
+                for r in mine:
+                    if f['n']@r.n < .999 or np.ptp(f['p']@r.n) > .06 or np.abs(f['p']@r.n-r.off).max() > .03: continue
+                    a = f['p']@r.u; lo, hi = a[f['low']].min(), a[f['low']].max()
+                    if lo > r.b+.06 or hi < r.a-.06: continue
+                    f.update(n=r.n, u=r.u, off=r.off, a=float(lo), b=float(hi), x0=float(a.min())); r.a = min(r.a, f['a']); r.b = max(r.b, f['b']); r.faces.append(f); break
+                else: mine.append(Run(f, s.o))
+            runs += mine
+        runs = [r for r in runs if r.b-r.a >= 1.2]
+        for r in runs:
+            k = np.arange(r.a+.05, r.b, .25)
+            free = ~s.inside(r.xy(k, .35)) & ~s.inside(r.xy(k, 1.0))
+            edges = np.flatnonzero(np.diff(np.r_[0, free.astype(int), 0]))
+            r.open = [(k[i]-.05, min(k[j-1]+.2, r.b)) for i, j in edges.reshape(-1, 2) if min(k[j-1]+.2, r.b)-k[i]+.05 >= 1.1]
+            r.seg = shapely.LineString(r.xy(np.array([r.a, r.b]), 0))
+        return [r for r in runs if r.open]
 
-def assign(shops, runs):
-    """Every shop to the nearest wall on its own street that still has room (4 m a shop)."""
-    tree = shapely.STRtree([r['seg'] for r in runs]); lost = dict(no_wall=0, full=0); todo = []
-    for x in shops:
-        near = tree.query(x['p'], predicate='dwithin', distance=45); here = set(s_bid(x['p']))
-        c = []
-        for i in near:
-            r = runs[i]; d = r['seg'].distance(x['p'])
-            c.append((d+(0 if r['faces'] == x['street'] else 22)+(0 if r['bid'] in here else 5), d, i))
-        x['cand'] = [(cost, i) for cost, d, i in sorted(c) if cost <= 55]
-        if x['cand']: todo.append(x)
-        else: lost['no_wall'] += 1
-    todo.sort(key=lambda x: (x['name'] is None, x['upper'], x['cand'][0][0], x['id']))
-    for x in todo:
-        for cost, i in x['cand']:
-            r = runs[i]
-            if cost <= x['cand'][0][0]+25 and len(r['shops']) < max(1, int((r['b']-r['a'])/4.2)): r['shops'].append(x); break
-        else: lost['full'] += 1
-    return lost
+    def snap(s, p, n, half):
+        """The drawn wall meant by a point on a footprint: -> (run, q, open stretch) or None."""
+        best = None
+        for i in s.rtree.query(shapely.Point(p), predicate='dwithin', distance=7):
+            r = s.runs[i]; dot = float(r.n@n)
+            if dot < .85: continue
+            q = float(r.u@(p-s.o)); perp = abs(float(r.n@(p-s.o))-r.off)
+            for a, b in r.open:
+                c = min(max(q, a+min(half, (b-a)/2)), b-min(half, (b-a)/2))
+                cost = perp+abs(c-q)*1.2+(1-dot)*10+(0 if b-a >= 2*half else 1)
+                if cost < 7 and (best is None or cost < best[0]): best = (cost, r, c, (a, b))
+        return best and best[1:]
 
-def layout(r):
-    """Stretches along one wall, in the order the shops really stand, without overlap."""
-    a, b = r['a']+.1, r['b']-.1
-    g = sorted(r['shops'], key=lambda x: (np.dot(x['xy'], r['u']), x['num']*np.sign(np.dot(x['xy'], r['u'])), x['id']))
-    w = min(12., (b-a)/len(g)); left = [min(max(np.dot(x['xy'], r['u'])-w/2, a), b-w) for x in g]
-    for i in range(1, len(g)): left[i] = max(left[i], left[i-1]+w)
-    end = b
-    for i in range(len(g)-1, -1, -1): left[i] = min(left[i], end-w); end = left[i]
-    for x, l in zip(g, left): yield x, l, l+w
+class Run:
+    def __init__(s, f, o): s.o = o; s.n, s.u, s.off, s.a, s.b, s.bid, s.faces, s.open = f['n'], f['u'], f['off'], f['a'], f['b'], f['bid'], [f], []
+    def xy(s, q, out=0.): return s.o+np.multiply.outer(q, s.u)+np.multiply.outer(np.broadcast_to(s.off+out, np.shape(q)), s.n)
+    def face(s, q): return min(s.faces, key=lambda f: max(f['a']-q, q-f['b'], 0)*1000-f['top'])
+    def top(s, a, b): return min(s.face(q)['top'] for q in np.linspace(a+.02, b-.02, 5))
+    def shop(s, q):
+        """The shop glass facade.ts paints at q: -> (its head, the head of a sill-less band above, or None where it paints none)."""
+        f = s.face(q)
+        if f['style'] > 4 or f['wide'] <= 0: return None
+        seed = f['seed']; r3 = glsl(seed, 19, 2); width = f['wide']; x = min(max(q-f['x0'], 0), width)
+        fh = {1: 3.8, 2: 3., 3: 3.8, 4: 3.4}.get(f['style'], 3.8)
+        if f['fh'] > 0: fh = min(max(f['fh'], 2.2), 8)
+        line = f['high']+4.6; B = width/max(1, np.floor(width/(3.6+1.6*r3)+.5)); g0, g1 = f['g']; fall = abs(g1-g0)*B/width*.5
+        foot = g0+(g1-g0)*min(max((np.floor(x/B)+.5)*B/width, 0), 1); below = max(0, np.floor((line-foot-4)/fh)); gtop = line-below*fh
+        top = min(99 if f['style'] <= 2 else foot+3.5, gtop-.9, f['top']-f['base']-.7)
+        return (f['base']+top) if top > foot+fall+1.5 else None
 
-class Shop:
-    """The parts of one shopfront on wall r, stretch a..b. Local frame: along the wall, up, out."""
-    def __init__(s, W, r, a, b):
-        s.W, s.r, s.a, s.b = W, r, a, b; s.parts = []
-        s.yaw = np.arctan2(r['n'][0], -r['n'][1])     # world yaw that turns +z onto the wall's normal
-    def xy(s, q, out=0.): return s.r['u']*q+(s.r['off']+out)*s.r['n']
-    def ground(s, a, b, out=(.05, .7, 1.4)):
-        h = s.W.height(np.array([s.xy(q, o) for q in np.linspace(a, b, 7) for o in out])); return h.min(), h.max()
-    def add(s, kind, q, y, out, sx, sy, sz, rgb, glow=0, text=None, tag='', turn=0.):
-        """y = height of the centre (CAFE: of the pavement); out = distance of the centre from the wall."""
-        s.parts.append(dict(kind=kind, q=q, y=y, out=out, sx=sx, sy=sy, sz=sz, rgb=rgb, glow=glow, text=text, tag=tag, turn=turn))
-    def text(s, t, q, y, out, h, rgb, glow=0, turn=0.):
-        s.add(TEXT, q, y, out, h*atlas.aspect(t), h, 0, rgb, glow, t, 'text', turn)
+class Thing:
+    """The parts of one sign or door on a run. q along the wall, z up (map height), out from the wall."""
+    def __init__(s, r, who): s.r, s.who, s.p = r, who, []
+    def add(s, kind, tag, q, z, out, w, h, d=0., c=0, u=0, v=0, text=None, turn=0.):
+        s.p.append(dict(kind=kind, tag=tag, q=q, z=z, out=out, w=w, h=h, d=d, c=col(c), u=u, v=v, text=text, turn=turn))
+    def box(s, tag, q, z, out0, out1, w, h, c, glow=0): s.add(BOX, tag, q, z, (out0+out1)/2, w, h, out1-out0, c, v=glow)
+    def text(s, t, font, q, z, out, h, c, lit=TEXT, tag='text', turn=0.): s.add(lit, tag, q, z, out, h*atlas.aspect(t, font), h, 0, c, text=(t, font), turn=turn)
+    def number(s, n, q, z, out, h, c, tag='number'):
+        if 0 < n < 65536: s.add(NUMBER, tag, q, z, out, h*atlas.DIGIT*len(str(n)), h, 0, c, u=n, v=len(str(n)))
 
-def style_of(W, x, r, rng):
-    cat, glass, brick = x['cat'], W.style.get(r['bid']) in (1, 2), W.style.get(r['bid']) == 4
-    p = dict(fascia=.68, blade=.12, awning=.12, canopy=.02)
-    if cat == 'Food & Beverage' or CAFEISH.search(x['name']): p.update(fascia=.42, blade=.1, awning=.46)
-    if brick: p['awning'] += .22; p['fascia'] -= .1
-    if glass: p.update(canopy=.5, awning=p['awning']*.35, fascia=p['fascia']*.6)
-    k = np.array(list(p.values())); return list(p)[rng.choice(len(k), p=k/k.sum())]
-
-def front(W, x, r, a, b, narrow=False):
-    """One shopfront. Returns (Shop, style, name cut)."""
-    rng = np.random.default_rng(x['id']); S = Shop(W, r, a, b); w = b-a
-    door = float(np.clip(np.dot(x['xy'], r['u']), a+.85, b-.85)) if w > 2 else (a+b)/2
-    g0, g1 = S.ground(door-.6, door+.6, (.05,))
-    if x['name'] is None:                             # papered window
-        q = (a+b)/2; w2 = min(w-.4, 3.2); lo, hi = S.ground(q-w2/2, q+w2/2, (.05,))
-        S.add(BOX, q, hi+1.35, .012, w2, 1.8, .024, 0xc9b896, tag='flat')
-        for k in np.arange(-w2/2+1.05, w2/2-.5, 1.05): S.add(BOX, q+k, hi+1.35, .027, .02, 1.8, .006, 0xa89572, tag='detail')
-        return S, 'vacant', False
-    kind = style_of(W, x, r, rng)
-    if narrow: kind = 'fascia'
-    board, ink = PALETTE.get(x['cat'], PALETTE['Service Commercial'])[rng.integers(len(PALETTE.get(x['cat'], PALETTE['Service Commercial'])))]
-    night = rng.choice(['box', 'lamps', 'off'], p=[.42, .25, .33])
-    lo, hi = S.ground(a, b); top = r['top']
-    name = x['name']; cut = False
-    if kind in ('awning', 'canopy'):                  # 2.4 m clear above the highest pavement under it
-        depth = float(rng.uniform(1.05, 1.4)); wide = min(w-.3, 9.); q = float(np.clip(door, a+.15+wide/2, b-.15-wide/2))
-        lo2, hi2 = S.ground(q-wide/2, q+wide/2, (.05, depth/2, depth+.1))
-        low = hi2+2.45; foot = S.ground(q-wide/2, q+wide/2, (depth,))
-        road = shapely.Polygon([S.xy(q-wide/2, 0), S.xy(q+wide/2, 0), S.xy(q+wide/2, depth+.15), S.xy(q-wide/2, depth+.15)])
-        if low+.95 > top-.05 or hi2-lo2 > .9 or shapely.intersects(W.t.closed, road): kind = 'fascia'
-    if kind == 'awning':
-        name, h, cut = fit(name, wide-.3, .46)
-        S.add(BOX, q, low+.16, depth-.015, wide, .32, .03, board, tag='valance')
-        S.add(AWNING, q, low+.32, 0, wide, .55, depth, board, int(rng.random() < .3), tag='awning')
-        S.text(name, q, low+.16, depth+.008, h, ink, 110 if night != 'off' else 0)
-        if night != 'off': S.add(BOX, q, low+.66, .05, wide*.85, .05, .07, 0xffe2ae, 110, tag='detail')
-    elif kind == 'canopy':
-        y = low+.3; name, h, cut = fit(name, wide-.3, .44)
-        S.add(GLASS, q, y, depth/2, wide, .05, depth, 0x9fc4cc, tag='canopy')
-        S.add(BOX, q, y-.1, depth, wide, .3, .05, DARK, tag='valance')
-        S.text(name, q, y-.1, depth+.032, h, WHITE, 170 if night != 'off' else 0)
-        for side in (-1, 1): S.add(BOX, q+side*(wide/2-.05), y-.04, depth/2, .05, .08, depth, STEEL, tag='arm')
-    elif kind == 'blade' and atlas.aspect(name)*.3 <= 1.25:
-        bw = float(np.clip(atlas.aspect(name)*.36+.1, .75, 1.3)); name, h, cut = fit(name, bw-.08, .42)
-        q = float(np.clip(door+(1. if door < (a+b)/2 else -1.), a+.3, b-.3)); y = max(S.ground(q-.1, q+.1, (.2, .9, 1.4))[1]+2.6, lo+2.9)
-        if y+.6 > top or bw+.2 > 1.6: kind = 'fascia'
-        else:
-            out = .12+bw/2
-            S.add(BOX, q, y+.26, out, .07, .52, bw, board, 120 if night == 'box' else 0, tag='blade')
-            S.add(BOX, q, y+.46, .07, .05, .05, .14, DARK, tag='arm')
-            for side in (-1, 1): S.text(name, q+side*.044, y+.26, out, h, ink, 190 if night != 'off' else 0, turn=side*np.pi/2)
-    elif kind == 'blade': kind = 'fascia'
-    if kind == 'fascia':
-        tall = float(rng.uniform(.52, .72)); name = x['name']
-        y0 = float(np.clip(r['base']+3.35-g1, 2.9, 3.35))+g1; y0 = max(y0, hi+2.6)
-        tall = min(tall, top-.06-y0)
-        if tall < .4: y0 = max(hi+2.45, top-.6); tall = min(.55, top-.04-y0)
-        if tall < .3: return None, 'low', False
-        name, h, cut = fit(name, min(w-.4, 8.)-.3, tall*.98)
-        wide = min(w-.3, max(h*atlas.aspect(name)+.7, min(w*.72, 7.)))
-        q = float(np.clip(door, a+.15+wide/2, b-.15-wide/2))
-        S.add(BOX, q, y0+tall/2, .035, wide, tall, .07, board, {'box': 90, 'lamps': 45, 'off': 0}[night], tag='board')
-        S.text(name, q, y0+tall/2, .074, h, ink, {'box': 200, 'lamps': 110, 'off': 0}[night])
-        if night == 'lamps' and y0+tall+.2 < top:
-            for k in np.linspace(-.3, .3, 2 if wide < 4 else 3):
-                S.add(BOX, q+k*wide, y0+tall+.1, .16, .04, .03, .26, DARK, tag='detail')
-                S.add(BOX, q+k*wide, y0+tall+.085, .3, .14, .07, .1, 0xffd9a0, 230, tag='detail')
-    # the door: a dark reveal, the leaf, a pull handle, hours on the glass
-    if w > 2.2:
-        S.add(BOX, door, g0+1.22, .014, 1.24, 2.5, .028, DARK, tag='door')
-        S.add(BOX, door, g0+1.17, .032, .96, 2.26, .008, GLASSDARK, 35 if night != 'off' else 0, tag='doorin')
-        S.add(BOX, door, g0+.2, .037, .96, .3, .006, DARK, tag='detail')                    # kick rail
-        S.add(BOX, door+.33, g0+1.1, .075, .035, .55, .03, STEEL, tag='detail')
-        for dy in (-.22, .22): S.add(BOX, door+.33, g0+1.1+dy, .05, .025, .025, .03, STEEL, tag='detail')
-        if rng.random() < .7: S.text(HOURS[rng.integers(len(HOURS))], door-.1, g0+1.5, .038, .14, WHITE)
-    if x['cat'] == 'Food & Beverage' or CAFEISH.search(x['name']):
-        room = W.clear(S, door)
-        side = 1 if b-door > door-a else -1
-        if rng.random() < .45:                        # menu box beside the door
-            q = door+side*.9
-            if a+.3 < q < b-.3: S.add(BOX, q, g0+1.45, .05, .42, .55, .08, DARK, tag='menu'); S.add(BOX, q, g0+1.45, .093, .34, .46, .006, CREAM, 60, tag='detail'); S.text('MENU', q, g0+1.6, .098, .2, BLACK)
-        if room >= 2.9 and rng.random() < .35:        # A-board, leaving 1.8 m to walk
-            q = door-side*1.0
-            if a+.3 < q < b-.3:
-                h0 = S.ground(q-.1, q+.1, (.6,))[0]
-                S.add(BOX, q, h0+.47, .55, .62, .9, .07, DARK, tag='aboard'); S.text(BOARDS[rng.integers(len(BOARDS))], q, h0+.66, .59, .24, CREAM)
-        if room >= 3.1 and rng.random() < .6:         # tables along the window
-            n = 0
-            for q in np.arange(door+side*2.1, b-.8 if side > 0 else a+.8, side*1.9):
-                if n == 3 or not a+.8 <= q <= b-.8: break
-                h0 = S.ground(q-.7, q+.7, (.3, 1.0)); n += 1
-                if h0[1]-h0[0] < .25: S.add(CAFE, float(q), float(h0[0]+h0[1])/2, .62, 1, 1, 1, [0x2f3234, 0x7b2b22, 0x3d5a45, 0xb8bcbf][rng.integers(4)], tag='cafe')
-    return S, kind, cut
-
-def footprint(S, p, wall=False):
-    """Plan outline of a part, and its height range."""
-    sx, sz = p['sx'], p['sz']
-    if p['kind'] == AWNING: q0, o0, o1, y0, y1 = sx, 0, sz, p['y'], p['y']+p['sy']
-    else:
-        q0 = sx; o0, o1 = p['out']-sz/2, p['out']+sz/2; y0, y1 = p['y']-p['sy']/2, p['y']+p['sy']/2
-    if p['kind'] == CAFE: q0, o0, o1, y0, y1 = 1.5, .2, 1.05, p['y'], p['y']+.95
-    return shapely.Polygon([S.xy(p['q']-q0/2, o0), S.xy(p['q']+q0/2, o0), S.xy(p['q']+q0/2, o1), S.xy(p['q']-q0/2, o1)]), y0, y1
-
-SOLID = {'board', 'valance', 'awning', 'canopy', 'blade', 'door', 'flat', 'menu', 'aboard', 'cafe'}
-def clashes(placed, S):
-    """Parts of S that run into another shop's."""
-    bad = []
-    for p in S.parts:
-        if p['tag'] not in SOLID: continue
-        g, y0, y1 = footprint(S, p)
-        if any(min(y1, b1)-max(y0, a1) > .01 and g.intersection(h).area > .003 for h, a1, b1 in placed.get_near(g)): bad.append(p)
-    return bad
+def extent(r, p):
+    """Plan outline and height range of a part."""
+    q, z, w, h, d, o = p['q'], p['z'], p['w'], p['h'], p['d'], p['out']; k = p['kind']
+    if k in (BOX,): o0, o1, z0, z1 = o-d/2, o+d/2, z-h/2, z+h/2
+    elif k == AWNING: o0, o1, z0, z1 = 0, d, z-.0, z+h
+    elif k in (SHOPDOOR, MAIN, DOOR, GARAGE): o0, o1, z0, z1 = -.02, .1, z, z+h
+    else: o0, o1, z0, z1 = o-.01, o+.01, z-h/2, z+h/2
+    if p['turn']: w, o0, o1 = .02, o-p['w']/2, o+p['w']/2
+    return shapely.Polygon(r.xy(np.array([q-w/2, q+w/2, q+w/2, q-w/2]), np.array([o0, o0, o1, o1]))), z0, z1
 
 class Placed:
     def __init__(s): s.cells = {}
     def keys(s, g):
-        x0, y0, x1, y1 = g.bounds; return [(i, j) for i in range(int(x0//20), int(x1//20)+1) for j in range(int(y0//20), int(y1//20)+1)]
-    def add(s, S):
-        for p in S.parts:
-            if p['tag'] in SOLID:
-                f = footprint(S, p)
-                for k in s.keys(f[0]): s.cells.setdefault(k, []).append(f)
-    def get_near(s, g): return [f for k in s.keys(g) for f in s.cells.get(k, [])]
+        x0, y0, x1, y1 = g.bounds; return [(i, j) for i in range(int(x0//16), int(x1//16)+1) for j in range(int(y0//16), int(y1//16)+1)]
+    def solid(s, t): return [extent(t.r, p) for p in t.p if p['tag'] in SOLID]
+    def free(s, t):
+        for g, z0, z1 in s.solid(t):
+            for k in s.keys(g):
+                for h, a, b in s.cells.get(k, []):
+                    if min(z1, b)-max(z0, a) > .01 and g.intersects(h) and g.intersection(h).area > .002: return False
+        return True
+    def add(s, t):
+        for f in s.solid(t):
+            for k in s.keys(f[0]): s.cells.setdefault(k, []).append(f)
 
-def clear(W, S, q):
-    """Pavement from the wall to the carriageway, at most 8 m."""
-    d = np.arange(.3, 8, .2); hit = shapely.contains_xy(W.t.closed, *np.array([S.xy(q, o) for o in d]).T)
-    return d[hit.argmax()] if hit.any() else 8.
-World.clear = clear
-s_bid = None
+def look(name, kind, rng):
+    for pat, board, ink, font in CHAINS:
+        if re.search(pat, name, re.I): return board, ink, font, True
+    key = 'noodle' if kind in ('restaurant', 'other', 'cafe') and NOODLE.search(name) else kind if kind in LOOK else 'other'
+    colours, fonts = LOOK[key]; board, ink = colours[rng.integers(len(colours))]; fonts = fonts.split()
+    return board, ink, fonts[rng.integers(len(fonts))], False
+
+def fit(text, font, wide, tall, least=.19):
+    """Quad height of `text` on `wide` metres, at most `tall`; trailing words go only if letters would get tiny."""
+    while True:
+        h = min(tall, wide/atlas.aspect(text, font))
+        if h >= least or ' ' not in text: return text, h
+        text = text.rsplit(' ', 1)[0].rstrip(' ,-–&(+')
+
+CAPS = {'futura', 'didot', 'narrow', 'times'}
+def sign(W, x, r, a, b, style, rng):
+    """One sign for shop row x on the wall stretch a..b of run r. -> Thing or None."""
+    t = Thing(r, x['who']); w = b-a; q = (a+b)/2; name = x['name']
+    board, ink, font, chain = x['look']
+    ks = np.linspace(a+.05, b-.05, max(3, int(w/1.2))); g = W.ground(np.r_[r.xy(ks, .05), r.xy(ks, 1.2)])
+    hi = g.max(); top = r.top(a, b)
+    if hi < r.face(q)['base']-2.5: return None
+    heads = [h for h in (r.shop(k) for k in ks) if h is not None]
+    head = max(heads) if heads else None
+    y0 = head+.1 if head is not None else hi+2.75      # bottom of the sign: just over the glass the shader paints
+    y0 = max(y0, hi+2.45)
+    night = x['night']; lit = {'box': TEXTLIT, 'lamps': TEXTLAMP, 'off': TEXT}[night]
+    text = name.upper() if font in CAPS and rng.random() < .8 else name
+    if style == 'awning':
+        depth = float(rng.uniform(.95, 1.35)); wide = min(w-.25, 9.)
+        if wide < 1.6: return None
+        low = max((head if head is not None else hi+2.9)-.42, hi+2.42)        # underside of the valance
+        if low+.95 > top-.03 or shapely.intersects(W.closed, shapely.LineString(r.xy(np.array([q-wide/2, q+wide/2]), depth+.2))): return None
+        text, h = fit(text, font, wide-.25, .44)
+        t.add(AWNING, 'awning', q, low+.32, 0, wide, .55, depth, board, v=int(rng.random() < .22 and not chain))
+        t.box('valance', q, low+.16, depth-.035, depth, wide, .32, board)
+        t.text(text, font, q, low+.16, depth+.01, max(h, .2), ink, lit)
+    elif style in ('fascia', 'letters'):
+        room = top-.04-y0
+        if room < .34:
+            y0 = max(hi+2.35, top-.62); room = top-.03-y0
+            if room < .26: return None
+        if style == 'fascia':
+            tall = min(float(rng.uniform(.56, .78)), room)
+            text, h = fit(text, font, min(w-.2, 8.)-.2, tall*.95)
+            if h*atlas.aspect(text, font) > w-.15: return None
+            wide = min(w-.15, max(h*atlas.aspect(text, font)+.5, min(w*float(rng.uniform(.7, .95)), 8.)))
+            t.box('board', q, y0+tall/2, -.02, .07, wide, tall, board, {'box': 45, 'lamps': 15, 'off': 0}[night])
+            t.text(text, font, q, y0+tall/2, .085, h, ink, lit)
+            if night == 'lamps' and y0+tall+.22 < top:
+                for k in np.linspace(-.3, .3, 2 if wide < 4 else 3):
+                    t.box('arm', q+k*wide, y0+tall+.11, -.02, .3, .05, .04, DARK)
+                    t.box('lamp', q+k*wide, y0+tall+.08, .24, .36, .16, .08, 0xffd9a0, 230)
+        else:                                          # loose letters on the wall itself
+            wall = r.face(q)['wall']; glassy = r.face(q)['style'] <= 2
+            ink2 = WHITE if glassy or lum(wall) < 135 else (board if lum(board) < 110 else BLACK)
+            if chain: ink2 = board if abs(lum(board)-lum(wall)) > 80 and not glassy else ink2
+            if font in ('didot', 'type'): font = 'gill'
+            text, h = fit(text, font, min(w-.2, 8.), min(float(rng.uniform(.6, .9)), room))
+            if h < .2 or h*atlas.aspect(text, font) > w-.1: return None
+            t.text(text, font, q, y0+h/2+.02, .045, h, ink2, lit, 'letters')
+    elif style == 'window':                            # lettering on the shop glass
+        if head is None: return None
+        text, h = fit(text, font, w-.5, .36, .2)
+        if h < .13 or h*atlas.aspect(text, font) > w-.3: return None
+        y = min(head, min(x_ for x_ in heads))-.32
+        if y-h/2 < hi+1.9: return None
+        t.text(text, font, q, y, .03, h, WHITE if rng.random() < .75 else GOLD, lit, 'letters')
+    elif style == 'plate':                             # a small name plate, for the narrowest places
+        wide = min(w-.1, 1.3)
+        if wide < .5: return None
+        text, h = fit(text, font, wide-.08, .26, .12); y = hi+2.0
+        if y+.3 > top: return None
+        t.box('board', q, y, -.02, .05, wide, .34, board); t.text(text, font, q, y, .062, min(h, .24), ink, lit)
+    return t
+
+def blade(W, x, r, a, b, rng):
+    board, ink, font, chain = x['look']; name = x['name']
+    bw = float(np.clip(atlas.aspect(name, font)*.3+.1, .6, 1.0)); name, h = fit(name, font, bw-.06, .36, .15)
+    if h*atlas.aspect(name, font) > bw: return None
+    q = a+.25 if rng.random() < .5 else b-.25; g = W.ground(r.xy(np.full(2, q), np.array([.1, 1.1]))).max()
+    y = g+2.7
+    if y+.3 > r.top(q-.2, q+.2): return None
+    if shapely.intersects_xy(W.closed, *r.xy(q, bw+.2)): return None
+    t = Thing(r, x['who']); out = .12+bw/2
+    t.box('arm', q, y+.2, -.02, .13, .05, .05, DARK)
+    t.box('blade', q, y, .12, .12+bw, .07, .5, board, 90 if x['night'] == 'box' else 0)
+    for side in (-1, 1): t.text(name, font, q+side*.045, y, out, h, ink, TEXTLIT if x['night'] != 'off' else TEXT, turn=side*np.pi/2)
+    return t
+
+PREFER = dict(bank=(.6, .4, 0), clothing=(.25, .65, .1), restaurant=(.42, .13, .45), cafe=(.35, .15, .5), bakery=(.4, .1, .5), beauty=(.5, .3, .2), health=(.6, .3, .1),
+              office=(.4, .6, 0), grocery=(.65, .05, .3), bar=(.45, .35, .2))
+def shop(W, x, placed, out):
+    s = x['row']; rng = rng_of(s['name'], round(s.x), round(s.y))
+    n = np.array([s.nx, s.ny]); p = np.array([s.x, s.y]); half = min(max(s.width, 1.6), 10)/2
+    hit = W.snap(p, n, half)
+    if not hit: return 'no wall'
+    r, c, (oa, ob) = hit; a, b = max(c-half, oa)+.08, min(c+half, ob)-.08
+    if b-a < .7: return 'no room'
+    if s.kind == 'vacant':
+        for w, q in [(w_, q_) for w_ in (min(b-a-.3, 3.2), 1.7, 1.0) for q_ in ((a+b)/2, a+w_/2+.05, b-w_/2-.05)]:
+            if w < .9 or w > b-a: continue
+            g = W.ground(r.xy(np.linspace(q-w/2, q+w/2, 5), .05)); lo = g.max()+.55; hh = min(1.9, r.top(q-w/2, q+w/2)-.1-lo)
+            if hh < .9: return 'low'
+            t = Thing(r, x['who']); t.box('paper', q, lo+hh/2, -.01, .035, w, hh, PAPER)
+            for k in np.arange(-w/2+1.05, w/2-.5, 1.05): t.box('text', q+k, lo+hh/2, .02, .045, .05, hh, 0xa89572)
+            t.box('text', q, lo+hh*.62, .03, .055, min(w-.1, .9), .34, WHITE); t.text('FOR LEASE', 'narrow', q, lo+hh*.62, .066, min(.26, (w-.2)/atlas.aspect('FOR LEASE', 'narrow')), 0xb3231b)
+            if placed.free(t) and not W.buried(t): placed.add(t); out.append((t, 'vacant')); return 'vacant'
+        return 'no room'
+    x['look'] = look(s['name'], s.kind, rng); x['name'] = s['name']; x['night'] = str(rng.choice(['box', 'lamps', 'off'], p=[.55, .2, .25]))
+    face = r.face((a+b)/2); style = face['style']
+    f, l, aw = PREFER.get(s.kind, (.5, .25, .25))
+    if style == 4: aw *= 1.8; l *= .7
+    if style in (1, 2): aw *= .4; l *= 1.8
+    if style >= 5: aw *= .3
+    k = np.array([f, l, aw]); order = list(rng.choice(['fascia', 'letters', 'awning'], 3, replace=False, p=(k+.02)/(k+.02).sum()))
+    w = b-a; trials = []
+    for st in order: trials += [(st, a, b)]
+    for st in ('fascia', 'letters'): trials += [(st, a+w*.15, b-w*.15), (st, a, a+w*.6), (st, b-w*.6, b)]
+    trials += [('window', a, b), ('window', a, a+w*.55), ('window', b-w*.55, b), ('plate', a, a+1.4), ('plate', b-1.4, b), ('plate', (a+b)/2-.7, (a+b)/2+.7), ('plate', a, b)]
+    for st, aa, bb in trials:
+        aa, bb = max(aa, a), min(bb, b)
+        if bb-aa < .7: continue
+        t = sign(W, x, r, aa, bb, st, rng)
+        if t and placed.free(t) and not W.buried(t): break
+    else: return 'no room'
+    placed.add(t); out.append((t, st))
+    if st in ('fascia', 'letters', 'awning') and rng.random() < (.22 if st != 'awning' else .08):
+        bt = blade(W, x, r, a, b, rng)
+        if bt and placed.free(bt) and not W.buried(bt): placed.add(bt); out.append((bt, 'blade'))
+    if s.kind in ('restaurant', 'cafe', 'bakery') and rng.random() < .3 and b-a > 4: cafe(W, x, r, a, b, rng, out)
+    return st
+
+def cafe(W, x, r, a, b, rng, out):
+    d = np.arange(.3, 5, .2); hit = shapely.contains_xy(W.closed, *r.xy(np.full(len(d), (a+b)/2), d).T)
+    if (d[hit.argmax()] if hit.any() else 5) < 3.1: return
+    t = Thing(r, x['who']); c = [0x2f3234, 0x7b2b22, 0x3d5a45, 0xb8bcbf][rng.integers(4)]
+    for q in (a+1.1, b-1.1)[:1+int(b-a > 6)]:
+        g = W.ground(r.xy(np.array([q-.7, q+.7, q-.7, q+.7]), np.array([.3, .3, 1., 1.])))
+        if np.ptp(g) < .2: t.add(CAFE, 'cafe', q, float(g.mean()), .65, 1.5, .95, .85, c)
+    if t.p: out.append((t, 'cafe'))
+
+# ---- doors
+DOORCOL = [0x6b2320, 0x1f3f5a, 0x2f4a35, 0x222326, 0xe8e4da, 0x7a5232, 0x9a2b23, 0x3b2a1f, 0x56616b, 0xc08a2e, 0x2b5f66, 0x4a2a45]
+def door(W, d, i, placed, out):
+    kind = d.kind; rng = rng_of('door', round(d.x*10), round(d.y*10)); n = np.array([d.nx, d.ny]); p = np.array([d.x, d.y])
+    if kind == 'main': w = float(np.clip(d.width if d.width > 2.4 else 2.4, 2.4, 5.))
+    elif kind == 'shop': w = 1.9 if d.width > 1.4 else 1.15
+    elif kind == 'garage': w = float(np.clip(d.width, 2.4, 5.))
+    else: w = 1.25
+    hit = W.snap(p, n, w/2+.05)
+    if not hit: return 'no wall'
+    r, c, (oa, ob) = hit
+    if ob-oa < w+.05:
+        w = ob-oa-.05
+        if w < dict(main=1.3, shop=.9, garage=1.9, home=.95, service=.95)[kind]: return 'narrow'
+    for dq in (0, w*.6, -w*.6, w*1.1, -w*1.1):
+        q = float(np.clip(c+dq, oa+w/2+.02, ob-w/2-.02))
+        t = build(W, d, r, q, w, i, rng)
+        if isinstance(t, str): return t
+        if placed.free(t) and not W.buried(t):
+            placed.add(t); out.append((t, kind)); return kind
+    return 'taken'
+
+def build(W, d, r, q, w, i, rng):
+    kind = d.kind; t = Thing(r, -1-i); num = int(d.number); face = r.face(q); wall = face['wall']
+    g = float(W.ground(r.xy(np.full(4, q), np.array([.05, .2, .3, .42]))).max()); top = r.top(q-w/2, q+w/2); room = top-g
+    if g < face['base']-2.5: return 'no wall'              # the scan's ground falls away below the foot of the drawn wall
+    sides = W.ground(r.xy(np.array([q-w/2, q+w/2]), .05))
+    if np.ptp(sides) > (.7 if kind == 'garage' else .45): sides = None      # steep: the skirt under each door hides the step in the ground
+    if room < 1.95: return 'low'
+    if kind == 'shop':
+        h = min(2.55, room-.04); double = w > 1.5
+        t.add(SHOPDOOR, 'door', q, g, 0, w, h, 0, [DARK, BRONZE, STEEL, 0x23382c, 0xd8d3c8][rng.integers(5)], u=(1 if double else 0) | 2, v=int(rng.integers(20, 60)))
+        if h > 2.3: t.number(num, q, g+h-.16, .082, .2, WHITE)
+    elif kind == 'main':
+        h = min(3.0, room-.05); side = w > 3.1; canopy = room > 3.0
+        frame = [DARK, BRONZE, SILVER, 0x2d3a42][rng.integers(4)]
+        depth = 1.35
+        while depth > .4 and shapely.intersects_xy(W.closed, *r.xy(q, depth+.2)): depth -= .35
+        under = W.ground(r.xy(np.array([q-w/2-.15, q+w/2+.15, q-w/2-.15, q+w/2+.15]), np.array([.05, .05, depth, depth])))
+        canopy = canopy and g+h-.12-under.max() >= 2.3
+        mask = (1 if side else 0) | (2 if canopy and h > 2.6 else 0) | 4
+        t.add(MAIN, 'door', q, g, 0, w, h, depth, frame, u=mask, v=int(rng.integers(60, 110)))
+        if mask & 2:                                   # the canopy, with the house number on its front
+            t.add(BOX, 'canopy', q, g+h+.06, depth/2-.01, w+.3, .36, depth+.02, frame)
+            t.number(num, q, g+h+.06, depth+.012, .46, BRASS if lum(frame) < 140 else BLACK)
+        elif num: t.number(num, q, g+h-.25, .085, .34, WHITE)
+    elif kind == 'garage':
+        h = min(2.25, room-.08)
+        t.add(GARAGE, 'garage', q, g, 0, w, h, 0, [0xdedbd2, 0x8d9296, 0x4a3a2c, 0x2e3236, 0xb8b0a0, 0x6d2f2a, 0x39503f][rng.integers(7)], u=1 | (2 if rng.random() < .3 else 0))
+    elif kind == 'service':
+        t.add(DOOR, 'door', q, g, 0, min(w, 1.1), min(2.25, room-.04), 0, 0x6c7175, u=(1 << 4) | (1 << 5), v=0)
+    else: return home(W, d, r, q, min(w, 1.15), t, num, g, top, wall, rng)
+    return t
+
+def home(W, d, r, q, w, t, num, g, top, wall, rng):
+    """Door at the floor the house's windows are counted from, with the steps that lead up to it on private ground."""
+    floor = r.face(q)['base']+W.high.get(r.bid, 0)+.3
+    out = np.arange(.15, 3.2, .15); pts = r.xy(np.full(len(out), q), out)
+    bad = shapely.contains_xy(W.public, *pts.T) | W.inside(pts) | shapely.contains_xy(W.public, *r.xy(np.full(len(out), q-w/2-.1), out).T) | shapely.contains_xy(W.public, *r.xy(np.full(len(out), q+w/2+.1), out).T)
+    free = float(out[bad.argmax()]-.15) if bad.any() else 3.
+    n, bottom, depth, foot = 0, g, 0., g
+    want = floor-g
+    if want > .1 and free >= .5:
+        n = int(np.clip(np.ceil(want/.19), 1, 6)); n = min(n, max(1, int((free-.25)/.23)))
+        depth = min(free, n*.27+.5)
+        foot = float(W.ground(r.xy(np.array([q]), depth))[0])
+        bottom = max(g, min(floor, foot+n*.2))
+        bottom = min(bottom, max(g, top-2.2))
+        n = int(np.clip(np.ceil((bottom-foot)/.2), 0, n));
+        if bottom-foot < .1: n, bottom, depth = 0, g, 0.
+    if n == 0: bottom = g
+    h = min(2.25, top-bottom-.04)
+    if h < 1.9: return 'low'
+    style = int(rng.integers(3)); porch = int(rng.integers(3)) if top-bottom > 2.75 else 2
+    mask = (1 << (style+1)) | (1 << 4) | (1 << 5) | (1 << (6+porch) if porch < 2 else 0)
+    t.add(DOOR, 'door', q, bottom, 0, w, h, 0, DOORCOL[rng.integers(len(DOORCOL))], u=mask, v=int(rng.random() < .8))
+    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0x6f5a45, 0xb4afa4][rng.integers(3)], v=1 << (n-1))
+    if num:                                            # beside the door, on whichever side the wall goes on
+        for at in (q+w/2+.34, q-w/2-.34):
+            if any(a+.3 <= at <= b-.3 for a, b in r.open): t.number(num, at, bottom+1.62, .03, .27, BLACK if lum(wall) > 120 else WHITE); break
+    return t
+
+# ---- building names
+def title(W, s, placed, out, mains, who):
+    n = np.array([s.nx, s.ny]); p = np.array([s.x, s.y]); rng = rng_of('b', s['name']); name = s['name']
+    hit = W.snap(p, n, 1.5)
+    if not hit: return 'no wall'
+    r, c, (oa, ob) = hit; face = r.face(c); wall = face['wall']
+    big = s.kind in ('hotel', 'school', 'culture', 'public', 'worship', 'health')
+    font = str(rng.choice({'hotel': ['didot', 'serif', 'futura', 'gill'], 'school': ['times', 'gill', 'sans'], 'culture': ['futura', 'gill', 'narrow'], 'apartment': ['serif', 'times', 'didot', 'gill', 'script']}.get(s.kind, ['gill', 'futura', 'sans', 'times'])))
+    ink = (BRASS if rng.random() < .5 else SILVER) if lum(wall) < 140 or face['style'] <= 2 else (BRONZE if rng.random() < .7 else BLACK)
+    text = name.upper() if font in ('futura', 'times', 'gill') and rng.random() < .7 else name
+    g = float(W.ground(r.xy(np.array([c]), .05))[0]); top = r.top(c-.5, c+.5)
+    door = mains.get(s.bid)
+    if door and door[0] is r: c = door[1]
+    tries = []
+    if big and top-g < 24: tries += [(top-.75, .9), (top-.6, .6)]
+    if big: tries += [(g+5.4, .8), (g+4.6, .55)]
+    tries += [(g+3.95, .42), (g+3.6, .34), (g+4.6, .42), (g+2.0, .24), (g+2.9, .26), (top-.3, .3)]
+    wide = min(ob-oa-.3, 12. if big else 7.)
+    for y, tall in tries:
+        text_, h = fit(text, font, wide, tall, .2)
+        W_ = h*atlas.aspect(text_, font)
+        if h < .13 or W_ > ob-oa-.15 or y+h/2 > top or y-h/2 < g+1.5: continue
+        for dq in (0, W_/2+1.6, -W_/2-1.6, W_, -W_):
+            q = float(np.clip(c+dq, oa+W_/2+.05, ob-W_/2-.05))
+            if y-h/2 < g+2.8 and door and door[0] is r and abs(q-door[1]) < (W_+door[2])/2: continue
+            gg = W.ground(r.xy(np.array([q-W_/2, q+W_/2]), .05)).max()
+            if y-h/2 < gg+1.4: continue
+            t = Thing(r, who); t.text(text_, font, q, y, .045, h, ink, TEXTLAMP, 'letters')
+            if placed.free(t) and not W.buried(t): placed.add(t); out.append((t, 'building')); return 'building'
+    return 'no room'
 
 def run(src):
-    global s_bid
     start = time.time(); W = World(src); e0, n0 = parse(src)
-    s_bid = lambda p: W.fp.bid.to_numpy()[W.ptree.query(p, predicate='dwithin', distance=.5)]
-    v = W.t.load('city_storefronts_inventory'); v = v[v.year_recorded.astype(int) == YEAR]
-    xy = shapely.get_coordinates(v.geometry); v = v[W.t.mine(xy)].sort_values('store_id'); xy = shapely.get_coordinates(v.geometry)
-    shops = []
-    for r, p in zip(v.itertuples(), xy):
-        st, num = street(r.address_above_door); unit = str(r.unit)
-        name = None if r.business_name.startswith('Vacant') else clean(r.business_name) or None
-        upper = bool(re.search(r'floor|^[2-9]\d\d$|^\d{4}$', unit))
-        shops.append(dict(id=int(r.store_id), name=name, raw=r.business_name, address=r.address_above_door, street=st, num=num, upper=upper,
-                          cat=r.general_business_category, xy=p, p=shapely.Point(p)))
-    runs = W.walls(); lost = assign(shops, runs)
-    placed = Placed(); done = []; dropped = 0
-    for r in runs:
-        if not r['shops']: continue
-        for x, a, b in layout(r):
-            S, kind, cut = front(W, x, r, a, b)
-            if S and clashes(placed, S):              # inside corners: go flat, then drop the loose things, then narrow the stretch
-                for aa, bb in ((a, b), (a+1, b-1), (a, (a+b)/2), ((a+b)/2, b)):
-                    S, kind, cut = front(W, x, r, aa, bb, narrow=True)
-                    if not S: break
-                    for p in clashes(placed, S):
-                        if p['tag'] not in ('board', 'flat'):
-                            tied = [p]+([q for q in S.parts if q['tag'] in ('doorin',) or (q['tag'] in ('detail', 'text') and abs(q['q']-p['q']) < p['sx']/2 and abs(q['y']-p['y']) < p['sy']/2)] if p['tag'] in ('door', 'menu', 'aboard') else [])
-                            S.parts = [q for q in S.parts if q not in tied]
-                    if not clashes(placed, S): break
-                else: S = None
-            if not S: dropped += x['name'] is not None; continue
-            placed.add(S)
-            main = next((p for p in S.parts if p['tag'] in ('board', 'valance', 'blade', 'flat')), None)
-            moved = float(np.hypot(*(S.xy(main['q'])-x['xy'])))
-            done.append(dict(id=x['id'], name=x['name'], raw=x['raw'], address=x['address'], street=x['street'], faces=r['faces'], style=kind, cut=cut,
-                             moved=moved, bid=int(r['bid']), e=float(S.xy(main['q'])[0]), n=float(S.xy(main['q'])[1]), y=float(main['y']),
-                             nx=float(r['n'][0]), ny=float(r['n'][1]), shop=S, text=next((p['text'] for p in S.parts if p['kind'] == TEXT and p['text'] not in HOURS+BOARDS), None)))
-    out = OUT/'shops'; out.mkdir(parents=True, exist_ok=True)
-    texts = [p['text'] for d in done for p in d['shop'].parts if p['text']]
-    rect, size, row = atlas.build(texts, out/f'{src}.png')
-    rec = []
-    for d in done:
-        S = d.pop('shop'); d['tags'] = [p['tag'] for p in S.parts]
-        for p in S.parts:
-            c = S.xy(p['q'], p['out']); y = p['y']
-            r = np.zeros(1, REC)[0]; r['x'], r['y'], r['z'] = world(c[0], c[1], y)
-            r['sx'], r['sy'], r['sz'] = (round(min(p[k], 65)*1000) for k in ('sx', 'sy', 'sz'))
-            r['yaw'] = round((S.yaw+p['turn'])/(2*np.pi)*65536) % 65536
-            r['r'], r['g'], r['b'] = p['rgb'] >> 16, p['rgb'] >> 8 & 255, p['rgb'] & 255; r['kind'] = p['kind']; r['glow'] = p['glow']
-            if p['text']: r['u'], r['v'], r['uw'], r['vh'] = rect[p['text']]
-            rec.append(r)
-    rec = np.array(rec, REC); (out/f'{src}.bin').write_bytes(rec.tobytes())
-    json.dump(dict(stride=REC.itemsize, cap=atlas.CAP, tiles=sorted(f.stem for f in out.glob('*.bin'))), open(out/'shops.json', 'w'))
-    work = WORK/'S11'; work.mkdir(parents=True, exist_ok=True)
-    named = sum(x['name'] is not None for x in shops)
-    meta = dict(src=src, shops=len(shops), named=named, lost=lost, clashed=dropped, parts=len(rec), row=row, atlas=size)
-    json.dump(dict(meta, placed=done), open(work/f'{src}.json', 'w'))
-    print(meta, 'placed named', sum(d['name'] is not None for d in done), f'walls {len(runs)} in {time.time()-start:.0f}s')
-    print({f.name: f.stat().st_size for f in out.glob('*')})
+    names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); doors = pd.read_parquet(WORK/'names'/f'{src}_doors.parquet')
+    PALETTE_START = len(PALETTE)
+    placed = Placed(); things = []; stats = {}
+    count = lambda k: stats.__setitem__(k, stats.get(k, 0)+1)
+    # entrances first: signs keep clear of them
+    order = doors.kind.map(dict(main=0, shop=1, home=2, service=3, garage=4)).to_numpy()
+    mains = {}
+    for i in np.lexsort((doors.x, order)):
+        d = doors.iloc[i]; res = door(W, d, int(i), placed, things); count('door:'+res)
+        if res == 'main': t = things[-1][0]; mains[d.bid] = (t.r, t.p[0]['q'], t.p[0]['w'])
+    shops = names[names.role == 'shop']
+    for i in shops.assign(v=shops.kind == 'vacant').sort_values(['v', 'score', 'name', 'x'], ascending=[True, False, True, True]).index:
+        s = names.loc[i]; res = shop(W, dict(row=s, who=int(i)), placed, things); count(('shop:' if s.kind != 'vacant' else 'vacant:')+res)
+    for i in names.index[names.role == 'building']:
+        count('building:'+title(W, names.loc[i], placed, things, mains, int(i)))
 
+    keys = [p['text'] for t, _ in things for p in t.p if p['text']]
+    tiles = OUT/'shops'; tiles.mkdir(parents=True, exist_ok=True)
+    tmp = tiles/f'.{src}.{os.getpid()}.png'; rect, row, size = atlas.build(keys, tmp); os.replace(tmp, tiles/f'{src}.png')
+    cx, cy, cz = parts.corner(src)
+    n = sum(len(t.p) for t, _ in things); rec = np.zeros(n, REC); owner = np.zeros(n, 'i4'); tag = np.zeros(n, 'u1'); i = 0
+    for t, _ in things:
+        yaw = np.arctan2(t.r.n[0], -t.r.n[1])
+        for p in t.p:
+            c = t.r.xy(p['q'], p['out']); x, y, z = world(c[0], c[1], p['z']); v = rec[i]
+            v['x'], v['y'], v['z'] = np.clip([round((x-cx+PAD)*XZ), round((y+10)*100), round((z-cz+PAD)*XZ)], 0, 65535)
+            v['yaw'] = round((yaw+p['turn'])/(2*np.pi)*65536) % 65536; k = p['kind']; v['kind'] = k; v['col'] = p['c']
+            if p['text']:
+                x_, l, w_ = rect[p['text']]; v['a'] = min(round(p['h']*100), 255); v['b'] = l; v['u'] = x_; v['w'] = w_
+            elif k == NUMBER: v['a'] = round(p['h']*100); v['b'] = p['v']; v['u'] = p['u']
+            else:
+                v['a'] = np.clip(round(p['w']/.05), 1, 255); v['b'] = np.clip(round(p['h']/.02), 1, 255)
+                v['u'] = round(p['d']*100) if k in (BOX, AWNING, STEPS, CAFE) else p['u']
+                if k == MAIN: v['u'] = p['u']
+                v['w'] = p['v']
+            owner[i] = t.who; tag[i] = TAGS.index(p['tag']); i += 1
+    # the palette is the same for every tile: all colours are named above, in this file
+    head = dict(colours=ALL, xz=XZ, pad=PAD, digit=atlas.DIGIT, cap=atlas.CAP)
+    remap = np.array([ALL.index(c) for c in PALETTE], 'u1'); rec['col'] = remap[rec['col']]
+    size_bin = parts.publish('shops', src, rec, head, dict(row=row, w=size[0], h=size[1]))
+    work = WORK/'C6'; work.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(work/f'{src}.npz', owner=owner, tag=tag)
+    pd.Series(stats).to_json(work/f'{src}.json')
+    group = {}
+    for k, v_ in stats.items(): group.setdefault(k.split(':')[0], {})[k.split(':')[1]] = v_
+    for k, v_ in group.items(): print(k, v_)
+    print(f"{src}: {n} parts, {size_bin//1024} KB records, atlas {size[0]}x{size[1]} (row {row}) {(tiles/f'{src}.png').stat().st_size//1024} KB, {len(set(keys))} texts, {time.time()-start:.0f} s")
+
+ALL = sorted({WHITE, CREAM, BLACK, DARK, STEEL, GOLD, BRASS, BRONZE, SILVER, PAPER, 0xffd9a0, 0xa89572, 0xb3231b, 0x23382c, 0xd8d3c8, 0x2d3a42, 0x6c7175,
+              0xdedbd2, 0x8d9296, 0x4a3a2c, 0x2e3236, 0xb8b0a0, 0x6d2f2a, 0x39503f, 0x8d8a83, 0x6f5a45, 0xb4afa4, 0x2f3234, 0x7b2b22, 0x3d5a45, 0xb8bcbf, *DOORCOL,
+              *(c for cols, _ in LOOK.values() for pair in cols for c in pair), *(c for _, b, i, _ in CHAINS for c in (b, i))})
+assert len(ALL) <= 256
 if __name__ == '__main__': run(sys.argv[1])

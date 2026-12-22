@@ -32,7 +32,7 @@ class Scene:
         r = pd.concat([r, rail.assign(**{'class': 'rail'})])
         s.marked = r[r.is_bridge.astype(str).eq('True') | (r.lv > 0)]; s.ground = r[~r.index.isin(s.marked.index) | (r.lv == 0) & ~r.is_bridge.astype(str).eq('True')]
         g = s.ground[~s.ground['class'].isin(FOOT)]
-        s.below = shapely.union_all(shapely.buffer(g.geometry.values, g['class'].map(WIDTH).values/2))          # carriageways and tracks a pier must avoid
+        s.below = shapely.union_all(shapely.buffer(g.geometry.values, g['class'].map(WIDTH).to_numpy(float)/2))          # carriageways and tracks a pier must avoid
         fp = outlines(src); fp = fp[fp.intersects(box)]
         s.fp = shapely.union_all(shapely.transform(fp.geometry.values, lambda p: p-[s.e0, s.n0])); shapely.prepare(s.fp)
         inf = load('osm_infrastructure'); inf = inf[inf['class'].isin(['bridge', 'viaduct'])]; tag = inf.source_tags.fillna('').astype(str)
@@ -205,5 +205,5 @@ def decks(S):
     own = [o['line'] for o in done if not o['marked']]
     if own:                                                     # the road a raised deck was found along is the deck, not a road under it
         g = S.ground[~S.ground['class'].isin(FOOT)]; rest = shapely.difference(g.geometry.values, shapely.union_all(own).buffer(4))
-        S.below = shapely.union_all(shapely.buffer(rest, g['class'].map(WIDTH).values/2))
+        S.below = shapely.union_all(shapely.buffer(rest, g['class'].map(WIDTH).to_numpy(float)/2))
     return done
