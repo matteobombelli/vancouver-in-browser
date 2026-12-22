@@ -108,10 +108,13 @@ def build(name):
     start = time.time()
     t, d = detect(name)
     t = t[t.why == 'tree'].drop(columns=['why', 'row', 'col']).reset_index(drop=True)
+    # tower edges and balconies look like 30-60 m poles 2 m wide hugging a building; real tall trees are wider or stand clear of walls
+    near = gpd.GeoSeries.from_xy(t.e, t.n).sindex.query(d['fp'].geometry.buffer(7).values, predicate='intersects')[1]
+    slim = (t.height > 20) & (t.height/t.radius > 8) & t.index.isin(near); t = t[~slim].reset_index(drop=True)
     found = len(t)
     t, stats = join(t, d, *records(name))
     PARTS.mkdir(parents=True, exist_ok=True); t.to_parquet(PARTS/f'{name}.parquet')
-    print(dict(tile=name, detected=found, **stats, out=len(t), seconds=round(time.time()-start)))
+    print(dict(tile=name, tower_edges_dropped=int(slim.sum()), detected=found, **stats, out=len(t), seconds=round(time.time()-start)))
 
 if __name__ == '__main__':
     build(sys.argv[1]); merge()

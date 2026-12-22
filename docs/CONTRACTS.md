@@ -35,6 +35,9 @@ Read this whole page before writing code. If your job seems to need a change her
 ## Viewer layers
 One file `viewer/src/layers/<name>.ts` per layer, default-exporting a `LayerFactory` (`viewer/src/core/types.ts`). It's picked up automatically. Layers never import each other. Stream tiles with `streamTiles` from `core/tileset.ts`. WebGL2, three.js 0.188. Prefer `onBeforeCompile` on a standard material over a custom shader, so lights, shadows and fog keep working. Run `cd viewer && npx tsc --noEmit` before finishing.
 
+## Landmarks
+One folder per landmark, `landmarks/<slug>/`: `build.py` (pure code geometry, no downloaded models), and `landmark.json` = `{"name", "e", "n", "size" (metres across), "replaces": [Overture building ids left out of the generic tiles]}`. `build.py` writes `viewer/public/tiles/landmarks/<slug>.glb` with `glb()` from `pipeline/common/tiles.py` (tile name = the 500 m leaf that contains it, vertex colours in `COLOR_0`, several materials allowed), then runs `python -m pipeline.common.landmarks`. The LiDAR decides every height and position; your knowledge of the building decides shape and material. Limit 25,000 triangles and 300 KB. No logos, signs, artworks or lettering.
+
 ## Screenshots
 `node viewer/tools/shot.mjs OUT.png --at E,N,height,heading,pitch [--only terrain,buildings,yourlayer]`
 
