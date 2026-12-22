@@ -1,12 +1,13 @@
 """Flat iron in the ground (manholes, drains, valve lids, junction boxes, vaults, asphalt patches).
-usage: python -m pipeline.covers.pack 490500_5458500 [...]   Each tile becomes data/work/S6/parts/SRC.npy; all are merged into covers.bin."""
-import sys, json, time, numpy as np, geopandas as gpd, shapely
+usage: python -m pipeline.covers.pack SRC [...]   Publishes viewer/public/tiles/covers/SRC.bin; positions are steps of SCALE from parts.corner(SRC)."""
+import sys, time, numpy as np, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
+from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints as outlines
-from pipeline.common.grid import WORK, OUT, SRC, SLICE, parse, world
+from pipeline.common.grid import WORK, SRC, parse, world
 from pipeline.streets.pack import Ground, vectors, surfaces, polygons, parts, drape, MAIN, HALF, U
 
-ORIGIN, SCALE = (-7600, -10, -6800), 0.002
+SCALE = 0.002
 KINDS = ['manhole', 'manhole_square', 'drain', 'valve', 'box_concrete', 'box_steel', 'vault', 'patch']
 ROUND = [0, 3]
 # drawn size (across, along), collar included
@@ -15,7 +16,6 @@ SIZE = {'manhole': (1.04, 1.04), 'manhole_square': (.98, .98), 'drain': (.5, .66
 SEWER = ['Storm', 'Sanitary', 'Combined']                            # low bits of `type`; bit 7 = lies on a sidewalk
 REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('sx', 'i1'), ('sn', 'i1'), ('heading', '<u2'),
                 ('kind', 'u1'), ('type', 'u1'), ('w', 'u1'), ('l', 'u1'), ('seed', 'u1')])
-PARTS = WORK/'S6/parts'
 REACH = 3.0                                                          # a catch basin this close to a kerb belongs on it
 
 class Surface:
@@ -23,7 +23,9 @@ class Surface:
     def __init__(s, G, walk, fill):
         edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); s.G = G; s.layers = []
         for geom, lift, tol in ((fill, .012, .008), (walk, .15, .03)):    # the later one wins
-            T = drape(G, geom.intersection(edge), tol)
+            part = geom.intersection(edge)
+            if part.area < 1: continue
+            T = drape(G, part, tol)
             s.layers.append((T, G(T.reshape(-1, 2)).reshape(-1, 3)+lift, shapely.STRtree(shapely.polygons(T))))
     def __call__(s, xy):
         h = s.G(xy)
@@ -43,18 +45,18 @@ class Tile:
         a = s.load('osm_roads'); a = a[~a.is_tunnel.astype(str).eq('True') & ~a.is_under_construction.astype(str).eq('True')]
         a = a[a['class'].isin([*HALF, 'service'])]; s.roads = a.reset_index(drop=True)
         bridge = a[a.is_bridge.astype(str).eq('True')]
-        s.deck = U(shapely.buffer(bridge.geometry.values, bridge['class'].map(HALF).fillna(3).to_numpy()))
+        s.deck = U(shapely.buffer(bridge.geometry.values, bridge['class'].map(HALF).fillna(3).to_numpy(float)))
         # kerb = sidewalk outline that borders the carriageway, as short segments
         seg = np.concatenate([np.stack([c[:-1], c[1:]], 1) for p in polygons(s.walk) for ring in [p.exterior, *p.interiors]
-                              for c in [shapely.get_coordinates(shapely.segmentize(ring, 2.))]])
+                              for c in [shapely.get_coordinates(shapely.segmentize(ring, 2.))]] or [np.zeros((0, 2, 2))])
         near = s.closed.buffer(.25, quad_segs=2); shapely.prepare(near)
         d = seg[:, 1]-seg[:, 0]; L = np.hypot(*d.T); seg = seg[(L > .05) & shapely.contains_xy(near, *seg.mean(1).T)]
         s.seg = seg; s.kerbs = shapely.linestrings(seg); s.kerbtree = shapely.STRtree(s.kerbs)
         s.edge = U([p.boundary for p in polygons(s.walk)]); s.edgetree = shapely.STRtree([shapely.LineString(c[k:k+2]) for c in map(shapely.get_coordinates, parts(s.edge)) for k in range(len(c)-1)])
         shapely.prepare(s.walk); shapely.prepare(s.closed); shapely.prepare(s.deck)
-        fp = outlines(src)
+        built = (WORK/'G5'/f'{src}_buildings.parquet').exists(); fp = outlines(src).geometry.values if built else []      # not built: no buildings
         water = s.load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
-        s.solid = shapely.STRtree([*polygons(fp.geometry.values), *polygons(water.geometry.values)])
+        s.solid = shapely.STRtree([*polygons(fp), *polygons(water.geometry.values)])
     def mine(s, xy): return (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC)
     def points(s, name):
         g = s.load(name); xy = shapely.get_coordinates(g.geometry); m = s.mine(xy); return xy[m], g[m]
@@ -174,30 +176,32 @@ def fit(t, d):
     res = h-(off*slope[:, None]).sum(2); y = res.max(1); flat = (np.ptp(res, axis=1) < .024) & (np.abs(c[:, :2]).max(1) < .6)
     return y, slope, flat
 
-def run(src):
-    start = time.time(); t = Tile(src); cand = items(t); kept, why = settle(t, cand); d = kept+patches(t, kept)
-    y, slope, flat = fit(t, d); why['uneven'] = int((~flat).sum()); d = [i for i, k in zip(d, flat) if k]; y, slope = y[flat], slope[flat]
-    xy = np.array([i['xy'] for i in d]); rec = np.zeros(len(d), REC); walk = shapely.contains_xy(t.walk, *xy.T)
-    for k, v, o in zip('xyz', world(xy[:, 0], xy[:, 1], y), ORIGIN): rec[k] = np.round((v-o)/SCALE)
-    rec['sx'], rec['sn'] = np.round(slope*200).astype(int).T
-    rec['heading'] = np.round(np.array([i['heading'] for i in d])/360*65536).astype(int) % 65536
-    rec['kind'] = [KINDS.index(i['kind']) for i in d]; rec['type'] = np.array([i['type'] for i in d])+128*walk
-    for k in 'wl': rec[k] = np.floor(np.array([i[k] for i in d])*50+1e-6)
-    rec['seed'] = (xy[:, 0]*73+xy[:, 1]*151).astype(np.int64) % 256
-    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', rec)
-    n = lambda l: {k: sum(i['kind'] == k for i in l) for k in KINDS}
-    print(src, 'candidates', n(cand), '\nkept', len(d), n(d), '\ndropped', why, f'in {time.time()-start:.0f}s')
+def publish(src, rec):
+    head = dict(scale=SCALE, units=dict(kind=KINDS, sx='rise per metre east, /200', sn='rise per metre north, /200', heading='65536 = 360 deg compass, of the long side',
+                type=f'bits 0-6: {SEWER}; bit 7: on a sidewalk', w='across, 0.02 m, as drawn', l='along, 0.02 m'))
+    return layer_parts.publish('covers', src, rec, head)
 
-def merge():
-    rec = np.concatenate([np.load(f) for f in sorted(PARTS.glob('*.npy'))])
-    out = OUT/'covers'; out.mkdir(parents=True, exist_ok=True); (out/'covers.bin').write_bytes(rec.tobytes())
-    json.dump(dict(file='covers.bin', count=len(rec), stride=rec.itemsize, origin=ORIGIN, scale=SCALE,
-                   fields=[[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names],
-                   units=dict(kind=KINDS, sx='rise per metre east, /200', sn='rise per metre north, /200', heading='65536 = 360 deg compass, of the long side',
-                              type=f'bits 0-6: {SEWER}; bit 7: on a sidewalk', w='across, 0.02 m, as drawn', l='along, 0.02 m')),
-              open(out/'covers.json', 'w'))
-    return len(rec), rec.nbytes
+def run(src):
+    start = time.time(); e0, n0 = parse(src)
+    t = Tile(src); cand = items(t) if t.walk.area+t.closed.area else []                 # sea and forest: no streets, nothing to lay
+    if cand:
+        kept, why = settle(t, cand); d = kept+patches(t, kept)
+    else: d = []
+    if d:
+        y, slope, flat = fit(t, d); why['uneven'] = int((~flat).sum()); flat &= t.mine(np.array([i['xy'] for i in d]))    # pushed over the edge: left out
+        d = [i for i, k in zip(d, flat) if k]; y, slope = y[flat], slope[flat]
+    rec = np.zeros(len(d), REC)
+    if d:
+        xy = np.array([i['xy'] for i in d]); walk = shapely.contains_xy(t.walk, *xy.T)
+        for k, v, o in zip('xyz', world(xy[:, 0], xy[:, 1], y), layer_parts.corner(src)): rec[k] = np.round((v-o)/SCALE)
+        rec['sx'], rec['sn'] = np.round(slope*200).astype(int).T
+        rec['heading'] = np.round(np.array([i['heading'] for i in d])/360*65536).astype(int) % 65536
+        rec['kind'] = [KINDS.index(i['kind']) for i in d]; rec['type'] = np.array([i['type'] for i in d])+128*walk
+        for k in 'wl': rec[k] = np.floor(np.array([i[k] for i in d])*50+1e-6)
+        rec['seed'] = (xy[:, 0]*73+xy[:, 1]*151).astype(np.int64) % 256
+    size = publish(src, rec)
+    n = lambda l: {k: sum(i['kind'] == k for i in l) for k in KINDS}
+    print(src, 'candidates', n(cand), '\nkept', len(d), n(d), '\ndropped', why if cand else {}, f'{size/1e3:.0f} kB in {time.time()-start:.0f}s')
 
 if __name__ == '__main__':
     for src in sys.argv[1:]: run(src)
-    print('merged, bytes', merge())

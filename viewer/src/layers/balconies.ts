@@ -1,9 +1,11 @@
 import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { offsets, parts, type Tile } from '../core/parts'
 // Balconies from pipeline/balconies/pack.py. Three instanced meshes: slabs, rails (glass, pickets or concrete), and near by a few chairs and plants.
 // Cells of 250 m are refilled into them: everything within NEAR (so the shadows are whole), farther out only what the camera sees.
-const CELL = 250, NEAR = 320, FAR = 900, STUFF = 130, SLAB = .2, RAIL = 1.07
+// Tiles come and go with core/parts.ts; the meshes have a fixed size and the farthest cells are left out when they are full.
+const CELL = 250, NEAR = 320, FAR = 900, STUFF = 130, MOST = 30000, THINGS = 4000, SLAB = .2, RAIL = 1.07
 const LEFT = 1, RIGHT = 2
 
 /** Depth shrinks back into the wall towards distance R, so nothing pops. */
@@ -75,27 +77,26 @@ function railGeometry() {
   return g
 }
 
-interface Cell { box: Box3; n: number; m: Float32Array; rail: Float32Array; col: Float32Array; things: number; tm: Float32Array; tc: Float32Array }
+interface Cell { tile: string; box: Box3; n: number; m: Float32Array; rail: Float32Array; col: Float32Array; things: number; tm: Float32Array; tc: Float32Array }
 
 const rand = (a: number, b: number) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x) }
 
 const make: LayerFactory = async ctx => {
-  const h = await (await fetch('/tiles/balconies/balconies.json')).json()
-  const off: Record<string, number> = Object.fromEntries(h.fields.map((f: [string, string, number]) => [f[0], f[2]]))
-  const lists = new Map<string, { m: number[]; rail: number[]; col: number[]; tm: number[]; tc: number[]; box: Box3 }>()
-  const mat = new Matrix4(), t = new Matrix4(), colour = new Color(), v = new Vector3()
-  for (const file of h.files as string[]) {
-    const d = new DataView(await (await fetch('/tiles/balconies/' + file)).arrayBuffer())
-    for (let o = 0; o < d.byteLength; o += h.stride) {
+  const cells = new Set<Cell>(), mat = new Matrix4(), t = new Matrix4(), colour = new Color(), v = new Vector3()
+  let version = 0, off: Record<string, number> = {}, stride = 0
+
+  function* add(tile: Tile, d: DataView) {
+    const lists = new Map<string, { m: number[]; rail: number[]; col: number[]; tm: number[]; tc: number[]; box: Box3 }>()
+    for (let o = 0; o < d.byteLength; o += stride) {
       const u8 = (k: string) => d.getUint8(o + off[k]), u16 = (k: string) => d.getUint16(o + off[k], true)
-      const x = d.getInt32(o + off.x, true) / 100, y = d.getInt32(o + off.y, true) / 100, z = d.getInt32(o + off.z, true) / 100
+      const x = tile.x + d.getInt32(o + off.x, true) / 100, y = -10 + u16('y') / 100, z = tile.z + d.getInt32(o + off.z, true) / 100
       const yaw = u16('yaw') / 65536 * Math.PI * 2, pitch = u16('pitch') / 1000, width = u16('width') / 100, depth = u8('depth') / 50
       const rail = u8('rail'), flags = u8('flags'), seed = u8('seed'), shade = u8('shade')
       const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
       let c = lists.get(key); if (!c) lists.set(key, c = { m: [], rail: [], col: [], tm: [], tc: [], box: new Box3() })
-      colour.setRGB(.5, .48, .44).multiplyScalar(.82 + .34 * shade / 255)
       for (let i = 0; i < u8('n'); i++) {
         const fy = y + i * pitch
+        colour.setRGB(.5, .48, .44).multiplyScalar(.82 + .34 * shade / 255)
         mat.makeRotationY(yaw).setPosition(x, fy, z)
         c.box.expandByPoint(v.set(x, fy, z))
         c.m.push(...t.copy(mat).scale(v.set(width, 1, depth)).elements); c.rail.push(rail, flags & (LEFT | RIGHT), seed, shade); c.col.push(colour.r, colour.g, colour.b)
@@ -110,56 +111,71 @@ const make: LayerFactory = async ctx => {
         const paint = [0xd8d4c8, 0x35393c, 0x8a5a36, 0x2f5d8a, 0x9c3b2e][Math.floor(rand(x, fy) * 5)]
         if (r < .2) { put(.5, .44, .48, 0, 0, paint); put(.5, .5, .07, 0, .44, paint) }        // chair
         else if (r < .34) { put(.34, .36, .34, 0, 0, 0x9a6248); put(.5, .62, .46, 0, .34, 0x3d6130) } // plant in a pot
-        else { put(1.55, .06, .05, 0, .55, paint); put(.55, .55, .05, -.55, .02, 0x17191b); put(.55, .55, .05, .55, .02, 0x17191b) } // bike
-        colour.setRGB(.5, .48, .44).multiplyScalar(.82 + .34 * shade / 255)
+        else if (width > 2.4) { put(1.55, .06, .05, 0, .55, paint); put(.55, .55, .05, -.55, .02, 0x17191b); put(.55, .55, .05, .55, .02, 0x17191b) } // bike
       }
+      if ((o / stride) % 40 === 39) yield
+    }
+    for (const c of lists.values()) {
+      cells.add({
+        tile: tile.name, box: c.box.expandByScalar(5), n: c.rail.length / 4, m: new Float32Array(c.m), rail: new Float32Array(c.rail), col: new Float32Array(c.col),
+        things: c.tm.length / 16, tm: new Float32Array(c.tm), tc: new Float32Array(c.tc),
+      })
+      version++
+      yield
     }
   }
-  const cells: Cell[] = [...lists.values()].map(c => ({
-    box: c.box.expandByScalar(5), n: c.rail.length / 4, m: new Float32Array(c.m), rail: new Float32Array(c.rail), col: new Float32Array(c.col),
-    things: c.tm.length / 16, tm: new Float32Array(c.tm), tc: new Float32Array(c.tc),
-  }))
-  const total = cells.reduce((s, c) => s + c.n, 0), most = cells.reduce((s, c) => s + c.things, 0)
+  const stream = await parts('balconies', FAR + 300, head => {
+    off = offsets(head); stride = head.stride;
+    return { add, drop: tile => { for (const c of cells) if (c.tile === tile.name) cells.delete(c); version++ } }
+  })
 
   const mesh = (g: BufferGeometry, m: MeshStandardMaterial, n: number) => {
-    const o = new InstancedMesh(g, m, Math.max(n, 1))
+    const o = new InstancedMesh(g, m, n)
     o.instanceMatrix.setUsage(DynamicDrawUsage); o.receiveShadow = true; o.frustumCulled = false; o.count = 0; o.visible = false; ctx.scene.add(o)
     return o
   }
   // a unit slab: 1 wide, its top at 0, from just inside the wall out to 1
-  const slabs = mesh(new BoxGeometry(1, SLAB, 1.02).translate(0, -SLAB / 2, .49), slabMaterial(FAR), total)
+  const slabs = mesh(new BoxGeometry(1, SLAB, 1.02).translate(0, -SLAB / 2, .49), slabMaterial(FAR), MOST)
   slabs.castShadow = true
-  slabs.instanceColor = new InstancedBufferAttribute(new Float32Array(total * 3), 3)
-  const rg = railGeometry(), aRail = new InstancedBufferAttribute(new Float32Array(total * 4), 4)
+  slabs.instanceColor = new InstancedBufferAttribute(new Float32Array(MOST * 3), 3)
+  const rg = railGeometry(), aRail = new InstancedBufferAttribute(new Float32Array(MOST * 4), 4)
   rg.setAttribute('aRail', aRail)
-  const rails = mesh(rg, railMaterial(), total)
-  const things = mesh(new BoxGeometry(1, 1, 1), slabMaterial(STUFF), most)
-  things.instanceColor = new InstancedBufferAttribute(new Float32Array(Math.max(most, 1) * 3), 3)
+  const rails = mesh(rg, railMaterial(), MOST)
+  const things = mesh(new BoxGeometry(1, 1, 1), slabMaterial(STUFF), THINGS)
+  things.instanceColor = new InstancedBufferAttribute(new Float32Array(THINGS * 3), 3)
 
   const frustum = new Frustum(), view = new Matrix4()
-  let last = '', lastNear = ''
-  const used = (a: InstancedBufferAttribute, n: number) => { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true }
+  let last = '', lastNear = '', id = 0
+  const ids = new WeakMap<Cell, number>(), used = (a: InstancedBufferAttribute, n: number) => { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true }
   return {
     name: 'balconies',
+    busy: stream.busy,
     update(_dt, camera) {
+      stream.update(camera)
       frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, ctx.camera.reversedDepth)
-      let key = '', near = ''
-      const show: Cell[] = [], close: Cell[] = []
-      cells.forEach((c, i) => {
+      const show: { c: Cell; d: number; seen: boolean }[] = []
+      let key = version + ':', near = version + ':'
+      for (const c of cells) {
         const d = c.box.distanceToPoint(camera.position)
-        if (d > FAR || (d > NEAR && !frustum.intersectsBox(c.box))) return
-        show.push(c); key += i + ' '
+        if (d > FAR) continue
+        const seen = frustum.intersectsBox(c.box)
+        if (d > NEAR && !seen) continue
+        let i = ids.get(c); if (i === undefined) ids.set(c, i = id++)
+        show.push({ c, d, seen }); key += i + ' '
         if (d <= NEAR) near += i + ' '
-        if (d <= STUFF && frustum.intersectsBox(c.box)) { close.push(c); key += 's ' }
-      })
+        if (d <= STUFF && seen) key += 's '
+      }
       if (key === last) return
       last = key
+      show.sort((a, b) => a.d - b.d)
       let n = 0, k = 0
-      for (const c of show) {
-        slabs.instanceMatrix.array.set(c.m, n * 16); rails.instanceMatrix.array.set(c.m, n * 16)
-        slabs.instanceColor!.array.set(c.col, n * 3); aRail.array.set(c.rail, n * 4); n += c.n
+      for (const { c, d, seen } of show) {
+        if (n + c.n <= MOST) {
+          slabs.instanceMatrix.array.set(c.m, n * 16); rails.instanceMatrix.array.set(c.m, n * 16)
+          slabs.instanceColor!.array.set(c.col, n * 3); aRail.array.set(c.rail, n * 4); n += c.n
+        }
+        if (d <= STUFF && seen && k + c.things <= THINGS) { things.instanceMatrix.array.set(c.tm, k * 16); things.instanceColor!.array.set(c.tc, k * 3); k += c.things }
       }
-      for (const c of close) { things.instanceMatrix.array.set(c.tm, k * 16); things.instanceColor!.array.set(c.tc, k * 3); k += c.things }
       slabs.count = rails.count = n; things.count = k
       for (const o of [slabs, rails, things]) { o.visible = o.count > 0; used(o.instanceMatrix, o.count) }
       used(slabs.instanceColor!, n); used(aRail, n); used(things.instanceColor!, k)

@@ -1,18 +1,25 @@
-"""Overhead wires: python -m pipeline.wires.pack 490500_5458500
+"""Overhead wires: python -m pipeline.wires.pack SRC
 Trolleybus contact and span wires (routes from OSM, heights from standards), utility poles with power and telephone lines.
-Writes viewer/public/tiles/wires/SRC.bin and wires.json. Run after pipeline.furniture.pack (its poles are the anchors)."""
-import sys, json, time, numpy as np, geopandas as gpd, shapely
+Outside downtown, a lane of a housing block with no recorded pole gets a filled-in line of them (flagged). Publishes
+viewer/public/tiles/wires/SRC.bin: `vertices` of 8 bytes then `poles` of 10. Run after pipeline.furniture.pack (its poles are anchors)."""
+import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import median_filter, uniform_filter1d
 from scipy.spatial import cKDTree
 from shapely import LineString, Point
+from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints as outlines
-from pipeline.common.grid import WORK, OUT, SRC, SLICE, ORIGIN, parse, world
+from pipeline.common.grid import WORK, SRC, parse, world
+from pipeline.ground.paint import LANE_HALF
 from pipeline.streets.pack import Ground, vectors, surfaces, parts, U
-from pipeline.furniture.pack import outward
+from pipeline.furniture.read import poles as furniture
 
 CONTACT, SPAN, HANGER, POWER, PHONE, DROP = range(6)
 WOOD, TRAFO, STEEL = range(3)
 SCALE, HIGH, GAUGE = .025, 5.5, .3          # quantum; contact wire above the road; half the distance between the two wires
+PAD = 60                                    # positions are steps of SCALE from parts.corner(src) less PAD m: anchors may lie past the edge
+FILLED = 1                                  # pole flag: not recorded anywhere
+HOUSING = {'R1', 'R3', 'R4', 'R5', 'RT', 'RM', 'RA', 'C'}                      # zoning categories whose lanes carry poles
+UNDERGROUND = ['Downtown', 'West End']                                         # local areas where nothing is filled in
 unit = lambda v: v/max(np.hypot(*v), 1e-9)
 right = lambda t: np.array([t[1], -t[0]])
 turn = lambda a, b: np.degrees(np.arccos(np.clip(a@b, -1, 1)))
@@ -20,10 +27,20 @@ rnd = lambda xy, m: int(xy[0]*7.3+xy[1]*13.7) % m          # the same choice eve
 
 class Tile:
     def __init__(s, src):
-        s.e0, s.n0 = parse(src); s.load, r = vectors(src); _, s.closed, s.walk = surfaces(s.load, r); s.G = Ground(src)
-        fp = outlines(src)
-        s.fp = fp.geometry.values; s.fpt = shapely.STRtree(s.fp); s.core = shapely.buffer(s.fp, -.15); s.coret = shapely.STRtree(s.core)
-        shapely.prepare(s.closed); shapely.prepare(s.walk)
+        s.src = src; s.e0, s.n0 = parse(src); s.load, r = vectors(src); _, s.closed, s.walk = surfaces(s.load, r); s.G = Ground(src)
+        built = WORK/'G5'/f'{src}_buildings.parquet'
+        fp = outlines(src).geometry.values if built.exists() else np.zeros(0, object)
+        s.fp = fp; s.fpt = shapely.STRtree(s.fp); s.core = shapely.buffer(s.fp, -.15); s.coret = shapely.STRtree(s.core)
+        tall = gpd.read_parquet(built) if built.exists() else None             # neighbours' heights are not known here: taken as low
+        s.tall = shapely.STRtree(shapely.buffer(tall.geometry[tall.roof_max-tall.ground >= 9].values, -.15) if tall is not None else [])
+        # lanes as streets draws them; their outer 0.7 m is where poles stand, the rest is driven on
+        par = s.load('city_property_parcel_polygons'); parcels = U(par[par.geom_type.str.contains('Polygon')].geometry)
+        alley = r.subclass.astype(str).eq('alley'); w = pd.to_numeric(r.width, errors='coerce')[alley]
+        s.lane_lines = s.load('city_lanes').geometry.values
+        s.drive = U([U(shapely.buffer(s.lane_lines, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.where(w.notna(), w/2, LANE_HALF)))]).difference(parcels).buffer(-.7)
+        a = s.load('city_local_area_boundary'); s.under = U(a.geometry[a['name'].isin(UNDERGROUND)])
+        z = s.load('city_zoning_districts_and_labels'); s.housing = U(z.geometry[z.zoning_category.isin(HOUSING)]).difference(s.under)
+        for g in (s.closed, s.walk, s.drive, s.under, s.housing): shapely.prepare(g)
         s.strips, s.poles, s.stats = [], [], {}
     def count(s, k, n=1): s.stats[k] = s.stats.get(k, 0)+n
     def inside(s, p): return s.e0 <= p[0] < s.e0+SRC and s.n0 <= p[1] < s.n0+SRC
@@ -32,10 +49,11 @@ class Tile:
     def hits(s, a, b): return len(s.coret.query(LineString([a, b]), predicate='intersects')) > 0
     def built(s, p): return len(s.fpt.query(Point(p), predicate='within')) > 0
     def road(s, p): return bool(shapely.dwithin(s.closed, Point(p), .1))
-    def strip(s, type_, P):
-        """One polyline of (e, n, height)."""
-        s.strips.append((type_, np.asarray(P, float)))
-    def pole(s, kind, p, h, yaw, y=None): s.poles.append((kind, p[0], p[1], s.base(p) if y is None else y, h, yaw))
+    def strip(s, type_, P, sag=0.):
+        """One polyline of (e, n, height); with sag, two points of a hanging span (the viewer draws the curve)."""
+        s.strips.append((type_, np.asarray(P, float), sag))
+    def pole(s, kind, p, h, yaw, y=None, flags=0): s.poles.append((kind, p[0], p[1], s.base(p) if y is None else y, h, yaw, flags))
+    def driven(s, p): return bool(shapely.contains_xy(s.drive, *p))
 
 # ---------------------------------------------------------------- trolley routes
 def chains(t):
@@ -126,30 +144,34 @@ def tidy(xy):
         bad = np.unique(np.clip(np.r_[bad-1, bad, bad+1], 1, len(xy)-2)); xy[bad] = (xy[bad-1]+2*xy[bad]+xy[bad+1])/4
     return shapely.get_coordinates(shapely.segmentize(shapely.simplify(LineString(xy), .04), 4.))
 
-def furniture_poles():
-    h = json.loads((OUT/'furniture/furniture.json').read_text())
-    d = np.fromfile(OUT/'furniture'/h['file'], np.dtype({'names': [f[0] for f in h['fields']], 'formats': [f[1] for f in h['fields']], 'offsets': [f[2] for f in h['fields']], 'itemsize': h['stride']}))
-    d = d[np.isin(d['kind'], [h['units']['kind'].index(k) for k in ('lamp', 'post', 'signal')])]
-    x, z = (h['origin'][i]+h['scale']*d[k].astype(float) for i, k in ((0, 'x'), (2, 'z')))
-    return np.c_[x+ORIGIN[0], ORIGIN[1]-z], d['height']*h['units']['height']
+def furniture_poles(t):
+    """(points, heights) of lamps and signal poles: the drawn ones of this tile, the city's lamps just past its edges."""
+    f = furniture(t.src); f = f[f['kind'] != 'beacon']; P, H = np.c_[f['x'], f['y']], f['height'].astype(float)
+    g = t.load('city_street_lighting_poles'); q = shapely.get_coordinates(g.geometry).reshape(-1, 2)
+    q = q[[not t.inside(p) for p in q]] if len(q) else q
+    return np.r_[P, q].reshape(-1, 2), np.r_[H, np.full(len(q), 8.)]
 
 def trolley(t):
-    P, H = furniture_poles(); kd = cKDTree(P); own = []             # own: steel poles we add
+    P, H = furniture_poles(t); kd = cKDTree(P); own = []             # own: steel poles we add
     L = []
+    g = t.load('osm_detail')
+    if not (g.kind == 'trolley_wire').any() or t.closed.is_empty: return
     for path in chains(t):
         xy, secs = lanes(t, path)
         if xy is not None and len(xy) > 1: L.append((tidy(xy), secs))
-    # contact wires, two per direction
+    if not L: return
+    box = (t.e0, t.n0, t.e0+SRC, t.n0+SRC)
+    # contact wires, two per direction, cut at the tile's edge
     wires = []
     for xy, _ in L:
         d = np.diff(xy, axis=0); d /= np.hypot(*d.T)[:, None]
         m = np.r_[d[:1], d[:-1]+d[1:], d[-1:]]; m /= np.hypot(*m.T)[:, None]
         for side in (-GAUGE, GAUGE):
             q = xy+np.c_[m[:, 1], -m[:, 0]]*side; wires.append(q)
-            y = t.ground(q)+HIGH
-            keep = np.array([t.inside(p) and not t.built(p) for p in q])
-            for run in np.split(np.arange(len(q)), np.flatnonzero(np.diff(keep))+1):
-                if keep[run[0]] and len(run) > 1: t.strip(CONTACT, np.c_[q[run], y[run]])
+            for part in parts(shapely.clip_by_rect(LineString(q), *box)):
+                c = shapely.get_coordinates(part); y = t.ground(c)+HIGH; keep = np.array([not t.built(p) for p in c])
+                for run in np.split(np.arange(len(c)), np.flatnonzero(np.diff(keep))+1):
+                    if keep[run[0]] and len(run) > 1: t.strip(CONTACT, np.c_[c[run], y[run]])
     segs = np.concatenate([np.stack([w[:-1], w[1:]], 1) for w in wires]); geo = shapely.linestrings(segs); wt = shapely.STRtree(geo)
     done = []                                                        # (station, tangent)
 
@@ -170,7 +192,7 @@ def trolley(t):
         for lat in (kerb+.7, kerb+1.6):
             for al in (0, -3, 3):
                 q = c+out*lat+tan*al
-                if not t.road(q) and not t.built(q) and not t.hits(c, q): return q, t.base(q)+7.3, 'new'
+                if not t.road(q) and not t.driven(q) and not t.built(q) and not t.hits(c, q): return q, t.base(q)+7.3, 'new'
 
     def station(c, tan, half, centre_off):
         n = right(tan); mid = c - n*centre_off        # centre_off is along the left normal
@@ -192,7 +214,7 @@ def trolley(t):
             ends.append(a)
         for q, h, kind in ends:
             t.count('anchor_'+kind)
-            if kind == 'new': own.append((q, h)); t.pole(STEEL, q, h-t.base(q)+.4, 0)
+            if kind == 'new': own.append((q, h)); t.inside(q) and t.pole(STEEL, q, h-t.base(q)+.4, 0)
         (a, ha, _), (b, hb, _) = ends
         tops = [(q[0], q[1], t.ground(q)[0]+HIGH+.42) for q in pts]
         line = [(a[0], a[1], ha)]+tops+[(b[0], b[1], hb)]
@@ -233,53 +255,98 @@ def trolley(t):
     t.stats['trolley_km_of_contact_wire'] = round(sum(np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in wires)/1000, 1)
 
 # ---------------------------------------------------------------- utility poles and lines
-def sag(a, b, depth, k=8):
-    u = np.linspace(0, 1, k+1)[:, None]; P = a+(b-a)*u; P[:, 2] -= (4*u*(1-u))[:, 0]*depth
-    return P
+def clear_of_traffic(t, q):
+    """A recorded pole that lands on a carriageway or a lane's driving surface goes to its edge."""
+    for _ in range(3):
+        for area in (t.closed, t.drive):
+            if area.distance(Point(q)) < .3:
+                edge = area.buffer(.45, quad_segs=4).boundary
+                q = shapely.get_coordinates(shapely.shortest_line(Point(q), edge))[1]; t.count('utility_poles_moved_off_road')
+    return q
 
 def utility(t):
     g = t.load('osm_detail'); raw = g[g.kind.isin(['power=pole', 'man_made=utility_pole'])]
-    F, _ = furniture_poles(); fkd = cKDTree(F)
-    pts = []
-    for q in shapely.get_coordinates(raw.geometry):
-        if t.inside(q) and all(np.hypot(*(q-p)) > 1.5 for p in pts): pts.append(q)
+    F, _ = furniture_poles(t); fkd = cKDTree(F)
+    pts, seen = [], {}
+    def near(q, r):
+        i, j = int(q[0]//r), int(q[1]//r)
+        return any(np.hypot(*(q-pts[k])) <= r for a in (-1, 0, 1) for b in (-1, 0, 1) for k in seen.get((r, i+a, j+b), []))
+    def add(q):
+        for r in (1.5, 25.): seen.setdefault((r, int(q[0]//r), int(q[1]//r)), []).append(len(pts))
+        pts.append(q)
+    margin = lambda q: t.e0-PAD <= q[0] < t.e0+SRC+PAD and t.n0-PAD <= q[1] < t.n0+SRC+PAD   # both sides of an edge see these
+    for q in sorted(shapely.get_coordinates(raw.geometry).tolist()):
+        q = np.array(q)
+        if margin(q) and not near(q, 1.5): add(q)
     mapped = len(pts); lines = list(g[g.kind == 'power=minor_line'].geometry)
     for l in lines:                                                  # a line vertex far from every pole gets one
         for q in shapely.get_coordinates(l):
-            if t.inside(q) and not t.built(q) and all(np.hypot(*(q-p)) > 25 for p in pts): pts.append(q)
-    P = np.array(pts); shared = np.zeros(len(P), bool)
-    for i, q in enumerate(P):                                        # out of buildings and carriageway; use a drawn pole if one is there
+            if margin(q) and not t.built(q) and not near(q, 25.): add(q)
+    P = np.array(pts).reshape(-1, 2); shared = np.zeros(len(P), bool)
+    for i, q in enumerate(P):                                        # out of buildings and traffic; use a drawn pole if one is there
         d, k = fkd.query(q)
         if d < 1: P[i] = F[k]; shared[i] = True; continue
         for _ in range(3):
             for j in t.fpt.query(Point(q), predicate='dwithin', distance=1.15):   # the crossarm clears the wall
                 on = shapely.get_coordinates(shapely.shortest_line(Point(q), t.fp[j].boundary))[1]
                 q = on+unit(on-q if shapely.contains_xy(t.fp[j], *q) else q-on)*1.2
-            if t.road(q): q = outward(q[None], t.closed.buffer(.45, quad_segs=4))[0]; t.count('utility_poles_moved_off_road')
+            q = clear_of_traffic(t, q)
         P[i] = q
-    kd = cKDTree(P); edges = set(); deg = np.zeros(len(P), int)
+        if t.road(q) or t.driven(q): shared[i] = True; t.count('utility_poles_left_out_no_edge')   # nowhere to stand
+    bad = np.array([t.road(q) or t.driven(q) for q in P], bool) if len(P) else np.zeros(0, bool)
+    P = list(P[~bad]); shared = list(shared[~bad]); filled = [False]*len(P)
+
+    # lanes of housing blocks: fill in a line of poles on one side where none is recorded
+    lanes = sorted(t.lane_lines, key=lambda l: l.bounds); rows = []
+    for l in lanes:
+        L = l.length
+        if L < 30: continue
+        mid = np.array(l.interpolate(L/2).coords[0]); side = 1 if rnd(mid, 2) else -1
+        have = [(l.project(Point(q)), i) for i, q in enumerate(P) if l.distance(Point(q)) < 6] if P else []
+        at = [v for v, i in have if not filled[i]]                   # stations along this lane that are recorded
+        n = int(np.ceil((L-8)/39))+1; new = []
+        for v in np.linspace(4, L-4, n):
+            if any(abs(v-a) < 27 for a in at): continue
+            for dv in (0, 3, -3, 6, -6):
+                a, b = (np.array(l.interpolate(np.clip(v+dv+k, 0, L)).coords[0]) for k in (-2, 2)); c = (a+b)/2; nrm = right(unit(b-a))*side
+                if not shapely.contains_xy(t.housing, *c): break
+                if not len(t.fpt.query(Point(c), predicate='dwithin', distance=30)): break          # no block here
+                q = next((c+nrm*o for o in (2.75, 3.1, 3.5, 3.95) if not t.driven(c+nrm*o) and not t.road(c+nrm*o) and not len(t.fpt.query(Point(c+nrm*o), predicate='dwithin', distance=.25))), None)
+                if q is None: continue
+                if not margin(q) or any(np.hypot(*(q-p)) < 15 for p in P): break
+                new.append((v+dv, len(P))); P.append(q); shared.append(False); filled.append(True); break
+        if new or (have and shapely.contains_xy(t.housing, *mid)): rows.append(sorted(have+new))
+    P = np.array(P).reshape(-1, 2); shared = np.array(shared, bool); filled = np.array(filled, bool)
+    if not len(P): t.stats.update(utility_poles_mapped=0, utility_poles_filled=0); return
+    downtown = shapely.contains_xy(t.under, *P.T); inside = np.array([t.inside(q) for q in P])
+    edges = {}; nb = [[] for _ in P]
+    def blocked(a, b):
+        side = right(unit(P[b]-P[a])); tree = t.coret if downtown[a] else t.tall        # out of town, lines pass over garages
+        return any(len(tree.query(LineString([P[a]+side*k, P[b]+side*k]), predicate='intersects')) for k in (-.97, 0, .97))
     def join(a, b, how):
         if a == b or (min(a, b), max(a, b)) in edges: return
-        side = right(unit(P[b]-P[a]))
-        if any(t.hits(P[a]+side*k, P[b]+side*k) for k in (-.97, 0, .97)): t.count('spans_dropped_for_buildings'); return
-        edges.add((min(a, b), max(a, b))); deg[a] += 1; deg[b] += 1; t.count(how)
-    onl = np.zeros(len(P), bool)
+        mine = t.inside((P[a]+P[b])/2)
+        if blocked(a, b): mine and t.count('spans_dropped_for_buildings'); return
+        edges[min(a, b), max(a, b)] = mine; nb[a].append(b); nb[b].append(a); mine and t.count(how)
+    onl = np.zeros(len(P), bool); pt = shapely.STRtree(shapely.points(P))
     for l in lines:
-        near = [(l.project(Point(P[i])), i) for i in range(len(P)) if l.distance(Point(P[i])) < 3]
-        near.sort(); onl[[i for _, i in near]] = True
-        for (sa, a), (sb, b) in zip(near[:-1], near[1:]):
+        near_ = sorted((l.project(Point(P[i])), i) for i in pt.query(l, predicate='dwithin', distance=3))
+        onl[[i for _, i in near_]] = True
+        for (sa, a), (sb, b) in zip(near_[:-1], near_[1:]):
             if sb-sa < 65: join(a, b, 'lines_along_mapped')
-    lane = t.load('city_lanes').geometry.values; lt = shapely.STRtree(lane)
+    for row in rows:
+        for (_, a), (_, b) in zip(row[:-1], row[1:]):
+            if np.hypot(*(P[a]-P[b])) <= 55: join(a, b, 'lines_along_lanes')
+    lane = t.lane_lines; lt = shapely.STRtree(lane)
     def along_lane(a, b):
         u = unit(P[b]-P[a])
         for i in lt.query_nearest(Point((P[a]+P[b])/2), max_distance=9):
             c = shapely.get_coordinates(lane[i]); return abs(unit(c[-1]-c[0])@u) > .93
         return False
-    cand = sorted((np.hypot(*(P[a]-P[b])), a, b) for a, b in kd.query_pairs(55))
-    nb = lambda a: [y if x == a else x for x, y in edges if a in (x, y)]
+    cand = sorted((np.hypot(*(P[a]-P[b])), a, b) for a, b in cKDTree(P).query_pairs(55))
     for d, a, b in cand:                                             # the rest: nearest neighbours in the same lane, nearly straight on
-        if (onl[a] and onl[b]) or deg[a] >= 2 or deg[b] >= 2 or d < 4 or not along_lane(a, b): continue
-        if any(turn(unit(P[a]-P[o]), unit(P[b]-P[a])) > 30 for o in nb(a)) or any(turn(unit(P[b]-P[o]), unit(P[a]-P[b])) > 30 for o in nb(b)): continue
+        if (onl[a] and onl[b]) or len(nb[a]) >= 2 or len(nb[b]) >= 2 or d < 4 or not along_lane(a, b): continue
+        if any(turn(unit(P[a]-P[o]), unit(P[b]-P[a])) > 30 for o in nb[a]) or any(turn(unit(P[b]-P[o]), unit(P[a]-P[b])) > 30 for o in nb[b]): continue
         join(a, b, 'lines_joined_by_lane')
     h = np.array([11+rnd(q, 21)/10 for q in P])
     y = np.array([t.base(q) for q in P])
@@ -290,46 +357,52 @@ def utility(t):
     for i, q in enumerate(P):
         u = unit(direction[i]) if direction[i].any() else np.array([1., 0])
         direction[i] = u; yaw = np.degrees(np.arctan2(u[0], u[1])) % 360
-        if not shared[i]:
-            t.pole(WOOD, q, h[i], yaw, y[i])
-            if deg[i] and rnd(q, 4) == 1: t.pole(TRAFO, q, h[i], yaw, y[i]); t.count('transformers')
+        if inside[i] and not shared[i]:
+            t.pole(WOOD, q, h[i], yaw, y[i], FILLED*filled[i])
+            if nb[i] and rnd(q, 4) == 1: t.pole(TRAFO, q, h[i], yaw, y[i], FILLED*filled[i]); t.count('transformers')
     top = lambda i, lat, drop: np.r_[P[i]+right(direction[i])*lat, y[i]+h[i]-drop]
-    for a, b in sorted(edges):
+    for (a, b), mine in sorted(edges.items()):
+        if not mine: continue
         span = np.hypot(*(P[b]-P[a])); flip = 1 if direction[a]@direction[b] >= 0 else -1
         for lat, up in ((-.95, -.08), (0, -.3), (.95, -.08)):        # power, on the insulators
-            t.strip(POWER, sag(top(a, lat, up), top(b, lat*flip, up), .015*span))
+            t.strip(POWER, [top(a, lat, up), top(b, lat*flip, up)], .015*span)
         for lat, drop in ((.2, 1.8), (-.2, 2.15), (.2, 2.4))[:2+rnd(P[a], 2)]:
-            t.strip(PHONE, sag(top(a, lat, drop), top(b, lat*flip, drop), .017*span))
-    for i, q in enumerate(P):                                        # service drops to the nearest wall
-        if not deg[i] or rnd(q, 5) > 2: continue
-        walls = sorted((t.fp[j].distance(Point(q)), j) for j in t.fpt.query(Point(q), predicate='dwithin', distance=18))
+            t.strip(PHONE, [top(a, lat, drop), top(b, lat*flip, drop)], .017*span)
+    # service drops: downtown as before (one, to the nearest wall); elsewhere to houses, on either side of the lane
+    house = shapely.area(t.fp) >= 70; big = shapely.STRtree(t.core[house])
+    for i, q in enumerate(P):
+        if not nb[i] or not inside[i]: continue
+        if downtown[i] and rnd(q, 5) > 2: continue
+        want = [True] if downtown[i] else [rnd(q, 3) != 0, rnd(q*1.7, 3) != 0]
+        if not any(want): continue
+        reach, tree = (18, t.coret) if downtown[i] else (36, big)
+        walls = sorted((t.fp[j].distance(Point(q)), j) for j in t.fpt.query(Point(q), predicate='dwithin', distance=reach) if downtown[i] or house[j])
+        sides = set()
         for d, j in walls:
             if d < 3: continue
             on = shapely.get_coordinates(shapely.shortest_line(Point(q), t.fp[j].boundary))[1]
-            if t.hits(q, on+unit(q-on)*.4): continue
+            side = 0 if downtown[i] else int(direction[i]@right(on-q) > 0)
+            if side in sides or not want[side] or len(tree.query(LineString([q, on+unit(q-on)*.4]), predicate='intersects')): continue
             start = np.r_[q, y[i]+h[i]-2.6]; end = np.r_[on, t.base(on+unit(q-on)*.4)+min(3.5+d*.15, 5.5)]
-            t.strip(DROP, sag(start, end, .02*d, 4)); t.count('service_drops'); break
-    t.stats.update(utility_poles_mapped=mapped, utility_poles_added_on_lines=len(P)-mapped, utility_poles_drawn_by_furniture=int(shared.sum()))
+            t.strip(DROP, [start, end], .02*d); t.count('service_drops'); sides.add(side)
+            if len(sides) >= sum(want): break
+    t.stats.update(utility_poles_mapped=int((inside[:mapped] if not bad.any() else inside[~filled]).sum()), utility_poles_filled=int((inside & filled).sum()),
+                   utility_poles_drawn_by_furniture=int((shared & inside).sum()))
 
 # ---------------------------------------------------------------- output
 def write(t, src):
-    out = OUT/'wires'; out.mkdir(parents=True, exist_ok=True)
-    origin = np.array([t.e0-60-ORIGIN[0], -10., -(t.n0+SRC+60-ORIGIN[1])])
+    cx, cy, cz = layer_parts.corner(src); origin = np.array([cx-PAD, cy, cz-PAD])
     q = lambda e, n, h: np.clip(np.round((np.stack(world(e, n, h), -1)-origin)/SCALE), 0, 65535)
-    V = np.zeros(sum(len(p) for _, p in t.strips), np.dtype([('p', '<u2', 3), ('type', 'u1'), ('next', 'u1')])); k = 0
-    for type_, p in t.strips:
-        r = V[k:k+len(p)]; r['p'] = q(*p.T); r['type'] = type_; r['next'] = 1; r['next'][-1] = 0; k += len(p)
-    Q = np.zeros(len(t.poles), np.dtype([('p', '<u2', 3), ('kind', 'u1'), ('yaw', 'u1'), ('h', 'u1'), ('pad', 'u1')]))
-    for r, (kind, e, n, y, h, yaw) in zip(Q, t.poles): r['p'] = q(e, n, y); r['kind'] = kind; r['yaw'] = round(yaw/360*256) % 256; r['h'] = min(round(h*10), 255)
-    (out/f'{src}.bin').write_bytes(V.tobytes()+Q.tobytes())
-    f = out/'wires.json'; j = json.loads(f.read_text()) if f.exists() else dict(tiles={})
-    j['tiles'][src] = dict(origin=origin.tolist(), scale=SCALE, vertices=len(V), poles=len(Q))
-    f.write_text(json.dumps(j))
-    return (out/f'{src}.bin').stat().st_size
+    V = np.zeros(sum(len(p) for _, p, _ in t.strips), np.dtype([('p', '<u2', 3), ('type', 'u1'), ('next', 'u1')])); k = 0
+    for type_, p, depth in t.strips:                                 # next: 0 end, 1 straight on, more: a span sagging (next-1) cm
+        r = V[k:k+len(p)]; r['p'] = q(*p.T); r['type'] = type_; r['next'] = 1 if not depth else min(1+max(1, round(depth*100)), 255); r['next'][-1] = 0; k += len(p)
+    Q = np.zeros(len(t.poles), np.dtype([('p', '<u2', 3), ('kind', 'u1'), ('yaw', 'u1'), ('h', 'u1'), ('flags', 'u1')]))
+    for r, (kind, e, n, y, h, yaw, flags) in zip(Q, t.poles): r['p'] = q(e, n, y); r['kind'] = kind; r['yaw'] = round(yaw/360*256) % 256; r['h'] = min(round(h*10), 255); r['flags'] = flags
+    return layer_parts.publish('wires', src, V.tobytes()+Q.tobytes(), dict(scale=SCALE, pad=PAD), dict(vertices=len(V), poles=len(Q)))
 
 def run(src):
     start = time.time(); t = Tile(src); trolley(t); utility(t); size = write(t, src)
-    print(src, t.stats, 'segments', sum(len(p)-1 for _, p in t.strips), 'poles', len(t.poles), f'{size/1e6:.2f} MB in {time.time()-start:.0f}s')
+    print(src, t.stats, 'strips', len(t.strips), 'poles', len(t.poles), f'{size/1e3:.0f} kB in {time.time()-start:.0f}s')
 
 if __name__ == '__main__':
     for src in sys.argv[1:]: run(src)

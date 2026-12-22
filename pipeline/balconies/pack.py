@@ -1,11 +1,14 @@
-"""Balconies of the residential towers. usage: python -m pipeline.balconies.pack 490500_5458500
+"""Balconies of the residential towers. usage: python -m pipeline.balconies.pack SRC
+Three kinds of building. Towers (and anything downtown) get the tower rule; low apartment blocks of 3 to 4 floors get small balconies
+in a regular row on their long sides; ordinary houses get none.
 Where the laser scan sees slab edges repeating up a wall the balconies are MEASURED (position, depth); elsewhere they are
 INVENTED, seeded by building. Slabs always sit on the floor lines the wall shader draws."""
-import sys, json, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
+import sys, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from shapely.ops import unary_union
 from pipeline.common.scan import read as scan_read
-from pipeline.common.grid import WORK, OUT, SRC, parse, world
+from pipeline.common import parts
+from pipeline.common.grid import WORK, SRC, parse, world
 from pipeline.common.landmarks import outline
 from pipeline.buildings.build import landmark_bids
 from pipeline.streets.pack import Ground, vectors, surfaces
@@ -14,14 +17,18 @@ from pipeline.style import assign
 R, M = .25, 60                                   # raster of drawn roof heights
 SLAB, RAIL = .2, 1.07
 APTS = {'apartments', 'residential', 'terrace', 'dormitory'}
-REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('yaw', '<u2'), ('pitch', '<u2'), ('width', '<u2'), ('depth', 'u1'), ('n', 'u1'),
+HOUSES = {'house', 'detached', 'semidetached_house', 'bungalow', 'garage', 'garages', 'shed'}
+# x, y, z: cm from the tile's corner (x, z signed: a wall of an own building may reach past the edge, at most OUTSIDE)
+OUTSIDE = 100
+REC = np.dtype([('x', '<i4'), ('y', '<u2'), ('z', '<i4'), ('yaw', '<u2'), ('pitch', '<u2'), ('width', '<u2'), ('depth', 'u1'), ('n', 'u1'),
                 ('rail', 'u1'), ('flags', 'u1'), ('seed', 'u1'), ('shade', 'u1')])   # one run of balconies above each other
 LEFT, RIGHT, MEASURED, WRAP = 1, 2, 4, 8                # side panels; from the scan; runs past the wall's end by its depth, round a corner
 GLASS, TINT, PICKET, SOLID = 0, 1, 2, 3
 
-def floors(style, fh, top):
-    """The floor lines facade.ts draws, above the building's base: (first line, floor height, number of storeys above `ground`)."""
-    ground = 0. if style in (5, 6) else 4.6
+def lines(style, fh, top, high):
+    """The floor lines facade.ts draws, above the building's base: (first line, floor height, number of storeys above it).
+    Floors are level and counted from `high`, the pavement on the building's highest side."""
+    ground = high+({5: .3, 6: 0.}.get(style, 4.6))
     f = float(np.clip(min(round(fh/.025), 255)*.025, 2.2, 8))
     win = {2: 2.96*f/3, 3: 2.9*f/3.8, 4: 2.6*f/3.4, 5: 2.25*f/2.9}.get(style, f)
     return ground, f, max(0, int(np.floor((top-(.2 if style <= 2 else .5)-ground-min(win, f))/f))+1)
@@ -134,16 +141,35 @@ def invented(W, lines, rng):
             if all(c+ww/2+.6 < a or c-ww/2-.6 > b for a, b in have): out.append((w, c-ww/2, c+ww/2, depth, LEFT | RIGHT))
     return out
 
+def low_rise(W, lines, rng):
+    """A walk-up: one row of small balconies on each long side, evenly spaced."""
+    g = lines[0]; wide, depth = rng.uniform(2.3, 3.2), rng.uniform(1.0, 1.35); bay = rng.uniform(6.2, 8.5); out = []
+    good = [w for w in W if w.v1 > g+5 and w.u1-w.u0 >= 6]
+    long = max((w.u1-w.u0 for w in good), default=0)
+    for w in good:
+        L = w.u1-w.u0
+        if L < .55*long: continue
+        n = max(1, int(L//bay)); ww = min(wide, L/n-1.6)
+        out += [(w, c-ww/2, c+ww/2, depth, LEFT | RIGHT) for c in w.u0+L*(np.arange(n)+.5)/n]
+    return out
+
+def publish(src, recs):
+    r = np.array(recs, REC); return parts.publish('balconies', src, r, dict(scale=.01))
+
 def main(src):
-    built = pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb'))
+    f = WORK/'G5'/f'{src}_built.pkl'
+    built = pickle.load(open(f, 'rb')) if f.exists() else []
+    if not built:
+        publish(src, []); print(src, 'no buildings' if f.exists() else 'no built buildings (run pipeline.buildings.build)', '-> no balconies'); return
     fp = gpd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet').reset_index(drop=True)
     style = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').set_index('bid')
     b, _ = assign.buildings(src); b = b.reset_index(drop=True); o = assign.osm(b); par = assign.parcels(b)
-    info = pd.DataFrame(dict(bid=b.bid, cls=b.cls, ocls=o['class'], sub=o.subtype, zone=par.zone, year=par.year)).set_index('bid')
+    info = pd.DataFrame(dict(bid=b.bid, cls=b.cls, ocls=o['class'], sub=o.subtype, zone=par.zone, year=par.year, area=b.area)).set_index('bid')
     gone = landmark_bids(fp); site = Site(src, built, fp)
-    f = scan_read(src); c = f.label; k = np.isin(c, (1, 5, 6))
+    highs = dict(zip(fp.bid, fp.high)) if 'high' in fp else {}                 # column written by buildings.build --pack
+    f = scan_read(src); k = np.isin(f.label, (1, 5, 6))
     P = np.c_[np.asarray(f.x)[k], np.asarray(f.y)[k], np.asarray(f.z)[k]]; P = P[np.argsort(P[:, 0])]
-    recs, rows, placed, stats = [], [], [], dict(residential=0, buildings=0, measured=0, invented=0)
+    recs, rows, stats = [], [], dict(residential=0, buildings=0, low_rise=0, houses_left_bare=0, measured=0, invented=0); cx, cy, cz = parts.corner(src)
     for x in built:
         bid = x['bid']
         if bid not in style.index or bid not in info.index or bid in gone: continue
@@ -153,8 +179,13 @@ def main(src):
         if not (sty == 2 or sty in (3, 4, 5) and apts): continue
         W = walls_of(x)
         if not W: continue
-        h = max(w.v1 for w in W); g, fh, nf = floors(sty, float(st.floor_height), h)
-        if h < 8.5: continue
+        h = max(w.v1 for w in W); high = float(np.nan_to_num(highs.get(bid, 0.))); g, fh, nf = lines(sty, float(st.floor_height), h, high)
+        if h < 8: continue
+        zone = str(a.zone)
+        # downtown (DD) keeps the tower rule for everything but plain houses
+        if tags & HOUSES or h < 15 and not zone.startswith('DD') and (a.area < 250 or zone.startswith('R') and not zone.startswith('RM') and 'apartments' not in tags and a.area < 450):
+            stats['houses_left_bare'] += 1; continue
+        low_block = h < 15 and not zone.startswith('DD') and sty != 2
         stats['residential'] += 1
         rng = np.random.default_rng(int(bid)); year = float(a.year) if np.isfinite(a.year) else (1995 if h > 60 else 1975)
         if year >= 1990: rail = GLASS if rng.random() < .65 else TINT
@@ -170,48 +201,46 @@ def main(src):
         other.pitch = np.arange(2.55, 3.46, .025)
         cands = []
         for w in W:
-            if w.u1-w.u0 < 6 or w.v1 < g+9: continue
+            if low_block or w.u1-w.u0 < 6 or w.v1 < g+9: continue
             for uc, wd, dp, inside, pitch in evidence(w, q, (g, fh, nf), other):
                 # behind the drawn wall (recessed) a balcony cannot be seen: it gets a shallow projection
                 d = .7 if inside else float(np.clip(dp, .8, 2.2))
                 u0, u1 = max(w.u0, uc-wd/2), min(w.u1, uc+wd/2)
                 cands.append((w, u0, u1, d, LEFT | RIGHT | MEASURED, dict(scan_depth=-dp if inside else dp, scan_pitch=pitch)))
         have = {id(c[0]) for c in cands}
-        cands += [(*c, {}) for c in invented(W, (g, fh, nf), rng) if id(c[0]) not in have]
+        cands += [(*c, {}) for c in (low_rise if low_block else invented)(W, (g, fh, nf), rng) if id(c[0]) not in have]
         mine, any_ = [], False
         for w, u0, u1, d, flags, scan in cands:
             back = min(u1, w.u1)                                         # a corner wrap sticks out past the end of its wall
             if back-u0 < 2: continue
             low, poly = site.free(w, bid, u0, u1, d)
-            _, _, top_nf = floors(sty, float(st.floor_height), w.v1)     # this wall's own top, as the shader has it
-            first = 1 if sty in (5, 6) else int(rng.random() < .25) if not flags & MEASURED else 0
+            _, _, top_nf = lines(sty, float(st.floor_height), w.v1, high)   # this wall's own top, as the shader has it
+            first = 1 if sty in (5, 6) else 0 if low_block else int(rng.random() < .25) if not flags & MEASURED else 0
             ok = []
-            for i in range(first, top_nf-1):
+            for i in range(first, top_nf if low_block else top_nf-1):
                 v = g+i*fh
                 if w.base+v-SLAB < low or not w.area.covers(shapely.box(u0+.01, v-SLAB, back-.01, v+RAIL)): continue
                 z = (w.base+v-SLAB, w.base+v+RAIL)
                 if any(z[0] < z1 and z0 < z[1] and poly.intersection(p).area > .05 for p, z0, z1 in mine): continue
                 ok.append((i, z))
-            if len(ok) < 2: continue
+            if len(ok) < (1 if low_block else 2): continue
             mine += [(poly, *z) for _, z in ok]; any_ = True
             ks = np.array([i for i, _ in ok])
             for run in np.split(ks, np.flatnonzero(np.diff(ks) != 1)+1):
                 xy = w.xy((u0+u1)/2, 0); y = w.base+g+run[0]*fh
                 pos = world(xy[0], xy[1], y)
                 yaw = np.arctan2(w.n[0], -w.n[1]) % (2*np.pi)
-                recs.append((*np.round(np.multiply(pos, 100)).astype(int), int(round(yaw/(2*np.pi)*65536)) % 65536, int(round(fh*1000)),
+                q = np.round(np.subtract(pos, (cx, cy, cz))*100).astype(int)
+                recs.append((*q, int(round(yaw/(2*np.pi)*65536)) % 65536, int(round(fh*1000)),
                              int(round((u1-u0)*100)), int(round(d*50)), len(run), rail, flags, seed, shade))
                 stats['measured' if flags & MEASURED else 'invented'] += len(run)
                 rows.append(dict(bid=bid, style=sty, nx=w.n[0], ny=w.n[1], offset=w.off, u0=u0, u1=u1, depth=d, z0=y, floor_height=fh, floors=len(run),
                                  base=w.base, measured=bool(flags & MEASURED), geometry=shapely.LineString(w.xy([u0, back], [0, 0])), **scan))
-        stats['buildings'] += any_
-    r = np.array(recs, REC); out = OUT/'balconies'; out.mkdir(parents=True, exist_ok=True)
-    (out/f'{src}.bin').write_bytes(r.tobytes())
-    idx = out/'balconies.json'; files = sorted(p.name for p in out.glob('*.bin'))
-    idx.write_text(json.dumps(dict(files=files, stride=REC.itemsize, fields=[[n, REC.fields[n][0].str, REC.fields[n][1]] for n in REC.names])))
-    (WORK/'S16').mkdir(exist_ok=True)
-    gpd.GeoDataFrame(rows, geometry='geometry', crs=26910).to_parquet(WORK/'S16'/f'{src}_walls.parquet')
-    print(src, stats, 'balconies', stats['measured']+stats['invented'], 'runs', len(r), f'{r.nbytes/1e3:.0f} kB')
+        stats['buildings'] += any_; stats['low_rise'] += any_ and low_block
+    size = publish(src, recs)
+    (WORK/'C4').mkdir(exist_ok=True)
+    if rows: gpd.GeoDataFrame(rows, geometry='geometry', crs=26910).to_parquet(WORK/'C4'/f'{src}_balcony_walls.parquet')
+    print(src, stats, 'balconies', stats['measured']+stats['invented'], 'runs', len(recs), f'{size/1e3:.0f} kB')
 
 if __name__ == '__main__':
     import time; t = time.time()

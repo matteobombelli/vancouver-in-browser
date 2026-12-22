@@ -2,8 +2,11 @@ import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, 
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { LayerFactory } from '../core/types'
 import { DAY, day, share } from '../core/day'
+import { parts, type Tile } from '../core/parts'
 // Overhead wires and their poles from pipeline/wires/pack.py. All wires are one instanced ribbon; poles are instances like furniture.ts.
 const CELL = 125, FAR = 450, POLE_FAR = 700
+const MOST = 50000, MOST_POLES = [2500, 700, 900]   // segments; wooden poles, transformers, steel poles. The farthest are left out
+const PIECES = 6                                   // a hanging span is drawn as this many straight pieces
 // by wire type: contact, span, hanger, power, telephone, service drop
 const WIDTH = [.012, .008, .008, .015, .03, .015]
 const COLOUR = [0x584636, 0x3c3f41, 0x3c3f41, 0x35383a, 0x1b1c1d, 0x222324].map(c => new Color(c))
@@ -26,40 +29,53 @@ const POLES = [
 ]
 
 const make: LayerFactory = async ctx => {
-  const head = await (await fetch('/tiles/wires/wires.json')).json()
-  const segCells = new Map<string, number[]>(), poleCells = new Map<string, { kind: number, m: Matrix4 }[]>()
-  const cell = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
-  for (const [src, t] of Object.entries<any>(head.tiles)) {
-    const d = new DataView(await (await fetch(`/tiles/wires/${src}.bin`)).arrayBuffer())
-    const at = (o: number) => [0, 1, 2].map(a => t.origin[a] + t.scale * d.getUint16(o + 2 * a, true))
-    for (let i = 0; i + 1 < t.vertices; i++) {
-      if (!d.getUint8(i * 8 + 7)) continue
-      const a = at(i * 8), b = at(i * 8 + 8), key = cell((a[0] + b[0]) / 2, (a[2] + b[2]) / 2)
-      let list = segCells.get(key); if (!list) segCells.set(key, list = [])
-      list.push(...a, ...b, d.getUint8(i * 8 + 6))
+  interface Cell { from: Float32Array; to: Float32Array; type: Float32Array; poles: { kind: number, m: ArrayLike<number> }[] }
+  const cells = new Map<string, Map<string, Cell>>()   // cell -> tile -> what that tile has there
+  let version = 0, scale = 0, pad = 0
+
+  function* add(tile: Tile, d: DataView) {
+    const own = tile.own as { vertices: number, poles: number }, mine = new Map<string, { from: number[], to: number[], type: number[], poles: Cell['poles'] }>()
+    const origin = [tile.x - pad, -10, tile.z - pad]
+    const at = (o: number) => [0, 1, 2].map(a => origin[a] + scale * d.getUint16(o + 2 * a, true))
+    const cell = (x: number, z: number) => {
+      const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
+      let c = mine.get(key); if (!c) mine.set(key, c = { from: [], to: [], type: [], poles: [] })
+      return c
     }
-    for (let i = 0; i < t.poles; i++) {
-      const o = t.vertices * 8 + i * 10, p = at(o), kind = d.getUint8(o + 6), height = d.getUint8(o + 8) / 10, key = cell(p[0], p[2])
-      let list = poleCells.get(key); if (!list) poleCells.set(key, list = [])
-      list.push({ kind, m: new Matrix4().makeRotationY(-d.getUint8(o + 7) / 256 * Math.PI * 2).scale(new Vector3(1, height / POLES[kind].h, 1)).setPosition(p[0], p[1], p[2]) })
+    for (let i = 0; i + 1 < own.vertices; i++) {
+      const next = d.getUint8(i * 8 + 7); if (!next) continue
+      const a = at(i * 8), b = at(i * 8 + 8), c = cell((a[0] + b[0]) / 2, (a[2] + b[2]) / 2), type = d.getUint8(i * 8 + 6)
+      const n = next > 1 ? PIECES : 1, sag = (next - 1) / 100
+      for (let k = 0; k < n; k++) for (const [list, u] of [[c.from, k / n], [c.to, (k + 1) / n]] as const)
+        list.push(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u - 4 * u * (1 - u) * sag, a[2] + (b[2] - a[2]) * u)
+      for (let k = 0; k < n; k++) c.type.push(type)
+      if (i % 200 === 199) yield
+    }
+    for (let i = 0; i < own.poles; i++) {
+      const o = own.vertices * 8 + i * 10, p = at(o), kind = d.getUint8(o + 6), height = d.getUint8(o + 8) / 10
+      cell(p[0], p[2]).poles.push({ kind, m: new Matrix4().makeRotationY(-d.getUint8(o + 7) / 256 * Math.PI * 2).scale(new Vector3(1, height / POLES[kind].h, 1)).setPosition(p[0], p[1], p[2]).elements })
+      if (i % 200 === 199) yield
+    }
+    for (const [key, c] of mine) {
+      let list = cells.get(key); if (!list) cells.set(key, list = new Map())
+      list.set(tile.name, { from: new Float32Array(c.from), to: new Float32Array(c.to), type: new Float32Array(c.type), poles: c.poles })
+      version++
+      yield
     }
   }
-  const segs = new Map([...segCells].map(([k, v]) => [k, new Float32Array(v)]))
-  // the busiest window of cells the camera could ever draw
+  const stream = await parts('wires', POLE_FAR + 300, head => {
+    scale = head.scale; pad = head.pad
+    return { add, drop: tile => { for (const [key, c] of cells) { c.delete(tile.name); if (!c.size) cells.delete(key) } version++ } }
+  })
   const span = (r: number) => Math.ceil(r / CELL)
-  const busiest = <T,>(cells: Map<string, T>, r: number, size: (v: T) => number) => {
-    const n = span(r), per = new Map<string, number>()
-    for (const [key, v] of cells) {
-      const c = size(v); if (!c) continue
-      const [i, j] = key.split(',').map(Number)
-      for (let a = i - n; a <= i + n; a++) for (let b = j - n; b <= j + n; b++) per.set(`${a},${b}`, (per.get(`${a},${b}`) ?? 0) + c)
-    }
-    return Math.max(0, ...per.values())
-  }
+  // the cells of a window, nearest first
+  const ring: [number, number][] = []
+  for (let a = -span(POLE_FAR); a <= span(POLE_FAR); a++) for (let b = -span(POLE_FAR); b <= span(POLE_FAR); b++) ring.push([a, b])
+  ring.sort((p, q) => p[0] * p[0] + p[1] * p[1] - q[0] * q[0] - q[1] * q[1])
 
   // wires: a camera-facing ribbon per segment, never thinner than 1.1 pixels; a thinner wire is made fainter instead
-  const data = new Float32Array(busiest(segs, FAR, v => v.length)), buffer = new InstancedBufferAttribute(new Float32Array(data.length / 7 * 3), 3)
-  const to = new InstancedBufferAttribute(new Float32Array(data.length / 7 * 3), 3), type = new InstancedBufferAttribute(new Float32Array(data.length / 7), 1)
+  const buffer = new InstancedBufferAttribute(new Float32Array(MOST * 3), 3)
+  const to = new InstancedBufferAttribute(new Float32Array(MOST * 3), 3), type = new InstancedBufferAttribute(new Float32Array(MOST), 1)
   const ribbon = new InstancedBufferGeometry()
   ribbon.setAttribute('position', new BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3)); ribbon.setIndex([0, 1, 2, 0, 2, 3])
   ribbon.setAttribute('from', buffer); ribbon.setAttribute('to', to); ribbon.setAttribute('kind', type)
@@ -98,40 +114,40 @@ const make: LayerFactory = async ctx => {
   wires.frustumCulled = false; wires.visible = false; ctx.scene.add(wires)
 
   const poles = POLES.map((model, k) => {
-    const most = busiest(poleCells, POLE_FAR, v => v.filter(p => p.kind === k).length)
     const mat = new MeshStandardMaterial({ vertexColors: true, roughness: .8 })
     mat.onBeforeCompile = s => {   // shrink away to nothing toward the draw distance
       s.vertexShader = s.vertexShader.replace('#include <begin_vertex>',
         `#include <begin_vertex>\ntransformed *= 1. - smoothstep(${POLE_FAR * .75}., ${POLE_FAR}., distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz));`)
     }
     mat.customProgramCacheKey = () => 'wires pole'
-    const m = new InstancedMesh(model.g(), share(mat), Math.max(1, most))
+    const m = new InstancedMesh(model.g(), share(mat), MOST_POLES[k])
     m.count = 0; m.visible = false; m.frustumCulled = false; ctx.scene.add(m); return m
   })
 
   let last = ''
+  const used = (a: InstancedBufferAttribute, n: number) => { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true }
   return {
     name: 'wires',
+    busy: stream.busy,
     update(_dt, camera) {
+      stream.update(camera)
       ctx.renderer.getDrawingBufferSize(view.value)
       const p = camera.position, ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL), high = p.y > POLE_FAR + 200
-      const key = high ? 'high' : `${ci},${cj}`
-      if (key === last) return          // refill only when the camera changes cell
+      const key = high ? 'high' : `${ci},${cj},${version}`
+      if (key === last) return          // refill only when the camera changes cell or a tile arrives
       last = key
       let n = 0
       for (const m of poles) m.count = 0
-      if (!high) for (let a = -span(POLE_FAR); a <= span(POLE_FAR); a++) for (let b = -span(POLE_FAR); b <= span(POLE_FAR); b++) {
-        const k = `${ci + a},${cj + b}`
-        for (const put of poleCells.get(k) ?? []) { const m = poles[put.kind]; m.setMatrixAt(m.count++, put.m) }
-        const s = Math.max(Math.abs(a), Math.abs(b)) <= span(FAR) && segs.get(k)
-        if (s) { data.set(s, n); n += s.length }
+      if (!high) for (const [a, b] of ring) for (const c of cells.get(`${ci + a},${cj + b}`)?.values() ?? []) {
+        for (const put of c.poles) { const m = poles[put.kind]; if (m.count < MOST_POLES[put.kind]) m.instanceMatrix.array.set(put.m, 16 * m.count++) }
+        const k = c.type.length
+        if (Math.max(Math.abs(a), Math.abs(b)) <= span(FAR) && n + k <= MOST) {
+          buffer.array.set(c.from, n * 3); to.array.set(c.to, n * 3); type.array.set(c.type, n); n += k
+        }
       }
-      for (let i = 0, j = 0; j < n; i++, j += 7) {
-        buffer.array.set([data[j], data[j + 1], data[j + 2]], i * 3); to.array.set([data[j + 3], data[j + 4], data[j + 5]], i * 3); type.array[i] = data[j + 6]
-      }
-      ribbon.instanceCount = n / 7; wires.visible = n > 0
-      buffer.needsUpdate = to.needsUpdate = type.needsUpdate = true
-      for (const m of poles) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true }
+      ribbon.instanceCount = n; wires.visible = n > 0
+      used(buffer, n); used(to, n); used(type, n)
+      for (const m of poles) { m.visible = m.count > 0; used(m.instanceMatrix, m.count) }
     },
   }
 }

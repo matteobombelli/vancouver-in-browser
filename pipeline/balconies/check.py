@@ -1,10 +1,13 @@
-"""Reads the written .bin back against the drawn buildings. usage: python -m pipeline.balconies.check 490500_5458500"""
+"""Reads the written .bin back against the drawn buildings. usage: python -m pipeline.balconies.check SRC"""
 import sys, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely
-from pipeline.common.grid import WORK, OUT, ORIGIN
+from pipeline.common import parts
+from pipeline.common.grid import WORK, ORIGIN, SRC, parse
 from pipeline.streets.pack import Ground, vectors, surfaces
-from pipeline.balconies.pack import REC, SLAB, RAIL, WRAP, MEASURED
+from pipeline.balconies.pack import OUTSIDE, SLAB, RAIL, WRAP, MEASURED
 
 def main(src):
+    R, _ = parts.read('balconies', src)
+    if not len(R): print(src, 'no balconies'); return
     built = pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')); style = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').set_index('bid')
     A, B, C, who, base = [], [], [], [], []; roofs, rz, rwho = [], [], []
     for x in built:
@@ -18,10 +21,9 @@ def main(src):
     top = pd.Series({x['bid']: max(p[:, 2].max() for w, p, t, n in x['lod']['2.2']) for x in built}).reindex(fp.bid).fillna(0).values
     rt = shapely.STRtree(roofs); load, r = vectors(src); road = surfaces(load, r)[1]; shapely.prepare(road); G = Ground(src)
 
-    R = np.frombuffer((OUT/'balconies'/f'{src}.bin').read_bytes(), REC)
     i = np.repeat(np.arange(len(R)), R['n']); k = np.arange(len(i))-np.repeat(np.cumsum(R['n'].astype(int))-R['n'], R['n']); q = R[i]; n = len(q)
-    y = q['y']/100+k*q['pitch']/1000; wid = q['width']/100; dep = q['depth']/50
-    c = np.c_[q['x']/100+ORIGIN[0], ORIGIN[1]-q['z']/100]; yaw = q['yaw']/65536*2*np.pi
+    cx, cy, cz = parts.corner(src); y = cy+q['y']/100+k*q['pitch']/1000; wid = q['width']/100; dep = q['depth']/50
+    c = np.c_[cx+q['x']/100+ORIGIN[0], ORIGIN[1]-(cz+q['z']/100)]; yaw = q['yaw']/65536*2*np.pi
     nrm = np.c_[np.sin(yaw), -np.cos(yaw)]; tan = np.c_[-nrm[:, 1], nrm[:, 0]]
     at = lambda u, d: c+tan*u[:, None]+nrm*d[:, None]
     on = wid-np.where(q['flags'] & WRAP, dep, 0)            # the part with its own wall behind it
@@ -39,7 +41,8 @@ def main(src):
     floating = int((worst > .05).sum())
     # floor lines of facade.ts
     sty = style['style'].reindex(owner).values.astype(int); fh = np.clip(np.minimum(np.round(style.floor_height.reindex(owner).values/.025), 255)*.025, 2.2, 8)
-    line = (y-ground-np.where(np.isin(sty, (5, 6)), 0, 4.6))/fh; miss = np.abs(line-np.round(line))*fh
+    high = pd.Series(fp['high'].values if 'high' in fp else 0., index=fp.bid.values).reindex(owner).fillna(0).values
+    line = (y-ground-high-np.select([sty == 5, sty == 6], [.3, 0.], 4.6))/fh; miss = np.abs(line-np.round(line))*fh
     # plan samples against every drawn roof, neighbours, and the road
     U, D = np.meshgrid(np.linspace(0, 1, 9), np.linspace(0, 1, 5)); U, D = U.ravel(), D.ravel(); poke = np.zeros(n, bool)
     for u, d in zip(U, D):
@@ -48,8 +51,13 @@ def main(src):
     a, t = ft.query(rect, predicate='dwithin', distance=2.95); near = np.zeros(n, bool); m = (fp.bid.values[t] != owner[a]) & (top[t] > y[a]-SLAB); near[a[m]] = True
     g = np.max([G(at(-wid/2, dep)), G(at(wid/2, dep))], 0); over = shapely.intersects(road, rect) & (y-SLAB-g < 5)
     meas = (q['flags'] & MEASURED) > 0
+    e0, n0 = parse(src); out = np.maximum(np.maximum(e0-c[:, 0], c[:, 0]-e0-SRC), np.maximum(n0-c[:, 1], c[:, 1]-n0-SRC))
+    foreign = ~np.isin(owner[owner != 0], fp.bid.values)
+    assert not foreign.any() and out.max() <= OUTSIDE, 'something belongs to another tile'
+    print(f'on buildings of another tile: {foreign.sum()}; anchors past the edge (walls of own buildings): {(out > 0).sum()}, at most {max(out.max(), 0):.1f} m')
     print(f'buildings with balconies {len(np.unique(owner))}\nbalconies {n} (measured {meas.sum()}, invented {n-meas.sum()}) in {len(R)} runs')
     print(f'floating off the wall > 5 cm: {floating}\nthrough a roof or another block: {poke.sum()}\nwithin 3 m of a taller neighbour: {near.sum()}')
     print(f'floor line mismatch > 0.15 m: {(miss > .15).sum()} (max {miss.max():.3f})\nover a carriageway below 5 m: {over.sum()}')
 
-if __name__ == '__main__': main(sys.argv[1])
+if __name__ == '__main__':
+    for src in sys.argv[1:]: main(src)
