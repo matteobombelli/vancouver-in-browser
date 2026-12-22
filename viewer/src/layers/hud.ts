@@ -4,6 +4,7 @@ import { OVERVIEWS, PLACES } from '../layers-lib/hud/destinations'
 import { build } from '../layers-lib/hud/dom'
 import { flight } from '../layers-lib/hud/flight'
 import { loadPlaces } from '../layers-lib/hud/places'
+import { timePanel } from '../layers-lib/hud/time'
 
 const HIGH = 250 // above this height over the ground only the neighbourhood is named
 
@@ -11,6 +12,7 @@ const make: LayerFactory = ctx => {
   const { camera: cam, canvas } = ctx
   const el = build(ctx.ui, matchMedia('(pointer: coarse)').matches)
   const still = matchMedia('(prefers-reduced-motion: reduce)')
+  const time = timePanel(el.root, canvas, still)
   let places: Awaited<ReturnType<typeof loadPlaces>> | null = null
   loadPlaces(`${import.meta.env.BASE_URL}tiles/places/places.bin`).then(p => { places = p }, e => console.error(e))
 
@@ -66,6 +68,7 @@ const make: LayerFactory = ctx => {
       if (!el.credits.hidden) { showCredits(false); el.link.focus() }
       help(0)
     }
+    else time.key(e.code)
   })
 
   const set = (node: HTMLElement, text: string) => {
@@ -75,6 +78,7 @@ const make: LayerFactory = ctx => {
   return {
     name: 'hud',
     update(dt) {
+      time.update(dt)
       if (fly && !fly(dt)) fly = null
       if (helpLeft && (helpLeft = Math.max(helpLeft - dt, 0)) === 0) help(0)
       if ((wait -= dt) > 0) return

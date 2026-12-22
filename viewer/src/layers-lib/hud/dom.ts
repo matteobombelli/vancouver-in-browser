@@ -12,12 +12,24 @@ const CSS = `
 .hud .height{font-size:12px;opacity:.75;font-variant-numeric:tabular-nums}
 .hud .credits-link{position:absolute;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));text-decoration:underline;text-underline-offset:3px;z-index:2}
 .hud .go{position:absolute;right:max(16px,env(safe-area-inset-right));top:max(16px,env(safe-area-inset-top))}
+.hud .time{position:absolute;right:calc(max(16px,env(safe-area-inset-right)) + 80px);top:max(16px,env(safe-area-inset-top));width:min(320px,calc(100% - 112px));height:40px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 12px 0 4px;pointer-events:auto}
+.hud .play{flex:none;width:32px;height:32px;padding:0;border-radius:8px;display:grid;place-items:center}
+.hud .play:hover{background:rgba(48,62,76,.85)}
+.hud .play svg{width:14px;height:14px;fill:currentColor}
+.hud .play .pause,.hud .play.on .run{display:none}
+.hud .play.on .pause{display:block}
+.hud .clock{flex:none;width:4.7em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hud .time input{flex:1;min-width:0;height:32px;margin:0;appearance:none;background:none;cursor:pointer;border-radius:6px}
+.hud .time input::-webkit-slider-runnable-track{height:8px;border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,.55);background:linear-gradient(90deg,#0b1430 25%,#e08a58 29.5%,#8ec5f0 36%,#8ec5f0 72%,#e0764a 79.5%,#0b1430 85%)}
+.hud .time input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;margin-top:-4px;border-radius:50%;background:#fff;border:2px solid #111a22;box-shadow:0 0 0 1px #fff}
+.hud .time input::-moz-range-track{height:8px;border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,.55);background:linear-gradient(90deg,#0b1430 25%,#e08a58 29.5%,#8ec5f0 36%,#8ec5f0 72%,#e0764a 79.5%,#0b1430 85%)}
+.hud .time input::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid #111a22}
 .hud .list{position:absolute;right:max(16px,env(safe-area-inset-right));top:calc(max(16px,env(safe-area-inset-top)) + 48px);width:260px;max-height:calc(100% - 200px);overflow:auto;overscroll-behavior:contain;pointer-events:auto;padding:8px}
 .hud h2{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.7;margin:8px 10px 4px}
 .hud ul{list-style:none;margin:0;padding:0}
 .hud li button{display:block;width:100%;text-align:left;padding:8px 10px;border-radius:8px}
 .hud .list :focus-visible{outline-offset:-2px;box-shadow:none}
-.hud .help{position:absolute;left:50%;top:max(72px,env(safe-area-inset-top));transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;padding:12px 20px;text-align:center;transition:opacity .6s,visibility .6s}
+.hud .help{position:absolute;left:50%;top:calc(max(16px,env(safe-area-inset-top)) + 56px);transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;padding:12px 20px;text-align:center;transition:opacity .6s,visibility .6s}
 .hud .help span{display:inline-block;margin:2px 10px}
 .hud .help.off{opacity:0;visibility:hidden}
 .hud .credits{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(480px,calc(100% - 32px));max-height:calc(100% - 144px);overflow:auto;box-sizing:border-box;padding:20px 24px;pointer-events:auto;background:rgba(12,18,24,.93);z-index:1}
@@ -44,9 +56,14 @@ export function build(ui: HTMLElement, touch: boolean) {
   root.className = 'hud'
   const hints = touch
     ? ['Drag to look', 'Two fingers to move', 'Pinch to zoom']
-    : ['Drag to look', 'WASD to move', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'H hide', '? help']
+    : ['Drag to look', 'WASD to move', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'H hide', '? help']
   root.innerHTML = `
 <button type="button" class="pill go" aria-expanded="false" aria-controls="hud-list">Go to</button>
+<div class="pill time" role="group" aria-label="Time of day">
+<button type="button" class="play" aria-label="Play the day"><svg class="run" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 1l11 6-11 6z"/></svg><svg class="pause" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 1h4v12H2zM8 1h4v12H8z"/></svg></button>
+<span class="clock"></span>
+<input type="range" min="0" max="1435" step="5" aria-label="Time of day">
+</div>
 <nav class="pill list" id="hud-list" aria-label="Go to" hidden></nav>
 <div class="pill help">${hints.map(h => `<span>${h}</span>`).join('')}</div>
 <div class="pill where"><div class="street">Vancouver</div><div class="area" hidden></div><div class="height"></div></div>
