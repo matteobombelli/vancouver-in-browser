@@ -1,7 +1,10 @@
-"""The second wave of standing things: recorded ones at their real positions, then a sparse seeded set of invented ones.
-Records reuse the furniture layout; kinds are appended after pack.OLD. Called by pack.run."""
-import json, re, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
-from pipeline.common.grid import WORK, OUT, ORIGIN, parse
+"""Room for everything, and the second wave of standing things: recorded ones at their real positions, then a sparse seeded set
+of invented ones. Called by pack.run."""
+import json, re, numpy as np, pandas as pd, shapely
+from pipeline.trees.read import standing as trees
+from pipeline.furniture import kerbside
+from pipeline.furniture.kerbside import seeded, bearing
+from pipeline.furniture.read import KINDS
 from pipeline.streets.pack import U, polygons
 
 # footprint (across, deep) in metres with the front towards `heading`; 'fence', 'handrail' and 'basin' take their size from height
@@ -14,14 +17,18 @@ FOOT = {'lamp': (.5, .5), 'post': (.6, .6), 'signal': (.5, .5), 'beacon': (.4, .
         'newsbox': (.46, .42), 'stop_sign': (.12, .12), 'oneway_sign': (.12, .12), 'noparking_sign': (.12, .12), 'disabled_sign': (.12, .12),
         'grate': (1.0, 1.0), 'cctv': (0, 0), 'blade': (0, 0), 'phase': (0, 0)}
 ATTACHED = ['cctv', 'blade', 'phase']                                # carried by a pole that stands anyway
-NEW = [k for k in FOOT if k not in ('lamp', 'post', 'signal', 'beacon', 'hydrant', 'bench', 'bus_stop', 'waste_basket', 'bicycle_parking', 'bollard', 'post_box')]
-REAL = dict(meter='parking meters', paystation='parking meters', mapstand='wayfinding/OSM map', drinking='city', washroom='city', panel='city/OSM',
+FIRST = KINDS[:11]                                                   # read by pipeline.furniture.pack.items; the rest are made here
+assert set(FOOT) == set(KINDS)
+REAL = dict(lamp='city', hydrant='city', signal='city', beacon='city', post='city', paystation='parking meters', mapstand='wayfinding/OSM map', drinking='city', washroom='city', panel='city/OSM',
             cart='city vendors', art='city public art', shelter='OSM tag', bench_stop='OSM tag', bin_stop='OSM tag', dock='OSM station',
             dock_post='OSM station', billboard='OSM', vending='OSM', atm='OSM', planter='OSM', fence='OSM', handrail='OSM', gate='OSM',
-            line_bollard='OSM', infoboard='OSM', basin='OSM', disabled_sign='city', cctv='OSM')   # anything else is invented
+            line_bollard='OSM', infoboard='OSM', basin='OSM', disabled_sign='city', cctv='OSM', bench='OSM', bus_stop='OSM',
+            waste_basket='OSM', bollard='OSM', post_box='OSM')       # meter and bicycle_parking say in their seed; the rest is invented
 T = 60.0                                                             # signal cycle, s (also in check.py and layers/furniture.ts)
 
-def size(kind, height):
+def size(kind, height, seed=0):
+    if kind == 'meter' and seed & 3 == 1: return .52, .24
+    if kind == 'bicycle_parking': return [(.7, .14), (1.75, .5), (1.75, .75)][seed >> 1 & 3]
     if kind in ('fence', 'handrail'): return height, .1
     if kind == 'basin': return 2*height, 2*height
     return FOOT[kind]
@@ -31,24 +38,7 @@ def rect(e, n, heading, w, d):
     return shapely.Polygon([c+f+s, c+f-s, c-f-s, c-f+s])
 
 def unit(v): return v/max(np.hypot(*v), 1e-9)
-def bearing(v): return float(np.degrees(np.arctan2(v[0], v[1])) % 360)
 def right(d): return np.array([d[1], -d[0]])
-def seeded(*xs): return zlib.crc32(json.dumps([round(float(x), 1) for x in xs]).encode())
-
-def standing(t):
-    """What other layers already stand on the ground: tree trunks and the wire job's poles."""
-    out = {}
-    j = json.loads((OUT/'trees/trees.json').read_text())
-    a = np.fromfile(OUT/'trees'/j['file'], np.dtype({'names': [f[0] for f in j['fields']], 'formats': [f[1] for f in j['fields']], 'offsets': [f[2] for f in j['fields']], 'itemsize': j['stride']}))
-    xy = np.c_[j['origin'][0]+j['scale']*a['x']+ORIGIN[0], ORIGIN[1]-(j['origin'][2]+j['scale']*a['z'])]
-    out['trees'] = xy[t.mine(xy)]
-    poles = np.zeros((0, 2)); w = OUT/'wires/wires.json'
-    if w.exists() and t.src in (W := json.loads(w.read_text())['tiles']):
-        m = W[t.src]; b = (OUT/f'wires/{t.src}.bin').read_bytes()
-        Q = np.frombuffer(b, np.dtype([('p', '<u2', 3), ('kind', 'u1'), ('yaw', 'u1'), ('h', 'u1'), ('pad', 'u1')]), offset=m['vertices']*8)
-        p = m['origin']+m['scale']*Q['p'].astype(float); poles = np.c_[p[:, 0]+ORIGIN[0], ORIGIN[1]-p[:, 2]][Q['kind'] != 1]
-    out['poles'] = poles
-    return out
 
 class Road:
     """Nearest drawn road: the point on it and its direction."""
@@ -61,18 +51,15 @@ class Road:
         return q, unit(v), i, a
 
 class Place:
-    """Keeps every footprint off the carriageway (0.4 m), bike tracks, buildings and each other."""
-    def __init__(s, t, d, fp, road, cycle_half):
+    """Keeps every footprint off the carriageway and lanes (0.4 m from the kerb), bike tracks, buildings and each other."""
+    def __init__(s, t, fp, road, cycle_half):
         s.t = t; s.road = road
-        s.kerb = {False: U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4)]), True: t.deck.buffer(.42, quad_segs=4)}
+        s.kerb = {False: U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4), t.lanes.buffer(.05)]), True: t.deck.buffer(.42, quad_segs=4)}
         for g in s.kerb.values(): shapely.prepare(g)
         s.fp = fp; s.fpt = shapely.STRtree(fp); s.grid = {}; s.dropped = {}
-        obst = standing(t)
-        for r in d.itertuples():
-            if r.kind in FOOT: s.take(rect(r.e, r.n, r.heading, *FOOT[r.kind]))
-        for p in obst['poles']: s.take(shapely.Point(p).buffer(.22, 4))
-        s.trees = obst['trees']
-        s.trunks = [shapely.Point(p).buffer(.2, 4) for p in s.trees]
+        near = trees(t.src)
+        s.trees = near[t.mine(near[:, :2]), :2] if len(near) else near[:, :2]
+        s.trunks = [shapely.Point(p).buffer(.35, 4) for p in s.trees]
         for g in s.trunks: s.take(g)
         shapely.prepare(t.walk)
     def cells(s, g):
@@ -90,7 +77,9 @@ class Place:
             c = shapely.get_coordinates(g); z = s.t.G(np.r_[c, c.mean(0)[None]])
             if np.ptp(z) > .28: return False
         if len(s.fpt.query(g, predicate='dwithin', distance=clear)): return False
-        return skip_taken or not any(g.intersects(o) for c in s.cells(g) for o in s.grid.get(c, []))
+        if skip_taken: return True
+        g = g.buffer(.03, join_style='mitre')                          # positions and headings are stored rounded
+        return not any(g.intersects(o) for c in s.cells(g) for o in s.grid.get(c, []))
     def find(s, p, heading, w, d, deck, reach, clear=.12):
         """The nearest free spot to p: step back from the kerb and along the street."""
         q, tan, *_ = s.road(p); n = p-q; n = n - tan*(n@tan); n = unit(n) if np.hypot(*n) > .05 else right(tan)
@@ -101,8 +90,23 @@ class Place:
             if s.free(rect(*c, heading, w, d), deck, clear=clear): return c
         return None
 
+ORDER = dict(signal=0, beacon=1, lamp=2, post=2, hydrant=3, bus_stop=4, post_box=5, waste_basket=6, bench=7, bollard=8)
+
+def settle(d, place):
+    """The first-wave things, most fixed first, each moved to the nearest free spot (a signal up to 7 m, its arm following)."""
+    keep = np.zeros(len(d), bool)
+    for i in d.kind.map(ORDER).sort_values(kind='stable').index:
+        r = d.loc[i]; p = np.array([r.e, r.n]); w, dp = FOOT[r.kind]; h = r.heading; deck = not np.isnan(r.deck)
+        at = p if place.free(rect(*p, h, w, dp), deck) else place.find(p, h, w, dp, deck, 7 if r.kind in ('signal', 'beacon') else 4)
+        if at is None: place.dropped[r.kind] = place.dropped.get(r.kind, 0)+1; continue
+        keep[i] = True; place.take(rect(*at, h, w, dp)); move = at-p
+        d.loc[i, ['e', 'n']] = at
+        if r.kind == 'signal': d.loc[i, 'arm'] = r.arm+move[0]*r.re+move[1]*r.rn
+    return d[keep].reset_index(drop=True)
+
 def items(t, d, fp, lidar, cycle_half):
-    """d: the first-wave things, final. fp: building footprints. Returns (table of new records, street names)."""
+    """d: the first-wave things (cleared, with heading and deck). fp: building footprints.
+    Returns (the first wave after making room, table of the other records, street names)."""
     load = t.load; road = Road(t.roads); major = Road(t.major)
     C = []   # candidates: pri (low first), kind, e, n, face ('road', 'away', 'along', bearing), height, seed, reach
     def add(pri, kind, p, face='road', height=1.0, seed=None, reach=4.0):
@@ -111,11 +115,9 @@ def items(t, d, fp, lidar, cycle_half):
     xy = lambda g: shapely.get_coordinates(g.geometry.centroid)
     tags = lambda s: json.loads(s) if isinstance(s, str) else {}
 
-    g = load('city_parking_meters')
-    for p, head in zip(xy(g), g.meter_head.astype(str)):
-        if head == 'Zone Only': add(30, 'meter', p, 'away', seed=2)
-        elif head == 'Pay Station': add(20, 'paystation', p, 'away')
-        else: add(21, 'meter', p, 'away', seed=int(head in ('Dual', 'Twin')))
+    kerb = kerbside.Kerb(t)
+    kerbside.meters(t, kerb, add, shapely.points(d[d.kind == 'hydrant'][['e', 'n']].to_numpy(float)))
+    kerbside.racks(t, kerb, add)
     g = load('city_wayfinding_map_stands'); stands = xy(g)
     for p, o in zip(stands, pd.to_numeric(g.orientation, errors='coerce').fillna(0)): add(12, 'mapstand', p, float(o))
     for p in xy(load('city_drinking_fountains')): add(14, 'drinking', p, reach=2)
@@ -140,7 +142,7 @@ def items(t, d, fp, lidar, cycle_half):
         add(9, 'art', p, seed=variant, reach=2)
 
     det = load('osm_detail'); inf = load('osm_infrastructure')
-    stops = det[det.kind == 'highway=bus_stop']; poles = d[d.kind == 'bus_stop'][['e', 'n']].to_numpy()
+    stops = det[det.kind == 'highway=bus_stop']; poles = d[d.kind == 'bus_stop'][['e', 'n']].to_numpy(float)
     for p, tg in zip(xy(stops), stops.tags.map(tags)):
         if len(poles) and (i := np.linalg.norm(poles-p, axis=1)).min() < 4: p = poles[i.argmin()]
         q, tan, *_ = road(p); out = unit(p-q); ahead = np.array([-out[1], out[0]])   # travel direction, the kerb on its right
@@ -159,13 +161,13 @@ def items(t, d, fp, lidar, cycle_half):
     o = inf.assign(tg=inf.source_tags.map(tags))
     cls = lambda c: o[o['class'] == c]
     for p in xy(cls('planter')): add(24, 'planter', p, 'along', reach=5)
-    g = cls('atm'); g = g[~g.tg.map(lambda a: a.get('indoor') == 'yes' or a.get('level', '0') != '0')]
+    g = cls('atm'); g = g[~g.tg.map(lambda a: a.get('indoor') == 'yes' or a.get('level', '0') != '0').astype(bool)]
     for p in xy(g): add(17, 'atm', p, reach=1.5)
     g = cls('information')
     for p, tg in zip(xy(g), g.tg):
         if tg.get('information') == 'map' and not (np.linalg.norm(stands-p, axis=1) < 12).any(): add(15, 'mapstand', p, reach=2)
         elif tg.get('information') in ('board', 'guidepost') or tg.get('board_type'): add(19, 'infoboard', p, reach=2)
-    g = cls('fountain'); g = g[g.tg.map(lambda a: a.get('level', '0') == '0')]
+    g = cls('fountain'); g = g[g.tg.map(lambda a: a.get('level', '0') == '0').astype(bool)]
     for geom in g.geometry:
         r = float(np.clip(np.sqrt(geom.area/np.pi), 1.1, 5)) if geom.geom_type == 'Polygon' else 1.4
         add(7, 'basin', np.array(geom.centroid.coords[0]), 0.0, r, reach=1.5)
@@ -225,9 +227,12 @@ def items(t, d, fp, lidar, cycle_half):
             for k in range(2 + h//100 % 2): add(31, 'newsbox', p+v*(2.0+.6*k), 'road', seed=(h//7+k*3) % 6, reach=1.5)
 
     # ---- the list, on decks or not
-    c = pd.DataFrame(C); c = c.sort_values('pri', kind='stable').reset_index(drop=True)
+    c = pd.DataFrame(C, columns=['pri', 'kind', 'e', 'n', 'face', 'height', 'seed', 'reach']); c = c.sort_values('pri', kind='stable').reset_index(drop=True)
     dk = c[['e', 'n', 'kind', 'height']].copy(); lidar(dk, t); c['deck'] = dk.deck.notna()
-    place = Place(t, d, fp, road, cycle_half); out = []
+    place = Place(t, fp, road, cycle_half); out = []
+    d = settle(d, place)
+    shapely.prepare(t.walk); xy_ = d[['e', 'n']].to_numpy(float)
+    d['y'] = np.where(d.deck.notna(), d.deck, t.G(xy_)+.15*shapely.contains_xy(t.walk, *xy_.T))
     def heading(r, p):
         q, tan, *_ = road(p)
         if isinstance(r, str): return bearing(q-p) if r == 'road' else bearing(p-q) if r == 'away' else bearing(tan)
@@ -250,16 +255,18 @@ def items(t, d, fp, lidar, cycle_half):
         end = best[1][-1]+tan*.75
         if (e := place.find(end, h, *FOOT['dock_post'], False, 2)) is not None: place.take(rect(*e, h, *FOOT['dock_post'])); put('dock_post', e, h, 1, 0, False)
     for r in c.itertuples():
-        p = np.array([r.e, r.n]); h = heading(r.face, p); w, dp = size(r.kind, r.height)
+        p = np.array([r.e, r.n]); h = heading(r.face, p); seed = r.seed; w, dp = size(r.kind, r.height, seed)
         clear = .05 if r.kind in ('fence', 'handrail', 'gate', 'line_bollard') else .12
         if r.reach == 0:
             if r.kind in ('fence', 'handrail'): w -= .3              # panels of one run meet end to end
             g_ = rect(*p, h, w, dp); at = p if place.free(g_, r.deck, clear=clear) else None
         else: at = place.find(p, h, w, dp, r.deck, r.reach, clear)
+        if at is None and r.kind == 'bicycle_parking' and seed & 6:     # no room for the bicycles: the rack alone
+            seed &= ~6; w, dp = size(r.kind, r.height, seed); at = place.find(p, h, w, dp, r.deck, r.reach, clear)
         if at is None: place.dropped[r.kind] = place.dropped.get(r.kind, 0)+1; continue
         if isinstance(r.face, str): h = heading(r.face, at)
         if not place.free(rect(*at, h, w, dp), r.deck, clear=clear): h = heading(r.face, p)
-        g_ = rect(*at, h, w, dp); place.take(g_); put(r.kind, at, h, r.height, r.seed, r.deck)
+        g_ = rect(*at, h, w, dp); place.take(g_); put(r.kind, at, h, r.height, seed, r.deck)
     # tree grates, round the drawn trunks that stand in a sidewalk
     for p in place.trees:
         if not shapely.contains_xy(t.walk, *p): continue
@@ -270,13 +277,13 @@ def items(t, d, fp, lidar, cycle_half):
 
     # ---- on the poles: signal phases, street-name blades, cameras
     # junction points within 30 m are one junction and share one clock
-    lead = np.arange(len(S))
+    lead = np.arange(len(S)); sig = d[d.kind == 'signal']                # after settle: one clock per pole that stands
     for i in range(len(S)):
         for j in range(i):
             if np.hypot(*(S[i]-S[j])) < 30: lead[lead == lead[i]] = lead[j]
     names = []; short = dict(West='W', East='E', Street='St', Avenue='Ave', Drive='Dr', Place='Pl', Boulevard='Blvd', Road='Rd')
     if len(sig):
-        P = sig[['e', 'n']].to_numpy(); own = lead[np.linalg.norm(P[:, None]-S[None], axis=2).argmin(1)]
+        P = sig[['e', 'n']].to_numpy(float); own = lead[np.linalg.norm(P[:, None]-S[None], axis=2).argmin(1)]
         for j in np.unique(own):
             poles_ = sig[own == j]; axes = []; ks = []
             for h in poles_.heading:
@@ -296,21 +303,22 @@ def items(t, d, fp, lidar, cycle_half):
                 v = np.array(line.interpolate(min(a+6, line.length)).coords[0])-np.array(line.interpolate(max(a-6, 0)).coords[0])
                 streets_.setdefault(' '.join(short.get(w_, w_) for w_ in nm.split()), bearing(v))
             if len(streets_) < 2: continue
-            Q = poles_[['e', 'n']].to_numpy(); D = np.linalg.norm(Q[:, None]-Q[None], axis=2); two = {*np.unravel_index(D.argmax(), D.shape)}
+            Q = poles_[['e', 'n']].to_numpy(float); D = np.linalg.norm(Q[:, None]-Q[None], axis=2); two = {*np.unravel_index(D.argmax(), D.shape)}
             for i in two:
                 r = poles_.iloc[i]
                 for level, (nm, b) in enumerate(list(streets_.items())[:2]):
                     if nm not in names: names.append(nm)
                     put('blade', (r.e, r.n), b, 4.5+.3*level, names.index(nm), not np.isnan(r.deck))
-    cams = det[det.kind == 'man_made=surveillance']; carry = d[d.kind.isin(['lamp', 'signal'])]; Q = carry[['e', 'n']].to_numpy(); used = []
+    cams = det[det.kind == 'man_made=surveillance']; carry = d[d.kind.isin(['lamp', 'signal'])]; Q = carry[['e', 'n']].to_numpy(float); used = []
     for p, tg in zip(xy(cams), cams.tags.map(tags)):
         if not t.mine(np.array([p]))[0] or tg.get('camera:mount') not in ('pole', 'street_lamp', 'traffic_signals') or not len(Q): continue
         i = np.linalg.norm(Q-p, axis=1).argmin()
         if np.hypot(*(Q[i]-p)) < 10 and i not in used:
             used.append(i); put('cctv', Q[i], bearing(p-Q[i]) if np.hypot(*(Q[i]-p)) > .3 else 0.0, 5.0, 0, not np.isnan(carry.deck.iloc[i]))
+    if not out: return d, pd.DataFrame(columns=['e', 'n', 'kind', 'heading', 'height', 'seed', 'deck', 'y']), names
     e = pd.DataFrame(out)
     # heights: the drawn surface, or the deck the thing was found on
-    base = e[['e', 'n', 'kind', 'height']].copy(); lidar(base, t); shapely.prepare(t.walk); p = e[['e', 'n']].to_numpy()
+    base = e[['e', 'n', 'kind', 'height']].copy(); lidar(base, t); shapely.prepare(t.walk); p = e[['e', 'n']].to_numpy(float)
     e['deck'] = np.where(e.deck.astype(bool), base.deck, np.nan)
     e['y'] = np.where(e.deck.notna(), e.deck, t.G(p)+.15*shapely.contains_xy(t.walk, *p.T))
     # grates lie on a slope: the seed carries the rise along their local z, 1/200 per step about 128
@@ -321,4 +329,4 @@ def items(t, d, fp, lidar, cycle_half):
     m = e.kind.isin(['grate', 'fence', 'handrail'])
     e.loc[m, 'seed'] = np.clip(np.round(slope[m]*200)+128, 0, 255).astype(int)
     print('  dropped for want of room:', place.dropped)
-    return e, names
+    return d, e, names

@@ -1,36 +1,39 @@
-"""Street furniture: python -m pipeline.furniture.pack [SRC ...]
-Each source tile named becomes a part (data/work/G14b/parts/SRC.npy); all parts are then merged into furniture.bin."""
-import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely
+"""Street furniture: python -m pipeline.furniture.pack SRC [SRC ...]
+Each source tile becomes viewer/public/tiles/furniture/SRC.bin (records: pipeline/furniture/read.py) and its line in index.json
+(the street names its blades show). Run pipeline.trees.pack SRC first, so that things keep clear of the trunks."""
+import sys, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
-from pipeline.common.grid import RAW, WORK, OUT, SRC, SLICE, parse, world
+from pipeline.common import parts
+from pipeline.common.grid import SRC, parse
+from pipeline.ground.paint import LANE_HALF
 from pipeline.streets.pack import HALF, Ground, vectors, surfaces, polygons, U
 from pipeline.furniture import extras
+from pipeline.furniture.read import KINDS, REC, SCALE, SY, H, PAD
 
-ORIGIN, SCALE = (-7600, -10, -6800), 0.02
-KINDS = ['lamp', 'post', 'signal', 'beacon', 'hydrant', 'bench', 'bus_stop', 'waste_basket', 'bicycle_parking', 'bollard', 'post_box']
-OLD = len(KINDS); KINDS += extras.NEW                               # other jobs read the first ones: only ever add at the end
 CAPS = {'Blue': 1, 'Green': 2, 'Yellow': 3, 'Red': 4, 'White/Blue': 5}
-REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('kind', 'u1'), ('heading', 'u1'), ('height', 'u1'), ('seed', 'u1')])
-PARTS = WORK/'S10/parts'
 CYCLE = 1.2                                                          # half width kept clear around a separate cycle track
 
 class Tile:
     """The vectors and surfaces of one source tile, built by pipeline/streets so things stand on what it draws."""
     def __init__(s, src):
         s.src = src; s.e0, s.n0 = parse(src); s.load, r = vectors(src)
-        _, s.closed, s.walk = surfaces(s.load, r)
+        if r['class'].isin(HALF).any(): _, s.closed, s.walk = surfaces(s.load, r)
+        else: s.closed, s.walk = shapely.Polygon(), shapely.Polygon()   # no street at all (sea, forest): surfaces() cannot take that
         a = s.load('osm_roads'); a = a[~a.is_tunnel.astype(str).eq('True') & ~a.is_under_construction.astype(str).eq('True')]
         cars = a[a['class'].isin([*HALF, 'motorway', 'service'])]; w = pd.to_numeric(cars.width, errors='coerce')
         half = np.where((w >= 4) & (w <= 30), w/2, cars['class'].map({**HALF, 'motorway': 7, 'service': 2.5}))
         cars = cars.assign(half=np.where(cars.subclass.astype(str).eq('alley'), 2.0, half)).reset_index(drop=True)
         s.roads = cars; s.major = cars[cars['class'] != 'service'].reset_index(drop=True)
         s.bridges = cars[cars.is_bridge.astype(str).eq('True')].reset_index(drop=True)
-        s.deck = U(shapely.buffer(s.bridges.geometry.values, s.bridges.half.to_numpy()))
+        s.deck = U(shapely.buffer(s.bridges.geometry.values, s.bridges.half.to_numpy(float)))
         level = pd.to_numeric(a.level, errors='coerce').fillna(0) == 0
         s.cycle = U(a.geometry[a['class'].eq('cycleway') & level & ~a.is_bridge.astype(str).eq('True')])
         s.G = Ground(src)
+        parcels = s.load('city_property_parcel_polygons'); parcels = U(parcels[parcels.geom_type.str.contains('Polygon')].geometry)
+        w = pd.to_numeric(r.width, errors='coerce'); alley = r.subclass.astype(str).eq('alley')   # as streets.surfaces cuts them
+        s.lanes = U([U(shapely.buffer(s.load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.where(w[alley].notna(), w[alley]/2, LANE_HALF)))]).difference(parcels).buffer(-.7)          # its outer 0.7 m is where real poles stand
     def mine(s, xy): return (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC)
 
 def toward(xy, lines, tree):
@@ -93,13 +96,13 @@ def items(t):
     add(t.load('city_street_lighting_poles'), 'lamp', np.nan)
     h = t.load('city_water_hydrants'); add(h, 'hydrant', 0.75, h.color.map(CAPS).fillna(0).to_numpy())
     o = t.load('osm_infrastructure'); o = o[o.geom_type == 'Point']
-    for cls, ht in dict(bench=0.85, bus_stop=2.7, waste_basket=1.0, bicycle_parking=0.85, bollard=0.9, post_box=1.2).items():
+    for cls, ht in dict(bench=0.85, bus_stop=2.7, waste_basket=1.0, bollard=0.9, post_box=1.2).items():
         add(o[o['class'] == cls], cls, ht)
     return pd.concat(parts + [signals(t)], ignore_index=True)
 
 def defaults(d, t):
     """Lamp height where the LiDAR says nothing: 9 m on arterials, 7.5 m elsewhere; short posts on Water Street."""
-    st = t.load('city_public_streets'); m = (d.kind == 'lamp').to_numpy(); xy = d.loc[m, ['e', 'n']].to_numpy()
+    st = t.load('city_public_streets'); m = (d.kind == 'lamp').to_numpy(); xy = d.loc[m, ['e', 'n']].to_numpy(float)
     if not len(xy) or not len(st): d.loc[m, 'height'] = 7.5; return
     i, _, _ = toward(xy, st.geometry.values, shapely.STRtree(st.geometry.values))
     h = np.where(st.streetuse.to_numpy()[i] == 'Residential', 7.5, 9.0)
@@ -115,7 +118,7 @@ def lidar(d, t):
         live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; two = c == 2
         t.las = pts, z[live], c[live], cKDTree(pts), cKDTree(np.c_[x, y][two]), z[two]
     pts, pz, pc, kd, k2, z2 = t.las
-    xy = d[['e', 'n']].to_numpy(); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False
+    xy = d[['e', 'n']].to_numpy(float); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False
     if len(t.bridges):                                               # median return height over the nearest point of a bridge centreline
         k, on, dist = toward(xy, t.bridges.geometry.values, shapely.STRtree(t.bridges.geometry.values))
         for a in np.flatnonzero(dist < t.bridges.half.to_numpy()[k]+2.5):
@@ -152,7 +155,7 @@ def footprints(t):
 def clear(d, t):
     """Out of buildings, then out of carriageway, bike track and crosswalk (streets clips those to the carriageway)
     to 0.6 m behind the kerb; drop what would have to go more than 6 m (signal poles: 14 m)."""
-    fp = footprints(t); xy = d[['e', 'n']].to_numpy().copy(); start = xy.copy()
+    fp = footprints(t); xy = d[['e', 'n']].to_numpy(float).copy(); start = xy.copy()
     if len(fp):
         a, b = shapely.STRtree(fp).query(shapely.points(xy), predicate='within')
         if len(a):
@@ -172,40 +175,34 @@ def clear(d, t):
     return d[keep].reset_index(drop=True)
 
 def finish(d, t):
-    xy = d[['e', 'n']].to_numpy(); sig = d.kind.isin(['signal', 'beacon'])
+    xy = d[['e', 'n']].to_numpy(float); sig = d.kind.isin(['signal', 'beacon'])
     lines = t.roads.geometry.values; near = toward(xy, lines, shapely.STRtree(lines))[1]
     d.loc[~sig, 'heading'] = compass(near-xy)[~sig]
-    d.loc[sig, 'seed'] = np.clip(np.round(d.arm[sig].clip(3, 16)*10), 0, 255)
+    if sig.any(): d.loc[sig, 'seed'] = np.clip(np.round(d.arm[sig].clip(3, 16)*10), 0, 255)
+    d.loc[d.deck < t.G(xy)+2.5, 'deck'] = np.nan                    # moved off its deck: it stands on the ground
     shapely.prepare(t.walk)
     d['y'] = np.where(d.deck.notna(), d.deck, t.G(xy)+.15*shapely.contains_xy(t.walk, *xy.T))
 
-def records(d):
+def records(d, src):
     rec = np.zeros(len(d), REC)
-    for k, v, o in zip('xyz', world(d.e.to_numpy(), d.n.to_numpy(), d.y.to_numpy()), ORIGIN): rec[k] = np.round((v-o)/SCALE)
+    e0, n0 = parse(src)
+    for k, v, scale in (('x', d.e.to_numpy()-(e0-PAD), SCALE), ('y', d.y.to_numpy()+10, SY), ('z', n0+SRC+PAD-d.n.to_numpy(), SCALE)):
+        q = np.round(v/scale); assert not len(q) or (q.min() >= 0 and q.max() < 65536), (k, q.min(), q.max()); rec[k] = q
     rec['kind'] = d.kind.map(KINDS.index); rec['heading'] = np.round(d.heading.to_numpy(float)/360*256).astype(int) % 256
-    rec['height'] = np.clip(np.round(d.height/0.1), 0, 255); rec['seed'] = d.seed.to_numpy(float)
+    rec['height'] = np.clip(np.round(d.height/H), 0, 255); rec['seed'] = d.seed.to_numpy(float)
     return rec
 
-def merge():
-    names, recs = [], []
-    for f in sorted(PARTS.glob('*.npy')):
-        r = np.load(f); own = json.loads(f.with_suffix('.names.json').read_text()); names += [n for n in own if n not in names]
-        m = r['kind'] == KINDS.index('blade'); r['seed'][m] = [names.index(own[i]) for i in r['seed'][m]]; recs.append(r)
-    rec = np.concatenate(recs)
-    d = OUT/'furniture'; d.mkdir(parents=True, exist_ok=True); (d/'furniture.bin').write_bytes(rec.tobytes())
-    json.dump(dict(file='furniture.bin', count=len(rec), stride=rec.itemsize, origin=ORIGIN, scale=SCALE, names=names,
-                   fields=[[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names],
-                   units=dict(kind=KINDS, height=0.1, heading='256 steps, compass, direction the front or arm points',
-                              seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; else random; see pipeline/furniture/extras.py for the newer kinds')),
-              open(d/'furniture.json', 'w'))
-    return len(rec)
-
 def run(src):
-    start = time.time(); t = Tile(src); d = items(t); n = len(d); defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t); gone = n-len(d)
-    e, names = extras.items(t, d, footprints(t), lidar, CYCLE); d = pd.concat([d, e], ignore_index=True)
-    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(d)); (PARTS/f'{src}.names.json').write_text(json.dumps(names))
-    print(src, 'items', len(d), 'dropped', gone, d.kind.value_counts().to_dict(), 'lamps measured', int(d.measured.sum()), f'in {time.time()-start:.0f}s')
+    start = time.time(); t = Tile(src); d = items(t); n = len(d)
+    if n: defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t)
+    else: d = d.assign(e=0., n=0., heading=0., deck=np.nan, measured=False, y=0., arm=np.nan, re=np.nan, rn=np.nan, seed=0, height=0.)
+    d, e, names = extras.items(t, d, footprints(t), lidar, CYCLE)
+    kinds = d.kind.value_counts().to_dict(); measured = int(d.measured.fillna(False).sum()) if len(d) else 0
+    d = pd.concat([d, e], ignore_index=True)
+    head = dict(scale=[SCALE, SY, SCALE], pad=PAD, units=dict(kind=KINDS, height=H, heading='256 steps, compass, direction the front or arm points',
+                seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; meter: 0 single 1 twin 2 plate, +4 filled in; see pipeline/furniture for the rest'))
+    size = parts.publish('furniture', src, records(d, src) if len(d) else b'', head, dict(names=names))
+    print(src, 'first wave', kinds, 'moved out of', n, '| lamps measured', measured, f'| {len(d)} records, {size/1024:.0f} KB, {time.time()-start:.0f}s')
 
 if __name__ == '__main__':
     for src in sys.argv[1:]: run(src)
-    print('merged', merge())
