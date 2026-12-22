@@ -10,6 +10,7 @@ from pipeline.water.mask import masks
 def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
 CONCRETE, FASCIA, UNDER, PILE = rgb(166, 162, 152), rgb(128, 124, 115), rgb(48, 46, 42), rgb(62, 52, 42)
 TIMBER, TIMBER_SIDE, WALL, CAP = rgb(150, 132, 108), rgb(84, 72, 58), rgb(132, 127, 116), rgb(170, 166, 156)
+LOGS = [rgb(*c) for c in ((122, 98, 74), (104, 82, 62), (138, 114, 88), (90, 74, 60), (126, 112, 96))]
 HULLS = [rgb(235, 236, 232), rgb(200, 204, 206), rgb(150, 156, 162)]
 
 class Mesh:
@@ -50,6 +51,21 @@ def slab(M, poly, h, thick, top, side, under=None, step=0):
             for k in range(n):
                 p, q = a+(b-a)*k/n, a+(b-a)*(k+1)/n; m = leaf(M, (p+q)/2); o = (q[1]-p[1], p[0]-q[0], 0)      # orient(): land of the slab is left of the edge
                 m.quad((*p, h(*p)-thick), (*q, h(*q)-thick), (*q, h(*q)), (*p, h(*p)), o, side)
+
+def logs(M, poly, level):
+    """A log boom: rafts of logs along its length. -> how many"""
+    rng = np.random.default_rng(int(poly.area)); whole = poly.buffer(3).buffer(-3); x0, y0, x1, y1 = whole.bounds; n = 0; shapely.prepare(whole)
+    for cx in np.arange(x0//90*90, x1, 90):
+        for cy in np.arange(y0//90*90, y1, 90):
+            box = shapely.box(cx, cy, cx+90, cy+90)
+            if not whole.intersects(box): continue
+            r = np.array(whole.intersection(box.buffer(70)).minimum_rotated_rectangle.exterior.coords); d = np.diff(r, axis=0)[:2]; u = d[np.argmax(np.hypot(*d.T))]; u /= np.hypot(*u); v = np.array([-u[1], u[0]])
+            a, b = np.meshgrid(np.arange(-70, 71, 13.), np.arange(-66, 67, 1.5)); a = (a+rng.uniform(-3, 3, (len(a), 1))+rng.uniform(-1, 1, a.shape)).ravel(); b = (b+rng.uniform(-.25, .25, b.shape)).ravel()
+            c = np.array([cx+45, cy+45])+a[:, None]*u+b[:, None]*v; k = (c >= [cx, cy]).all(1) & (c < [cx+90, cy+90]).all(1) & shapely.contains_xy(whole, c[:, 0], c[:, 1]) & (rng.random(len(c)) > .06); c = c[k]
+            for q, L, w, turn, tone in zip(c, rng.uniform(4.5, 6.4, len(c)), rng.uniform(.5, .74, len(c)), rng.normal(0, .025, len(c)), rng.integers(len(LOGS), size=len(c))):
+                t = u+turn*v; s = np.array([-t[1], t[0]]); e, f = q-t*L, q+t*L; m = leaf(M, q); top, low = level+w*.62, level-.05; n += 1
+                for side in (1, -1): m.quad((*(e+side*s*w), low), (*(f+side*s*w), low), (*f, top), (*e, top), (*(side*s), 1), LOGS[tone])
+    return n
 
 def leaf(M, p): return M[min(max(int(p[0]//LEAF), 0), 2), min(max(int(p[1]//LEAF), 0), 2)]
 
@@ -133,7 +149,10 @@ def run(src):
             o = (p+3*n).round().astype(int)
             if not (0 <= o[0] <= SRC and 0 <= o[1] <= SRC and water[o[1], o[0]]): continue       # piles only where the edge is over open water
             q = p-.6*n; box(leaf(M, q), *q, t, [(-.4, -.4), (.4, -.4), (.4, .4), (-.4, .4)], -1.5, h(*q)-thick, PILE); piles += 1
-    for poly, z in F: slab(M, poly, lambda x, y, z=z: z, z-level+.25, TIMBER, TIMBER_SIDE)
+    inf = vec('osm_infrastructure', src); pier = shapely.union_all(inf.geometry[inf['class'] == 'pier'].values).buffer(1); boom = 0
+    for poly, z in F:
+        if parse(src)[1] < 5452000 and poly.area > 80 and not poly.intersects(pier): boom += logs(M, poly, level)      # no float on the map, on the Fraser
+        else: slab(M, poly, lambda x, y, z=z: z, z-level+.25, TIMBER, TIMBER_SIDE)
     W, err, _ = walls(G, openwater(src), level, (T, top_z)); wall_m = 0; near_deck = raster([all_decks], 2.5)
     for Q, N, top in W:
         wall_m += np.linalg.norm(np.diff(Q, axis=0), axis=1).sum()
@@ -160,6 +179,6 @@ def run(src):
         hi = np.max([np.add(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
         return tiles.node(lo, hi, 1000, None, kids, 'ADD')
     tiles.publish('shoreworks', src, write)
-    print(json.dumps(dict(tris=tris, decks=[(round(p.area), z if z is None else round(z, 2)) for p, z in D], floats=len(F), float_m2=round(sum(p.area for p, _ in F)),
+    print(json.dumps(dict(tris=tris, decks=[(round(p.area), z if z is None else round(z, 2)) for p, z in D], floats=len(F), logs=boom, float_m2=round(sum(p.area for p, _ in F)),
                           **stats, piles=piles, wall_m=round(float(wall_m)), wall_smooth_err=round(err, 2), boats=len(B))))
 if __name__ == '__main__': run(sys.argv[1])

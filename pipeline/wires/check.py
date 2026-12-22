@@ -24,7 +24,7 @@ def check(src):
     # contact wire height over the drawn road, sampled along every segment
     u = np.linspace(0, 1, 9)[:, None, None]; c = typ == CONTACT; S = (A[c]+(B[c]-A[c])*u).reshape(-1, 3)
     dz = S[:, 2]-t.G(S[:, :2])
-    print(f'contact height above road: min {dz.min():.2f} max {dz.max():.2f}, outside 5.3-5.8: {int(((dz < 5.3) | (dz > 5.8)).sum())} of {len(S)} samples')
+    if len(S): print(f'contact height above road: min {dz.min():.2f} max {dz.max():.2f}, outside 5.3-5.8: {int(((dz < 5.3) | (dz > 5.8)).sum())} of {len(S)} samples')
     hit = np.unique(t.coret.query(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], 1)), predicate='intersects')[0])
     tall = np.unique(t.tall.query(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], 1)), predicate='intersects')[0]); tall = tall[typ[tall] != DROP]
     print('wires through a building of 9 m or more (service drops apart):', len(tall), 'of', len(A))
