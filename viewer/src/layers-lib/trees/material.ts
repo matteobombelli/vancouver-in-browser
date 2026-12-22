@@ -6,7 +6,7 @@ export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3
 export const BAND = [[225, 275], [1050, 1300]] as const
 /** Far trees thin out beyond this distance, and the ones left widen to cover the same ground. */
 export const THIN = 1500, KEEP = .1
-export type Uniforms = Record<'uTree' | 'uList' | 'uEye' | 'uOrigin' | 'uScale' | 'uSunDir', IUniform>
+export type Uniforms = Record<'uTree' | 'uList' | 'uLeaf' | 'uEye' | 'uOrigin' | 'uScale' | 'uSunDir', IUniform>
 
 const NOISE = /* glsl */`
 float hash3(vec3 p) { p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -18,9 +18,11 @@ const VERT_PARS = /* glsl */`
 uniform highp usampler2D uTree, uList;
 uniform vec3 uEye, uOrigin; uniform float uScale;
 #if LEVEL != 2
-attribute float aCrown;
+attribute float aCrown; attribute vec4 aCard;
+varying vec2 vLeafUv;
 #endif
-varying vec3 vLocal, vMetre; varying vec4 vLeaf; // rgb colour, a = crown
+float treePush; // metres towards the sun at which a leaf looks up its shadow: past its own crown
+varying vec3 vMetre; varying vec4 vLeaf; // rgb colour, a = 0 for wood, else the light reaching the leaf
 flat varying vec4 vTree; // conifer, random, fade near>mid, fade mid>far
 #if LEVEL == 2
 varying vec3 vCard, vRight, vUp, vToEye;
@@ -64,6 +66,7 @@ void treeVertex(out vec3 p, out vec3 n) {
   float keep = clamp(pow(${THIN}. / d, 1.5), ${KEEP}, 1.), wider = inversesqrt(keep);
   gone = gone || f2 <= 0. || float(mixBits(s) >> 24u) >= keep * 256.;
 #endif
+  treePush = 0.;
   vLeaf = vec4(leafColour(kind, ra, rb) * (.85 + .3 * rc), 1.);
 #if LEVEL == 2
   vec3 c = base + vec3(0., h * mix(mix(.64, .55, column), .48, conifer), 0.), e = normalize(uEye - c);
@@ -72,26 +75,47 @@ void treeVertex(out vec3 p, out vec3 n) {
   float wide = r * mix(1., .72, conifer * (1. - steep)) * wider;
   float tall = mix(h * mix(mix(mix(.37, .45, column), .31, spread), .5, conifer), r * mix(1., .8, conifer) * wider, steep);
   p = c + e * r * .5 + right * position.x * wide + up * position.y * tall;
-  n = e; vCard = vec3(position.xy, steep); vRight = right; vUp = up; vToEye = e; vLocal = vMetre = vec3(0.);
+  n = e; vCard = vec3(position.xy, steep); vRight = right; vUp = up; vToEye = e; vMetre = vec3(0.);
+  treePush = r * 1.2;
 #else
   float a = rc * 6.2832, co = cos(a), si = sin(a);
   mat2 turn = mat2(co, si, -si, co);
   float squash = .9 + .2 * rb;
   vec3 q = position * vec3(r, h, r * squash);
   // columnar crowns reach further down, cherries are squat
-  if (aCrown > .5) q.y = h * mix(mix(position.y, 1. - (1. - position.y) * 1.3, column), .66 + (position.y - .66) * .86, spread);
+  if (aCrown > 0.) q.y = h * mix(mix(position.y, 1. - (1. - position.y) * 1.3, column), .66 + (position.y - .66) * .86, spread);
   q.xz = turn * q.xz;
   p = base + q;
-  // half way between the true normal of the stretched shape and the unit shape's: stays puffy on tall trees
-  n = normalize(normal / vec3(r, h, r * squash)) + normal; n.xz = turn * n.xz; n = normalize(n);
-  vLocal = position; vLeaf.a = aCrown; vMetre = position * vec3(r, h, r * squash) + 40. * vec3(ra, rb, rc);
+  n = normal; n.xz = turn * n.xz;
+  if (aCrown > 0.) treePush = r * (.5 + 1.2 * smoothstep(.35, .95, position.y));
+  vMetre = position * vec3(r, h, r * squash) + 40. * vec3(ra, rb, rc);
+  vec2 uv = aCard.xy;
+  if (aCard.z > 0.) { // a spray: no two trees alike, turned mostly to the camera so it never shows edge-on
+    vec3 j = fract(sin(vec3(dot(position, vec3(127.1, 311.7, 74.7)), dot(position, vec3(269.5, 183.3, 246.1)), dot(position, vec3(113.5, 271.9, 124.6))) + rc * 40.) * 43758.5453);
+    p += (j - .5) * r * vec3(.3, .25, .3);
+    vec3 f = normalize(normalize(uEye - p) + n * .6), side = normalize(cross(vec3(0., 1., 0.), f) + vec3(1e-4, 0., 0.)), over = cross(f, side);
+    float tall = h * .36 / r, spin = j.x * 6.2832;
+    uv = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * uv;
+    vec3 o = (side * uv.x + over * uv.y) * aCard.z * r * clamp(sqrt(tall), 1., 1.35);
+    o.y *= clamp(tall, 1., 1.3);
+    p += o; n = normalize(n + o / r * .5);
+    uv = aCard.xy;
+  }
+  if (rb > .5) uv.y = -uv.y;
+  float tile = aCard.w;
+  vLeafUv = tile < 0. ? vec2(-1.) : (uv * .48 + .5 + vec2(mod(tile, 2.), floor(tile * .5))) * .5;
+  vLeaf.a = aCrown;
 #endif
   if (gone) p = vec3(0.);
 }
 `
 const FRAG_PARS = /* glsl */`
 uniform vec3 uSunDir;
-varying vec3 vLocal, vMetre; varying vec4 vLeaf;
+varying vec3 vMetre; varying vec4 vLeaf;
+#if LEVEL != 2
+uniform sampler2D uLeaf;
+varying vec2 vLeafUv;
+#endif
 flat varying vec4 vTree;
 #if LEVEL == 2
 varying vec3 vCard, vRight, vUp, vToEye;
@@ -111,30 +135,19 @@ if (dn >= vTree.w) discard;
 float ao = 1., clump = 1.;
 #if LEVEL == 2
   vec2 cq = vCard.xy; float spike = vTree.x * (1. - vCard.z);
-  float edge = spike > .5 ? max(abs(cq.x) - (1. - cq.y) * .65, abs(cq.y) - 1.) : dot(cq, cq) - 1.05;
+  float edge = spike > .5 ? max(abs(cq.x) - (1. - cq.y) * .65, abs(cq.y) - 1.) : dot(cq, cq) - .95;
   if (edge > 0.) discard;
-  ao = mix(.55, 1.08, smoothstep(-1., .9, cq.y + .4 * vCard.z));
-  diffuseColor.rgb = vLeaf.rgb * ao * .9;
+  ao = mix(.68, 1.15, smoothstep(-1., .9, cq.y + .4 * vCard.z));
+  diffuseColor.rgb = vLeaf.rgb * ao * mix(1.22, 1.05, vTree.x); // as bright as the sprays of the middle level
 #else
-  float wy = vLocal.y, out_ = length(vLocal.xz);
-  if (vLeaf.a > .5) {
-    ao = vTree.x > .5 ? mix(.62, 1.15, smoothstep(0., .9, out_ / max(1.08 - wy, .12))) * mix(.75, 1.1, wy)
-      : mix(.66, 1.12, smoothstep(.3, .98, wy)) * mix(.72, 1.05, smoothstep(.3, .95, length(vec3(vLocal.x, (wy - .64) / .36, vLocal.z))));
-    float c1 = noise3(vMetre * 1.1);
-  #if LEVEL == 0
-    vec3 lp = vMetre * 3.5;
-    float c2 = noise3(lp), detail = 1. - smoothstep(.3, 1., length(fwidth(lp)));
-    // ragged outline: punch leaf-sized holes where the surface is seen edge-on
-    vec3 face = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
-    float grazing = 1. - abs(dot(face, normalize(vViewPosition)));
-    if (detail > 0. && noise3(vMetre * 4.3) < detail * (.18 + .55 * smoothstep(.25, .85, grazing))) discard;
-    clump = .25 + 1.5 * (c1 * .55 + mix(.5, c2, detail) * .45);
-    if (!gl_FrontFacing && vTree.x < .5) clump *= .65; // inside of the crown, seen through the holes
-  #else
-    clump = .7 + .6 * c1;
-  #endif
-    diffuseColor.rgb = vLeaf.rgb * ao * clump * vec3(1. + (c1 - .5) * .35, 1., 1.);
-  } else diffuseColor.rgb = vec3(.055, .038, .026);
+  vec4 leaf = texture(uLeaf, vLeafUv);
+  if (vLeafUv.x < 0.) leaf = vec4(.72, .5, 0., 1.);
+  if (vLeaf.a > .25) {
+    if (leaf.a < .5) discard;
+    ao = vLeaf.a;
+    float c1 = noise3(vMetre * .8);
+    diffuseColor.rgb = vLeaf.rgb * ao * (.08 + 1.08 * leaf.r) * (.8 + .4 * c1) * vec3(1. + (leaf.g - .5) * .45, 1., 1.);
+  } else diffuseColor.rgb = vec3(.075, .052, .036);
 #endif
 `
 // bent normals are for both faces: do not flip them on the back
@@ -153,20 +166,21 @@ const GLOW = /* glsl */`
 #include <emissivemap_fragment>
 { vec3 sunV = normalize((viewMatrix * vec4(uSunDir, 0.)).xyz), V = normalize(vViewPosition);
   float wrap = clamp((dot(normal, sunV) + .6) / 1.6, 0., 1.), through = pow(max(dot(-V, sunV), 0.), 3.);
-  totalEmissiveRadiance += diffuseColor.rgb * vec3(1.3, 1.45, .45) * (.09 * wrap + .35 * through) * min(ao, 1.) * vLeaf.a; }
+  totalEmissiveRadiance += diffuseColor.rgb * vec3(1.3, 1.45, .45) * (.14 * wrap + .6 * through) * min(ao, 1.) * step(.25, vLeaf.a); }
 `
 
 export function treeMaterial(level: number, conifer: boolean, u: Uniforms): Material {
   const depth = level === CASTER
   const m = depth ? new MeshDepthMaterial() : new MeshStandardMaterial({ roughness: 1, envMapIntensity: .8 })
-  m.side = m.shadowSide = conifer || depth || level === NEAR ? DoubleSide : FrontSide
+  m.side = m.shadowSide = level === FAR ? FrontSide : DoubleSide
   m.defines = { ...m.defines, LEVEL: level }
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, u)
-    s.vertexShader = VERT_PARS + s.vertexShader
+    s.vertexShader = 'uniform vec3 uSunDir;\n' + VERT_PARS + s.vertexShader
       .replace('void main() {', 'void main() {\n vec3 treeP, treeN; treeVertex(treeP, treeN);')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = treeN;')
       .replace('#include <begin_vertex>', 'vec3 transformed = treeP;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n#ifdef USE_SHADOWMAP\n worldPosition.xyz += uSunDir * treePush;\n#endif')
     if (depth) { // dappled shadows
       s.vertexShader = 'varying vec3 vMetreS;\n' + s.vertexShader.replace('vec3 transformed = treeP;', 'vec3 transformed = treeP; vMetreS = vMetre;')
       s.fragmentShader = 'varying vec3 vMetreS;\n' + NOISE + s.fragmentShader.replace('void main() {', 'void main() {\n if (noise3(vMetreS * 1.7) < .34) discard;')

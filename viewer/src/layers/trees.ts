@@ -3,7 +3,8 @@
 import { DataTexture, Frustum, InstancedBufferGeometry, Matrix4, Mesh, RedIntegerFormat, RGBAIntegerFormat, Sphere, UnsignedIntType, UnsignedShortType, Vector3, type PerspectiveCamera } from 'three'
 import type { LayerFactory } from '../core/types'
 import { BLOCK, CELL, SUB, TEX, type Header, type Trees } from '../layers-lib/trees/data'
-import { broadleafMid, broadleafNear, card, coniferMid, coniferNear } from '../layers-lib/trees/geometry'
+import { leafAtlas } from '../layers-lib/trees/atlas'
+import { broadleafMid, broadleafNear, broadleafShade, card, coniferMid, coniferNear, coniferShade } from '../layers-lib/trees/geometry'
 import { BAND, CASTER, FAR, KEEP, MID, NEAR, THIN, treeMaterial, type Uniforms } from '../layers-lib/trees/material'
 
 const SHADOW = 800 // trees this close to the camera cast
@@ -16,7 +17,7 @@ const make: LayerFactory = async ctx => {
 
   const treeTex = new DataTexture(T.texels, TEX, T.rows, RGBAIntegerFormat, UnsignedShortType)
   treeTex.internalFormat = 'RGBA16UI'; treeTex.needsUpdate = true
-  const shared = { uTree: { value: treeTex }, uEye: { value: new Vector3() }, uOrigin: { value: new Vector3(...T.origin) }, uScale: { value: T.scale }, uSunDir: { value: ctx.sun } }
+  const shared = { uTree: { value: treeTex }, uLeaf: { value: leafAtlas() }, uEye: { value: new Vector3() }, uOrigin: { value: new Vector3(...T.origin) }, uScale: { value: T.scale }, uSunDir: { value: ctx.sun } }
 
   /** A list of numbers the GPU reads by instance, and the mesh that draws one `geometry` per entry (`per` for blocks). */
   function draw(geometry: InstancedBufferGeometry, level: number, conifer: boolean, capacity: number, per = 1) {
@@ -43,7 +44,7 @@ const make: LayerFactory = async ctx => {
   const kinds = [false, true]
   const near = [broadleafNear(), coniferNear()].map((g, k) => draw(g, NEAR, kinds[k], Math.min(header.count, 16000)))
   const mid = [broadleafMid(), coniferMid()].map((g, k) => draw(g, MID, kinds[k], Math.min(header.count, 65000)))
-  const shade = [broadleafMid(), coniferMid()].map((g, k) => draw(g, CASTER, kinds[k], Math.min(header.count, 40000)))
+  const shade = [broadleafShade(), coniferShade()].map((g, k) => draw(g, CASTER, kinds[k], Math.min(header.count, 40000)))
   const far = draw(card(), FAR, false, T.blocks, BLOCK)
 
   const frustum = new Frustum(), matrix = new Matrix4(), last = new Matrix4(), ball = new Sphere(), cast = new Vector3(1e9, 0, 0)
