@@ -1,6 +1,6 @@
 // node data/work/S13/check.mjs   (dev server on 5199). Time-of-day panel: drag, keys, focus, address, clock, sizes.
 import { chromium } from 'playwright-core'
-const out = new URL('.', import.meta.url).pathname, errs = [], fails = []
+const out = new URL('../../data/work/S13/', import.meta.url).pathname, errs = [], fails = []
 const ok = (name, v, info = '') => { console.log(v ? 'ok  ' : 'FAIL', name, info); if (!v) fails.push(name) }
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })
 // loads only what the panel needs; add --pictures for whole-city screenshots (slow)

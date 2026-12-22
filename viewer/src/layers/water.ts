@@ -55,7 +55,7 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       vec3 sky = mix(vec3(.42, .54, .66), vec3(.11, .21, .36), pow(clamp(abs(r.y), 0., 1.), .6)) * uLit;
       // towards evening: the sky as it is, orange under the sunset; waves lift what they mirror off the horizon
       if (uEvening > 0.) {
-        vec3 m = mirror(vec3(r.x, abs(r.y) * .9 + .025 + .05 * ruffle, r.z), .25);
+        vec3 m = skyMirror(vec3(r.x, abs(r.y) * .9 + .025 + .05 * ruffle, r.z));
         m = max(mix(vec3(dot(m, vec3(.3, .6, .1))), m, 1.35), 0.);
         sky = mix(sky, m * .92 + vec3(.0022, .0058, .015) * uMoon, uEvening);
       }

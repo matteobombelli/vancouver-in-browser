@@ -20,6 +20,7 @@ export const day = {
     uDayTop: { value: new Vector3(.08, .22, .5) },   // sky colour straight up, linear
     uDayLow: { value: new Vector3(.5, .63, .75) },   // sky colour at the horizon, linear
     uDayCity: { value: cityCube.texture as Texture },// what glass mirrors, linear, blurrier in higher mips
+    uDaySky: { value: cityCube.texture as Texture },      // the sky alone, for far water: the towers next to the camera are not what it mirrors
     uDayCityOld: { value: cityCube.texture as Texture }, // the cube before this one, while they cross over
     uDayCityMix: { value: 1 },                       // 0 = old, 1 = uDayCity alone
     uDayLamp: { value: black as Texture },           // from above, north up: r = lamp light, g = warmth, b = ground height / 200 m
@@ -29,7 +30,7 @@ export const day = {
 }
 /** GLSL for a shader of your own; also assign `day.u` to its uniforms. Standard materials get all this from share(). */
 export const DAY = /* glsl */`
-uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow, uDayLampBox; uniform samplerCube uDayCity, uDayCityOld; uniform float uDayCityMix; uniform sampler2D uDayLamp;
+uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow, uDayLampBox; uniform samplerCube uDayCity, uDayCityOld, uDaySky; uniform float uDayCityMix; uniform sampler2D uDayLamp;
 /** Street-lamp light arriving at a world position (multiply by the surface colour). Black by day. */
 vec3 lampLight(vec3 p) {
   if (uDayNight < .01) return vec3(0.);
@@ -37,6 +38,8 @@ vec3 lampLight(vec3 p) {
   vec3 t = textureLod(uDayLamp, q, 0.).rgb;
   return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.));
 }
+/** The sky alone in a world direction. */
+vec3 skyMirror(vec3 dir) { return texture(uDaySky, dir).rgb; }
 /** What a mirror sees in a world direction; blur 0 = sharp. */
 vec3 mirror(vec3 dir, float blur) {
   vec3 c = textureLod(uDayCity, dir, blur * 6.).rgb;

@@ -24,6 +24,7 @@ const make: LayerFactory = ctx => {
   // what glass and water reflect: the same sky with a ground half, baked again when the light has changed
   const bakeDome = skyDome(), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome)
   const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube)
+  day.u.uDaySky.value = skyCube.texture
   // what mirrors see (day.u.uDayCity): the sky alone at first, then the city around the camera (layers-lib/sky/city.ts)
   const city = cityMirror(ctx, bake, light, hemi), cityCamera = new CubeCamera(1, 100, cityCube)
   const pmrem = new PMREMGenerator(renderer); let env: WebGLRenderTarget | undefined
@@ -46,7 +47,7 @@ const make: LayerFactory = ctx => {
     const moonlit = el < -3
     if (moonlit) { dir.copy(moon); light.color.set(MOON); light.intensity = .7 * smooth(-el, 3.5, 10) }
     else { aim(Math.atan2(sun.x, -sun.z) * MathUtils.RAD2DEG, Math.max(el, 1.5), dir); light.color.copy(look.sun); light.intensity = look.sunStrength }
-    hemi.color.copy(look.hemiSky); hemi.groundColor.copy(look.hemiGround); hemi.intensity = look.hemiStrength
+    hemi.color.copy(look.hemiSky); { const c = hemi.color, l = .2126 * c.r + .7152 * c.g + .0722 * c.b, k = .95 * (1 - night); c.setRGB(c.r + (l - c.r) * k, c.g + (l - c.g) * k, c.b + (l - c.b) * k) } /* light bounced off the city: shade is cool, not blue */ hemi.groundColor.copy(look.hemiGround); hemi.intensity = look.hemiStrength
     day.u.uDayNight.value = night; day.u.uDaySun.value.copy(dir)
     const top = linear(look.zenith, day.u.uDayTop.value), low = linear(look.horizon, day.u.uDayLow.value)
     lum = .3 * (top.x + low.x) + .6 * (top.y + low.y) + .1 * (top.z + low.z)

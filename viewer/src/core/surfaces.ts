@@ -1,4 +1,4 @@
-import { DataArrayTexture, DataTexture, GLSL3, Group, HalfFloatType, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RawShaderMaterial, RepeatWrapping, type Texture, WebGLArrayRenderTarget, type WebGLRenderer, WebGLRenderTarget } from 'three'
+import { DataArrayTexture, DataTexture, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RawShaderMaterial, RepeatWrapping, type Texture, WebGLArrayRenderTarget, type WebGLRenderer, WebGLRenderTarget } from 'three'
 /** Close-up surface textures, drawn once at start-up: nothing to download. Layer number -> metres one tile covers. */
 export const SURFACES = { asphalt: 4, concrete: 3, brick: 1.8, stone: 2.4, stucco: 2, gravel: 2, membrane: 6, grass: 3, paver: 1.2, metal: 2.4, wood: 1.2, soil: 2 } as const
 export const LAYER = Object.fromEntries(Object.keys(SURFACES).map((k, i) => [k, i])) as Record<keyof typeof SURFACES, number>
@@ -53,7 +53,7 @@ void asphalt() {
 }
 void concrete() {
   vec4 s = cells(uv, 140., 21);
-  float pit = smoothstep(.22, .1, s.x) * step(.7, s.z);
+  float pit = smoothstep(.26, .06, s.x) * smoothstep(.8, 1., s.z);
   b = 1. + .09 * (noise(uv, vec2(512), 22) - .5) + .13 * (fbm(uv, 24., 23) - .5) + .16 * (fbm(uv, 4., 26) - .5) - .07 * smoothstep(.58, .75, fbm(uv, 7., 29)) - .4 * pit;
   h = 1.2 * fbm(uv, 64., 32) + .4 * noise(uv, vec2(384), 35) - 3. * pit; a = .82;
 }
@@ -159,7 +159,7 @@ const GAIN = [1.029, 1.010, 1.040, 0.970, 1.043, 1.157, 1.003, 1.111, 1.003, 1.0
 /** Draw the textures. Called once by main.ts. The shaders build off the main thread and one layer is drawn a frame, so for the first moments every surface is plain. */
 export async function buildSurfaces(renderer: WebGLRenderer) {
   const out = new WebGLArrayRenderTarget(512, 512, n, { depthBuffer: false }), tmp = new WebGLRenderTarget(512, 512, { depthBuffer: false, type: HalfFloatType })
-  Object.assign(out.texture, { wrapS: RepeatWrapping, wrapT: RepeatWrapping, minFilter: LinearMipmapLinearFilter, generateMipmaps: true, anisotropy: 8 })
+  Object.assign(out.texture, { wrapS: RepeatWrapping, wrapT: RepeatWrapping, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, generateMipmaps: true, anisotropy: 8 })
   let seed = 0; const random = new Uint8Array(512 * 512 * 4)
   for (let i = 0; i < random.length; i++) { let t = seed = seed + 0x6d2b79f5 | 0; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); random[i] = (t ^ t >>> 14) >>> 24 }
   const dice = new DataTexture(random, 512, 512); dice.needsUpdate = true
