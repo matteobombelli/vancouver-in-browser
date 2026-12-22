@@ -34,8 +34,8 @@ class Mesh:
         for (name, rough, metal, emit), T in zip(s.mat, s.T):
             if not T: continue
             P = np.array([t[:3] for t in T]).reshape(-1, 3); P = np.c_[P[:, 0]-e0, P[:, 2], n0-P[:, 1]]
-            Nn = np.repeat(np.array([t[3] for t in T]), 3, 0); Nn = np.c_[Nn[:, 0], Nn[:, 2], -Nn[:, 1]]
-            Cl = lin(np.repeat(np.array([t[4] for t in T]), 3, 0))
+            Nn = np.concatenate([np.broadcast_to(t[3], (3, 3)) for t in T]); Nn = np.c_[Nn[:, 0], Nn[:, 2], -Nn[:, 1]]
+            Cl = lin(np.concatenate([np.broadcast_to(t[4], (3, 3)) for t in T]))     # one normal and colour a triangle, or one a corner for a smooth skin
             u, I = np.unique(np.c_[P.round(3), np.round(Nn*127), Cl], axis=0, return_inverse=True)
             prims.append({'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'),
                           'indices': I.ravel().astype('u4' if len(u) > 65535 else 'u2'), 'material': len(names)})
@@ -52,3 +52,177 @@ class Mesh:
         shutil.rmtree(tmp)
         print(slug, sum(len(p['indices']) for p in prims)//3, 'triangles,', round(out.stat().st_size/1024), 'KB')
         subprocess.run([sys.executable, '-m', 'pipeline.common.landmarks'], check=True, cwd=ROOT)
+
+# ---- for the landmarks of UBC and North Vancouver (K1): shapes read straight from the scan, glass walls, railings
+import functools
+@functools.lru_cache(9)
+def _height(src): from pipeline.common.ground import height; return height(src)
+def ground(e, n):
+    """The ground as drawn at a map point, in whatever tile it lies."""
+    return float(_height(f'{int(e//1500)*1500}_{int(n//1500)*1500}')([e], [n])[0])
+def local(o, head):
+    """-> (to, back) between map metres and (v, u): u along `head` degrees (0 = north, clockwise), v to its right."""
+    h = np.radians(head); u = np.array([np.sin(h), np.cos(h)]); v = np.array([u[1], -u[0]]); o = np.asarray(o, float)
+    return (lambda p: np.stack([(np.asarray(p, float)-o)@v, (np.asarray(p, float)-o)@u], -1)), (lambda q: o+np.asarray(q, float)[..., :1]*v+np.asarray(q, float)[..., 1:2]*u)
+def terraces(poly, head, step=.45, least=9., res=.5, flat=None):
+    """The roofs of a building as the scan has them: [(map polygon, height)], flat pieces that together fill `poly`, edges along `head` and across it.
+    step: a jump in height that parts two pieces; least: smaller ones (m2) join a neighbour."""
+    from scipy import ndimage as nd
+    from pipeline.common.scan import read
+    c = poly.centroid.coords[0]; to, back = local(c, head); P = shapely.transform(poly, to); b = P.bounds; W, H = int((b[2]-b[0])/res)+1, int((b[3]-b[1])/res)+1
+    p = read(poly.buffer(2).bounds); q = to(np.c_[p.x, p.y]); i, j = np.floor((q[:, 1]-b[1])/res).astype(int), np.floor((q[:, 0]-b[0])/res).astype(int); k = (i >= 0) & (j >= 0) & (i < H) & (j < W)
+    z = np.full((H, W), -99.); np.maximum.at(z, (i[k], j[k]), p.z[k]); hole = z < -50; z = z[tuple(nd.distance_transform_edt(hole, return_distances=False, return_indices=True))]; z = nd.median_filter(z, 5)
+    X, Y = np.meshgrid(b[0]+(np.arange(W)+.5)*res, b[1]+(np.arange(H)+.5)*res); shapely.prepare(P); inside = shapely.contains_xy(P, X, Y)
+    lab = np.zeros((H, W), int); n = 0; left = inside.copy()
+    for lo in np.sort(np.unique(np.round(z[inside]/step)))[::-1]*step:                       # from the top down, one height at a time
+        s, m = nd.label(left & (abs(z-lo) <= step*.75))
+        for a in range(1, m+1):
+            t = s == a
+            if t.sum()*res*res >= least: n += 1; lab[t] = n; left &= ~t
+    if not n: return [(poly, float(np.median(z[inside])))]
+    lab = lab[tuple(nd.distance_transform_edt(lab == 0, return_distances=False, return_indices=True))]
+    for _ in range(3): lab = np.where(nd.generic_filter(lab, lambda w: np.bincount(w.astype(int)).argmax() != w[4], 3), nd.generic_filter(lab, lambda w: np.bincount(w.astype(int)).argmax(), 5), lab)
+    out = []; clip = P.buffer(0)
+    for a in range(1, n+1):
+        t = (lab == a) & inside
+        if t.sum()*res*res < least*.5: continue
+        full = nd.binary_dilation(t, iterations=2) & (lab == a); rows = []                     # beyond the outline too, so that the cut follows the outline itself
+        for r in range(H):
+            e = np.flatnonzero(np.diff(np.r_[0, full[r].astype(int), 0])); rows += [shapely.box(b[0]+x0*res, b[1]+r*res, b[0]+x1*res, b[1]+(r+1)*res) for x0, x1 in zip(e[::2], e[1::2])]
+        g = shapely.union_all(rows).simplify(res*1.3, preserve_topology=True).intersection(clip)
+        for q in shapely.get_parts(g):
+            if q.geom_type == 'Polygon' and q.area > least*.4: out.append((shapely.transform(q, back), float(np.median(z[t]))))
+    return out
+def walls(roofs, least=.4, shift=.7):
+    """The walls between terraces and down to the ground: (a, unit along, outward normal, length, foot, top, True if it stands on the ground), corners anticlockwise."""
+    T = shapely.STRtree([r[0] for r in roofs]); out = []
+    for poly, z in roofs:
+        for q in shapely.get_parts(poly):
+            q = shapely.geometry.polygon.orient(q.simplify(.15))
+            for ring in (q.exterior, *q.interiors):
+                C = np.array(ring.coords)
+                for a, b in zip(C[:-1], C[1:]):
+                    d = b-a; L = np.hypot(*d)
+                    if L < .3: continue
+                    d /= L; n = np.array([d[1], -d[0]]); cuts = [0.]; seen = []
+                    for t in np.arange(.5, max(L, .9), 1.):
+                        x = a+d*min(t, L*.98)+n*shift; k = T.query(shapely.Point(x), predicate='intersects'); seen.append(max((roofs[i][1] for i in k), default=None))
+                    s = 0
+                    for t in range(1, len(seen)+1):
+                        if t < len(seen) and seen[t] == seen[s]: continue
+                        l0, l1 = L*s/len(seen), L*t/len(seen); f = seen[s]; p = a+d*l0; s = t
+                        if f is not None and f > z-least: continue
+                        foot = f if f is not None else min(ground(*(p+n)), ground(*(p+d*(l1-l0)+n)))-.6
+                        out.append((p, d, n, l1-l0, foot, z, f is None))
+    return out
+def curtain(m, a, d, n, t0, t1, z0, z1, glass, bar, bay=1.5, rows=(), wide=.07, deep=.14, mat='glass', bmat='metal', out=.05, posts=True):
+    """A glass wall on an edge (a, d, n), t0 to t1 metres along it, with uprights every `bay` and cross bars at the heights `rows`."""
+    A = lambda t, o, z: (*(a+d*t+n*o), z); N = (*n, 0); m.quad(A(t0, out, z0), A(t1, out, z0), A(t1, out, z1), A(t0, out, z1), glass, mat, N); k = max(1, int(round((t1-t0)/bay))); o = out+deep
+    for t in np.linspace(t0+wide/2, t1-wide/2, k+1) if posts else ():
+        m.quad(A(t-wide/2, o, z0), A(t+wide/2, o, z0), A(t+wide/2, o, z1), A(t-wide/2, o, z1), bar, bmat, N)
+        for s in (-1, 1): m.quad(A(t+s*wide/2, out, z0), A(t+s*wide/2, o, z0), A(t+s*wide/2, o, z1), A(t+s*wide/2, out, z1), bar, bmat, (*(d*s), 0))
+    for z in rows:
+        if z0-.01 <= z <= z1+.01:
+            m.quad(A(t0, o, z-wide/2), A(t1, o, z-wide/2), A(t1, o, z+wide/2), A(t0, o, z+wide/2), bar, bmat, N); m.quad(A(t0, out, z+wide/2), A(t1, out, z+wide/2), A(t1, o, z+wide/2), A(t0, o, z+wide/2), bar, bmat, (0, 0, 1))
+def rail(m, pts, col, mat='metal', high=1.07, step=1.6, bars=3, r=.025):
+    """A railing along (e, n, floor height) points: posts, a hand rail and `bars` lines below it."""
+    for a, b in zip(pts[:-1], pts[1:]):
+        a, b = np.asarray(a, float), np.asarray(b, float); L = np.linalg.norm(b-a)
+        if L < .2: continue
+        for h, q in [(high, r*1.5)]+[(high*(i+1)/(bars+1), r*.6) for i in range(bars)]: m.tube(a+(0, 0, h), b+(0, 0, h), q, q, col, mat, 3 if q < r else 4)
+        for t in np.linspace(0, 1, max(1, round(L/step))+1): p = a+(b-a)*t; m.tube(p, p+(0, 0, high), r, r, col, mat, 4)
+def parapet(m, poly, z, high, wide, col, mat=0, top=None):
+    """A low wall round a flat roof, `wide` metres thick, inside the outline."""
+    for q in shapely.get_parts(poly):
+        q = shapely.geometry.polygon.orient(q.simplify(.1)); inner = q.buffer(-wide, join_style='mitre')
+        for g, s in [(q, 1)]+[(i, -1) for i in shapely.get_parts(inner) if i.geom_type == 'Polygon' and not i.is_empty]:
+            for ring in (g.exterior, *g.interiors):
+                C = np.array(ring.coords)
+                for a, b in zip(C[:-1], C[1:]): e = b-a; m.quad((*a, z), (*b, z), (*b, z+high), (*a, z+high), col, mat, (e[1]*s, -e[0]*s, 0))
+        m.cap(q.difference(inner), z+high, top or col, mat)
+def outlines(*prefix):
+    """{id: map polygon} of mapped buildings and parts whose ids start so."""
+    import geopandas as gpd; out = {}
+    for t in ('buildings', 'building_parts'):
+        g = gpd.read_parquet(ROOT/f'data/work/vec/osm_{t}.parquet', columns=['id', 'geometry']); k = g.id.str.startswith(tuple(prefix)); out |= dict(zip(g.id[k], shapely.force_2d(g.geometry[k].values)))
+    return out
+def card(slug, name, e, n, size, replaces=(), **more): (ROOT/f'landmarks/{slug}/landmark.json').write_text(json.dumps({'name': name, 'e': round(e), 'n': round(n), 'size': size, 'replaces': list(replaces), **more})+'\n')
+def mapped(*points, least=0, inside=None):
+    """{id: map polygon} of the mapped buildings and parts under these map points, or lying at least 60 % inside a polygon."""
+    import geopandas as gpd; out = {}; P = [shapely.Point(p) for p in points]
+    for t in ('buildings', 'building_parts'):
+        g = gpd.read_parquet(ROOT/f'data/work/vec/osm_{t}.parquet', columns=['id', 'geometry']); s = shapely.force_2d(g.geometry.values); k = np.zeros(len(g), bool); T = shapely.STRtree(s)
+        for p in P: k[T.query(p, predicate='intersects')] = True
+        if inside is not None:
+            for i in T.query(inside, predicate='intersects'): q = shapely.make_valid(s[i]); k[i] |= q.intersection(inside).area > .6*q.area
+        out |= {i: q for i, q in zip(g.id[k], s[k]) if q.area >= least}
+    return out
+def top(e, n, r=2.5, share=90, above=3.):
+    """Height of what stands at a map point in the scan: a percentile of the points within r metres that are `above` metres over the ground (None where nothing does)."""
+    from pipeline.common.scan import read
+    p = read((e-r, n-r, e+r, n+r)); z = p.z[(np.hypot(p.x-e, p.y-n) < r) & (p.z > ground(e, n)+above)]; return float(np.percentile(z, share)) if len(z) > 2 else None
+def bar(m, p, q, r, col, mat): m.tube(p, q, r, r, col, mat, 4)
+def gallery(m, pts, w=3.2, h=2.8, col=(176, 182, 184), roof=(150, 156, 158), mat='sheet', leg=(120, 126, 128), lmat='metal', span=26., open_=False, stands=True):
+    """An enclosed conveyor on trestles through map points (e, n[, height of its roof]); heights left out are read from the scan. open_: a truss one can see through."""
+    P = [np.array([q[0], q[1], (q[2] if len(q) > 2 else top(q[0], q[1]) or ground(q[0], q[1])+8)-h], float) for q in pts]
+    for a, b in zip(P, P[1:]):
+        L = np.hypot(*(b-a)[:2]); d = (b-a)[:2]/L; n = np.array([d[1], -d[0]]); A = lambda t, o, z: (*(a[:2]+d*t*L+n*o), a[2]+(b[2]-a[2])*t+z); s = 1/L
+        if open_:
+            k = max(2, round(L/3.2))
+            for o in (-w/2, w/2):
+                for z in (0, h): bar(m, A(0, o, z), A(1, o, z), .13, leg, lmat)
+                for i in range(k): bar(m, A(i/k, o, 0 if i % 2 else h), A((i+1)/k, o, h if i % 2 else 0), .08, leg, lmat); bar(m, A(i/k, o, 0), A(i/k, o, h), .08, leg, lmat)
+            m.quad(A(0, -w/2, .3), A(1, -w/2, .3), A(1, w/2, .3), A(0, w/2, .3), roof, mat, (0, 0, 1)); m.quad(A(0, -w/2, .1), A(1, -w/2, .1), A(1, w/2, .1), A(0, w/2, .1), roof, mat, (0, 0, -1))
+        else:
+            for o, t in ((-w/2, -1), (w/2, 1)): m.quad(A(0, o, 0), A(1, o, 0), A(1, o, h), A(0, o, h), col, mat, (*(n*t), 0))
+            m.quad(A(0, -w/2, h), A(1, -w/2, h), A(1, w/2, h), A(0, w/2, h), roof, mat, (0, 0, 1)); m.quad(A(0, -w/2, 0), A(1, -w/2, 0), A(1, w/2, 0), A(0, w/2, 0), leg, mat, (0, 0, -1))
+            for t, q in ((0, -d), (1, d)): m.quad(A(t, -w/2, 0), A(t, w/2, 0), A(t, w/2, h), A(t, -w/2, h), col, mat, (*q, 0))
+            for t in np.linspace(0, 1, max(1, round(L/6))+1)[1:-1]:
+                for o, u in ((-w/2-.03, -1), (w/2+.03, 1)): m.quad(A(t-.06*s, o, 0), A(t+.06*s, o, 0), A(t+.06*s, o, h), A(t-.06*s, o, h), roof, mat, (*(n*u), 0))
+        for t in np.linspace(0, 1, max(1, round(L/span))+1)[1:] if stands else ():
+            e, f = A(t, 0, 0)[:2]; g = ground(e, f); z = a[2]+(b[2]-a[2])*t
+            if z-g < 2: continue
+            for o in (-1, 1): bar(m, (*(np.array((e, f))+n*o*(w/2+.12*(z-g))), g-.5), (*(np.array((e, f))+n*o*w/2), z), .2, leg, lmat)
+            for q0, q1 in ((.02, .5), (.5, .97)): X = lambda o, q: (*(np.array((e, f))+n*o*(w/2+.12*(z-g)*(1-q))), g+(z-g)*q); bar(m, X(-1, q0), X(1, q1), .1, leg, lmat); bar(m, X(1, q0), X(-1, q1), .1, leg, lmat)
+def silos(m, polys, col=(202, 200, 192), roofcol=(170, 172, 170), mat='cast', rmat='metal', cone=.14, sides=16, band=True):
+    """Round bins from their mapped outlines, each as high as the scan has it."""
+    out = []
+    for q in polys:
+        c = q.centroid; r = (q.area/np.pi)**.5; z = top(c.x, c.y, r*.8, 50, 6); g = ground(c.x, c.y)
+        if z is None: continue
+        T = np.linspace(0, 2*np.pi, sides+1); X = lambda t, k, h: (c.x+r*k*np.cos(t), c.y+r*k*np.sin(t), h); zc = z-cone*r*.5
+        for a, b in zip(T, T[1:]):
+            w = (np.cos((a+b)/2), np.sin((a+b)/2), 0); m.quad(X(a, 1, g-1), X(b, 1, g-1), X(b, 1, zc), X(a, 1, zc), col, mat, w); m.tri(X(a, 1.02, zc), X(b, 1.02, zc), (c.x, c.y, zc+cone*r), roofcol, rmat, (w[0]*.2, w[1]*.2, 1))
+            if band: m.quad(X(a, 1.015, zc-.5), X(b, 1.015, zc-.5), X(b, 1.015, zc), X(a, 1.015, zc), roofcol, rmat, w)
+        out.append((c.x, c.y, r, z))
+    return out
+def footbridge(m, pts, w=1.35, high=1.25, plank=(134, 104, 74), wire=(150, 154, 156), step=1.5, wood='wood', metal='metal', wires=5, cable=.045, hang=.12):
+    """A walkway along (e, n, deck height) points: planks, cross beams, hand-rail cables and wire sides. The points are followed as they are, so give the sag in them."""
+    P = np.asarray(pts, float); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]; T = np.linspace(0, s[-1], max(2, round(s[-1]/step)+1)); Q = np.stack([np.interp(T, s, P[:, i]) for i in range(3)], -1)
+    D = np.gradient(Q[:, :2], axis=0); D /= np.hypot(*D.T)[:, None]; N = np.c_[D[:, 1], -D[:, 0]]; at = lambda i, o, z: (*(Q[i, :2]+N[i]*o), Q[i, 2]+z); up = (0, 0, 1)
+    for i in range(len(Q)-1):
+        k = .9+.2*((i*7) % 5)/4; c = tuple(int(x*k) for x in plank); m.quad(at(i, -w/2, 0), at(i+1, -w/2, 0), at(i+1, w/2, 0), at(i, w/2, 0), c, wood, up); m.quad(at(i, -w/2, -hang), at(i+1, -w/2, -hang), at(i+1, w/2, -hang), at(i, w/2, -hang), tuple(int(x*.7) for x in plank), wood, (0, 0, -1))
+        for o in (-1, 1):
+            m.quad(at(i, o*w/2, -hang), at(i+1, o*w/2, -hang), at(i+1, o*w/2, 0), at(i, o*w/2, 0), c, wood, (*(N[i]*o), 0)); m.tube(at(i, o*(w/2+.12), high), at(i+1, o*(w/2+.12), high), cable, cable, wire, metal, 4)
+            for j in range(wires): h = high*(j+.5)/wires; m.tube(at(i, o*(w/2+.12*h/high), h), at(i+1, o*(w/2+.12*h/high), h), .008, .008, wire, metal, 3)
+    for i in range(len(Q)):
+        for o in (-1, 1): m.tube(at(i, o*w/2, -hang-.05), at(i, o*(w/2+.12), high), .02, .02, wire, metal, 3)
+        if i % 2 == 0: m.tube(at(i, -w/2-.1, -hang-.05), at(i, w/2+.1, -hang-.05), .05, .05, tuple(int(x*.6) for x in plank), wood, 4)
+    return Q
+def sag(a, b, drop, n=24):
+    """Points of a hanging line from a to b, `drop` metres below the straight line in the middle."""
+    t = np.linspace(0, 1, n+1)[:, None]; P = np.asarray(a, float)*(1-t)+np.asarray(b, float)*t; P[:, 2] -= (drop*4*t*(1-t))[:, 0]; return P
+def heap(m, box, col, mat, cell=5., low=1.2, high=30., keep=None, seed=1):
+    """Loose cargo lying in the open: a skin over the scan points inside `box` (e0, n0, e1, n1), `cell` metres fine; what is under `low` metres is ground, over `high` a machine. keep: only inside this polygon."""
+    from pipeline.common.scan import read
+    from scipy import ndimage as nd
+    e0, n0, e1, n1 = box; p = read(box); W, H = int((e1-e0)/cell)+1, int((n1-n0)/cell)+1; h, g = np.zeros((H, W)), np.zeros((H, W)); rng = np.random.default_rng(seed)
+    for i in range(H):
+        for j in range(W):
+            e, n = e0+j*cell, n0+i*cell; g[i, j] = ground(e, n); q = p.z[(abs(p.x-e) < cell*.55) & (abs(p.y-n) < cell*.55) & (p.z < g[i, j]+high)]-g[i, j]; h[i, j] = max(np.percentile(q, 45), 0) if len(q) > 12 and (keep is None or shapely.contains_xy(keep, e, n)) else 0
+    h = nd.gaussian_filter(h, .55); X = lambda i, j: (e0+j*cell, n0+i*cell, g[i, j]+(h[i, j] if h[i, j] > low else -.5))
+    for i in range(H-1):
+        for j in range(W-1):
+            if h[i:i+2, j:j+2].max() <= low: continue
+            q = [X(i, j), X(i, j+1), X(i+1, j+1), X(i+1, j)]
+            for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])): k = .93+.1*rng.random(); m.tri(*t, tuple(min(255, int(c*k)) for c in col), mat, (0, 0, 1))
