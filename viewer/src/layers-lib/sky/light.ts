@@ -1,0 +1,60 @@
+// Where the sun is over Vancouver on 22 September, and what the sky and the lights look like at each sun height.
+import { Color, MathUtils, SRGBColorSpace, Vector3 } from 'three'
+const D = Math.PI / 180, LAT = 49.28 * D, DEC = .2 * D
+// solar noon on the PDT clock: 12 h + (123.12 - 105) degrees west of the zone meridian - 7 min equation of time
+const NOON = 13.086
+
+/** Sets `out` to the unit vector towards the sun (+x east, +z south) and returns its height in degrees. */
+export function sunAt(hour: number, out: Vector3) {
+  const H = (hour - NOON) * 15 * D, c = Math.cos(DEC)
+  const up = Math.sin(LAT) * Math.sin(DEC) + Math.cos(LAT) * c * Math.cos(H)
+  out.set(-c * Math.sin(H), up, -(Math.cos(LAT) * Math.sin(DEC) - Math.sin(LAT) * c * Math.cos(H))).normalize()
+  return Math.asin(up) / D
+}
+/** Towards a point `az` degrees clockwise from north, `el` degrees up. */
+export const aim = (az: number, el: number, out: Vector3) =>
+  out.set(Math.sin(az * D) * Math.cos(el * D), Math.sin(el * D), -Math.cos(az * D) * Math.cos(el * D))
+/** The moon is invented: it rises in the east-south-east and crosses the south during the night. */
+export function moonAt(hour: number, out: Vector3) {
+  const t = ((hour - 19 + 24) % 24) / 12
+  return aim(105 + 150 * t, 17 + 20 * Math.sin(Math.PI * Math.min(t, 1)), out)
+}
+
+// sun height, then: zenith, horizon, glow (the horizon under the sun), glow amount, halo, sun colour, sun strength, hemisphere sky, ground, strength
+// sky colours are display (sRGB) values
+type Row = [number, number, number, number, number, number, number, number, number, number, number]
+const ROWS: Row[] = [
+  [-18, 0x070b17, 0x131c30, 0x131c30, 0,   0,   0xff6a28, 0,   0x6478b8, 0x3c3c46, .85],
+  [-9,  0x0e1a3a, 0x25355a, 0x4a3a58, .5,  0,   0xff6a28, 0,   0x6a7cbc, 0x423e46, .9],
+  [-5,  0x1c3262, 0x52648e, 0xc4694c, .85, .25, 0xff6a28, 0,   0x7c8cc6, 0x4e4446, 1.05],
+  [-1.5,0x30528a, 0x8690aa, 0xf88c4c, .95, .8,  0xff6e2c, 0,   0x95a0cc, 0x6c5a52, 1.25],
+  [0,   0x375c92, 0x949db1, 0xff9c52, .95, 1,   0xff762e, 0,   0x9ea8d0, 0x766056, 1.3],
+  [2,   0x3d649c, 0xa4aaba, 0xffae62, .9,  1,   0xff8a3c, 2.4, 0xaab4d8, 0x866c54, 1.4],
+  [6,   0x4672aa, 0xb3bfcd, 0xffc884, .75, 1,   0xffaa5c, 4,   0xbcc8e6, 0x987e60, 1.55],
+  [12,  0x4b7ab5, 0xbacbda, 0xf4dcb8, .4,  1,   0xffc686, 4.3, 0xc2d3ee, 0xa08a72, 1.6],
+  [25,  0x4f82bd, 0xbdd0e0, 0xd8dee0, 0,   1,   0xffdba8, 4,   0xc6d8f2, 0xa8937a, 1.5],
+  [34,  0x4f82bd, 0xbdd0e0, 0xd8dee0, 0,   1,   0xffdfae, 4.2, 0xc6d8f2, 0xa8937a, 1.5],
+  [41,  0x4c80bd, 0xbdd1e3, 0xd8dee0, 0,   1,   0xffe6bf, 4.2, 0xc6d8f2, 0xa8937a, 1.5],
+]
+const rgb = (hex: number) => new Vector3((hex >> 16) / 255, (hex >> 8 & 255) / 255, (hex & 255) / 255)
+const SKY = ROWS.map(r => [rgb(r[1]), rgb(r[2]), rgb(r[3])])
+const other = new Color()
+export const look = {
+  zenith: new Vector3(), horizon: new Vector3(), glow: new Vector3(), glowAmount: 0, halo: 0,
+  sun: new Color(), sunStrength: 0, hemiSky: new Color(), hemiGround: new Color(), hemiStrength: 0,
+}
+/** Fills `look` for a sun height in degrees. */
+export function lookAt(el: number) {
+  let i = 0
+  while (i < ROWS.length - 2 && el > ROWS[i + 1][0]) i++
+  const a = ROWS[i], b = ROWS[i + 1], t = MathUtils.clamp((el - a[0]) / (b[0] - a[0]), 0, 1), n = (k: number) => a[k] + (b[k] - a[k]) * t
+  look.zenith.lerpVectors(SKY[i][0], SKY[i + 1][0], t); look.horizon.lerpVectors(SKY[i][1], SKY[i + 1][1], t); look.glow.lerpVectors(SKY[i][2], SKY[i + 1][2], t)
+  look.glowAmount = n(4); look.halo = n(5); look.sunStrength = n(7); look.hemiStrength = n(10)
+  look.sun.setHex(a[6]).lerp(other.setHex(b[6]), t)
+  look.hemiSky.setHex(a[8]).lerp(other.setHex(b[8]), t); look.hemiGround.setHex(a[9]).lerp(other.setHex(b[9]), t)
+}
+/** A display colour as linear values. */
+export function linear(display: Vector3, out: Vector3) {
+  other.setRGB(display.x, display.y, display.z, SRGBColorSpace)
+  return out.set(other.r, other.g, other.b)
+}
