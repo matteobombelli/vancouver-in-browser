@@ -1,25 +1,33 @@
-"""Street furniture for the whole city: python -m pipeline.furniture.pack
-data/work/G14/all.parquet holds every item; y = NaN there means no LiDAR for that spot yet. Only items with a
-known height are shipped. Ground comes from data/raw/slice_las/E_N.las (the slice uses the relabelled copy)."""
-import json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
-from scipy import ndimage as ndi
+"""Street furniture: python -m pipeline.furniture.pack [SRC ...]
+Each source tile named becomes a part (data/work/G14b/parts/SRC.npy); all parts are then merged into furniture.bin."""
+import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, laspy
 from scipy.spatial import cKDTree
 from pipeline.common.grid import RAW, WORK, OUT, SRC, SLICE, parse, world
+from pipeline.streets.pack import HALF, Ground, vectors, surfaces, polygons, U
 
 ORIGIN, SCALE = (-7600, -10, -6800), 0.02
 KINDS = ['lamp', 'post', 'signal', 'beacon', 'hydrant', 'bench', 'bus_stop', 'waste_basket', 'bicycle_parking', 'bollard', 'post_box']
 CAPS = {'Blue': 1, 'Green': 2, 'Yellow': 3, 'Red': 4, 'White/Blue': 5}
-HALF = dict(motorway=7, trunk=8, primary=8, secondary=7, tertiary=6.5, residential=5, unclassified=5, living_street=4, service=2.5)
+REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('kind', 'u1'), ('heading', 'u1'), ('height', 'u1'), ('seed', 'u1')])
+PARTS = WORK/'G14b/parts'
+CYCLE = 1.2                                                          # half width kept clear around a separate cycle track
 
-def vec(name): return gpd.read_parquet(WORK/f'vec/{name}.parquet')
-
-def roads():
-    """Vehicle roads with a carriageway half-width estimate (OSM width tag where sane, else by class)."""
-    r = vec('osm_roads'); r = r[r['class'].isin(HALF) & ~r.is_tunnel & ~r.is_under_construction].reset_index(drop=True)
-    w = pd.to_numeric(r.width, errors='coerce')
-    r['half'] = np.where((w >= 4) & (w <= 30), w/2, r['class'].map(HALF))
-    r.loc[r.subclass == 'alley', 'half'] = 2.0
-    return r
+class Tile:
+    """The vectors and surfaces of one source tile, built by pipeline/streets so things stand on what it draws."""
+    def __init__(s, src):
+        s.src = src; s.e0, s.n0 = parse(src); s.load, r = vectors(src)
+        _, s.closed, s.walk = surfaces(s.load, r)
+        a = s.load('osm_roads'); a = a[~a.is_tunnel.astype(str).eq('True') & ~a.is_under_construction.astype(str).eq('True')]
+        cars = a[a['class'].isin([*HALF, 'motorway', 'service'])]; w = pd.to_numeric(cars.width, errors='coerce')
+        half = np.where((w >= 4) & (w <= 30), w/2, cars['class'].map({**HALF, 'motorway': 7, 'service': 2.5}))
+        cars = cars.assign(half=np.where(cars.subclass.astype(str).eq('alley'), 2.0, half)).reset_index(drop=True)
+        s.roads = cars; s.major = cars[cars['class'] != 'service'].reset_index(drop=True)
+        s.bridges = cars[cars.is_bridge.astype(str).eq('True')].reset_index(drop=True)
+        s.deck = U(shapely.buffer(s.bridges.geometry.values, s.bridges.half.to_numpy()))
+        level = pd.to_numeric(a.level, errors='coerce').fillna(0) == 0
+        s.cycle = U(a.geometry[a['class'].eq('cycleway') & level & ~a.is_bridge.astype(str).eq('True')])
+        s.G = Ground(src)
+    def mine(s, xy): return (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC)
 
 def toward(xy, lines, tree):
     """Nearest road for each point: (index, nearest point on it, distance)."""
@@ -29,131 +37,159 @@ def toward(xy, lines, tree):
 
 def compass(d): return np.degrees(np.arctan2(d[:, 0], d[:, 1])) % 360
 
-def signals(r):
-    """A pole and mast arm per approach, on the far right corner as the approaching driver sees it."""
-    s = vec('city_traffic_signals'); major = r[~r['class'].isin(['service'])].reset_index(drop=True)
-    lines, tree = major.geometry.values, shapely.STRtree(major.geometry.values); out = []
-    for c, typ in zip(shapely.get_coordinates(s.geometry), s['type'].fillna('').astype(str)):   # ~1000 intersections
-        ring = shapely.LineString(shapely.get_coordinates(shapely.Point(c).buffer(18, 8).exterior))
-        legs = []   # [unit vector outward, half width]
-        for k in tree.query(ring, predicate='intersects'):
-            for q in shapely.get_coordinates(shapely.intersection(lines[k], ring)):
-                u = (q-c)/np.linalg.norm(q-c); h = major.half[k]
-                same = next((l for l in legs if l[0] @ u > 0.85), None)
-                if same is None: legs.append([u, h])
-                else: same[1] = max(same[1], h)
-        if not legs: continue
-        if typ == 'RRFB' or typ.startswith(('Pedestrian', 'Special')):   # only the main road is signalled
-            top = max(l[1] for l in legs); main = [l for l in legs if l[1] == top][:2]
-        else: main = legs
-        for u, h in main:
-            d = -u; right = np.array([d[1], -d[0]])
-            cross = max([l[1] for l in legs if abs(l[0] @ u) < 0.75], default=4)
-            p = c + d*(cross+1.0) + right*(h+0.8)
-            arm = min(max(h*1.2, 3), 12)
-            kind = 'beacon' if typ == 'RRFB' else 'signal'
-            out.append((p[0], p[1], kind, compass(-right[None])[0], 3.0 if kind == 'beacon' else 6.5, round(arm*10)))
-    return pd.DataFrame(out, columns=['e', 'n', 'kind', 'heading', 'height', 'seed'])
+def legs(c, major, tree):
+    """Road arms of the junction at c. Each piece: (travel direction toward c, point on the line, half width, traffic arrives, one-way)."""
+    ring = shapely.LineString(shapely.get_coordinates(shapely.Point(c).buffer(18, 8).exterior)); out = []
+    for k in tree.query(ring, predicate='intersects'):
+        line, h, one = major.geometry.values[k], major.half.values[k], major.oneway.values[k]
+        for q in shapely.get_coordinates(shapely.intersection(line, ring)):
+            a = line.project(shapely.Point(q))
+            v = shapely.get_coordinates(shapely.line_interpolate_point(line, [max(a-4, 0), min(a+4, line.length)])); v = v[1]-v[0]
+            v = v/np.linalg.norm(v); d = v if v@(c-q) > 0 else -v
+            piece = (d, q, h, one == 0 or one*(v@d) > 0, one != 0)
+            same = next((l for l in out if l[0][0] @ d > 0.85), None)
+            if same is None: out.append([piece])
+            else: same.append(piece)
+    return out
 
-def items(r):
-    lines, tree = r.geometry.values, shapely.STRtree(r.geometry.values); parts = []
+def signalled(t):
+    """City signals of this tile with their legs; RRFB and pedestrian signals only face the main road."""
+    s = t.load('city_traffic_signals'); tree = shapely.STRtree(t.major.geometry.values)
+    xy = shapely.get_coordinates(s.geometry); m = t.mine(xy)
+    for c, typ in zip(xy[m], s['type'].fillna('').astype(str).to_numpy()[m]):
+        all_ = legs(c, t.major, tree); main = all_
+        if all_ and (typ == 'RRFB' or typ.startswith(('Pedestrian', 'Special'))):
+            top = max(p[2] for l in all_ for p in l); main = [l for l in all_ if max(p[2] for p in l) == top][:2]
+        yield c, typ, main, all_
+
+def signals(t):
+    """A pole and mast arm on the far right corner for every direction traffic really arrives from."""
+    out = []
+    for c, typ, main, all_ in signalled(t):
+        for leg in main:
+            come = [p for p in leg if p[3]]
+            if not come: continue                                    # one-way leading away: nothing to face
+            d = come[0][0]; right = np.array([d[1], -d[0]])
+            lo = min(p[1]@right-p[2] for p in come); hi = max(p[1]@right+p[2] for p in come); one = all(p[4] for p in come)
+            cross = max([p[2] for l in all_ if abs(l[0][0] @ d) < 0.75 for p in l], default=4)
+            q = come[0][1]; base = q+d*((c-q)@d)                     # abreast of the junction, on the road's own line
+            pole = base+d*(cross+1.0)+right*(hi+0.8-q@right)
+            stop = lo+(hi-lo)*.25 if one else (lo+hi)/2+0.7          # one-way: the arm covers the whole carriageway
+            kind = 'beacon' if typ == 'RRFB' else 'signal'
+            out.append(dict(e=pole[0], n=pole[1], kind=kind, heading=compass(-right[None])[0], height=3.0 if kind == 'beacon' else 6.5,
+                            arm=hi+0.8-stop, re=right[0], rn=right[1]))
+    return pd.DataFrame(out, columns=['e', 'n', 'kind', 'heading', 'height', 'arm', 're', 'rn'])
+
+def items(t):
+    parts = []
     def add(g, kind, height, seed=None):
-        xy = shapely.get_coordinates(g.geometry)
-        _, near, _ = toward(xy, lines, tree)
+        xy = shapely.get_coordinates(g.geometry); m = t.mine(xy)
         rnd = ((xy[:, 0]*73 + xy[:, 1]*151).astype(np.int64) % 256)
-        parts.append(pd.DataFrame(dict(e=xy[:, 0], n=xy[:, 1], kind=kind, heading=compass(near-xy), height=height,
-                                       seed=rnd if seed is None else seed)))
-    lamp = vec('city_street_lighting_poles'); add(lamp, 'lamp', np.nan)
-    h = vec('city_water_hydrants'); add(h, 'hydrant', 0.75, h.color.map(CAPS).fillna(0).to_numpy())
-    o = vec('osm_infrastructure'); o = o[o.geom_type == 'Point']
+        parts.append(pd.DataFrame(dict(e=xy[m, 0], n=xy[m, 1], kind=kind, height=height, seed=(rnd if seed is None else seed)[m])))
+    add(t.load('city_street_lighting_poles'), 'lamp', np.nan)
+    h = t.load('city_water_hydrants'); add(h, 'hydrant', 0.75, h.color.map(CAPS).fillna(0).to_numpy())
+    o = t.load('osm_infrastructure'); o = o[o.geom_type == 'Point']
     for cls, ht in dict(bench=0.85, bus_stop=2.7, waste_basket=1.0, bicycle_parking=0.85, bollard=0.9, post_box=1.2).items():
         add(o[o['class'] == cls], cls, ht)
-    return pd.concat(parts + [signals(r)], ignore_index=True)
+    return pd.concat(parts + [signals(t)], ignore_index=True)
 
-def defaults(t, r):
+def defaults(d, t):
     """Lamp height where the LiDAR says nothing: 9 m on arterials, 7.5 m elsewhere; short posts on Water Street."""
-    st = vec('city_public_streets'); m = (t.kind == 'lamp').to_numpy(); xy = t.loc[m, ['e', 'n']].to_numpy().copy()
+    st = t.load('city_public_streets'); m = (d.kind == 'lamp').to_numpy(); xy = d.loc[m, ['e', 'n']].to_numpy()
+    if not len(xy) or not len(st): d.loc[m, 'height'] = 7.5; return
     i, _, _ = toward(xy, st.geometry.values, shapely.STRtree(st.geometry.values))
     h = np.where(st.streetuse.to_numpy()[i] == 'Residential', 7.5, 9.0)
-    water = r[r['name'] == 'Water Street']
+    water = t.roads[t.roads['name'] == 'Water Street']
     if len(water): h[toward(xy, water.geometry.values, shapely.STRtree(water.geometry.values))[2] < 14] = 4.2
-    t.loc[m, 'height'] = h
+    d.loc[m, 'height'] = h
 
-def surfaces():
-    for f in sorted((RAW/'slice_las').glob('*.las')):
-        yield f.stem, (WORK/'slice/labelled.laz' if f.stem == SLICE else f)
+def lidar(d, t):
+    """Measured lamp heights, and which things stand on a bridge or plaza deck (d.deck = its height, else NaN)."""
+    f = laspy.read(WORK/'slice/labelled.laz' if t.src == SLICE else RAW/'slice_las'/f'{t.src}.las')
+    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
+    live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; pz = z[live]; pc = c[live]; kd = cKDTree(pts)
+    xy = d[['e', 'n']].to_numpy(); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False
+    if len(t.bridges):                                               # median return height over the nearest point of a bridge centreline
+        k, on, dist = toward(xy, t.bridges.geometry.values, shapely.STRtree(t.bridges.geometry.values))
+        for a in np.flatnonzero(dist < t.bridges.half.to_numpy()[k]+2.5):
+            q = kd.query_ball_point(on[a], 2.0)
+            if len(q) > 5 and (deck := np.percentile(pz[q], 50)) >= ground[a]+3: d.loc[a, 'deck'] = deck; ground[a] = deck
+    # off the street, a raised plaza (Canada Place, podium decks) is its own ground: the mesh there is the level below
+    two = c == 2; k2 = cKDTree(np.c_[x, y][two]); z2 = z[two]
+    off = d.deck.isna() & ~shapely.contains_xy(shapely.union(t.walk, t.closed), *xy.T)
+    for a, q in zip(np.flatnonzero(off), k2.query_ball_point(xy[off], 1.5)):
+        if q and (up := np.median(z2[q])) > ground[a]+2.5: d.loc[a, 'deck'] = ground[a] = up
+    # lamp height: top return within 1 m, unless there is canopy or wall around it
+    lamp = np.flatnonzero(d.kind == 'lamp'); tall = (pc != 6) & (pc != 2); tk = cKDTree(pts[tall]); tz = pz[tall]
+    for a, q, o in zip(lamp, tk.query_ball_point(xy[lamp], 1.2), tk.query_ball_point(xy[lamp], 3.5)):
+        hag = tz[q]-ground[a]; hag = hag[(hag > 4) & (hag < 14)]
+        if not len(hag): continue
+        around = tz[o]-ground[a]
+        if (around > 4).sum() - ((tz[q]-ground[a]) > 4).sum() > 8 or (around >= 14).any(): continue
+        d.loc[a, ['height', 'measured']] = [hag.max(), True]
+    d.loc[(d.kind == 'lamp') & (d.height < 5), 'kind'] = 'post'
 
-def heights(t, r):
-    """Fill y (ground or bridge deck) and measured lamp heights, one LiDAR tile at a time."""
-    t['y'] = np.nan; t['measured'] = False
-    bridges = r[r.is_bridge].reset_index(drop=True)
-    for name, path in surfaces():
-        e0, n0 = parse(name); N = SRC
-        f = laspy.read(path); x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
-        cell = lambda px, py: (np.clip((py-n0).astype(int), 0, N-1), np.clip((px-e0).astype(int), 0, N-1))
-        g = np.full((N, N), np.inf, 'f4'); m = c == 2; np.minimum.at(g, cell(x[m], y[m]), z[m].astype('f4'))
-        dist, near = ndi.distance_transform_edt(~np.isfinite(g), return_indices=True); g = g[tuple(near)]
-        inside = ((t.e >= e0) & (t.e < e0+N) & (t.n >= n0) & (t.n < n0+N)).to_numpy().copy()
-        ids = np.flatnonzero(inside); xy = t.loc[ids, ['e', 'n']].to_numpy(); ij = cell(xy[:, 0], xy[:, 1])
-        ground = g[ij].astype(float); ground[dist[ij] > 40] = np.nan     # open water, no ground for tens of metres
-        live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; pz = z[live]; pc = c[live]; kd = cKDTree(pts)
-        # bridge decks: median return height over the nearest point of a bridge centreline
-        if len(bridges):
-            k, on, d = toward(xy, bridges.geometry.values, shapely.STRtree(bridges.geometry.values))
-            for a in np.flatnonzero(d < bridges.half.to_numpy()[k]+2.5):
-                q = kd.query_ball_point(on[a], 2.0)
-                if len(q) > 5:
-                    deck = np.percentile(pz[q], 50)
-                    if not deck < ground[a]+3: ground[a] = deck
-        t.loc[ids, 'y'] = ground
-        # lamp height: top return within 1 m, unless there is canopy or wall around it
-        lamp = np.flatnonzero((t.kind.to_numpy()[ids] == 'lamp') & np.isfinite(ground))
-        tall = (pc != 6) & (pc != 2); tk = cKDTree(pts[tall]); tz = pz[tall]
-        inner = tk.query_ball_point(xy[lamp], 1.2); outer = tk.query_ball_point(xy[lamp], 3.5)
-        for a, q, o in zip(lamp, inner, outer):
-            hag = tz[q]-ground[a]; hag = hag[(hag > 4) & (hag < 14)]
-            if not len(hag): continue
-            around = tz[o]-ground[a]
-            if (around > 4).sum() - ((tz[q]-ground[a]) > 4).sum() > 8 or (around >= 14).any(): continue
-            t.loc[ids[a], ['height', 'measured']] = [hag.max(), True]
-    t.loc[(t.kind == 'lamp') & (t.height < 5), 'kind'] = 'post'
+def outward(xy, area):
+    """Nearest point on the outline of `area` for every point."""
+    seg = []
+    for p in polygons(area):
+        for ring in [p.exterior, *p.interiors]:
+            c = shapely.get_coordinates(ring); seg.append(np.stack([c[:-1], c[1:]], 1))
+    seg = shapely.linestrings(np.concatenate(seg)); return toward(xy, seg, shapely.STRtree(seg))[1]
 
-def clear(t, r):
-    """Move poles that fall in a carriageway back to the kerb, and anything inside a building just outside it."""
-    have = t.y.notna().to_numpy().copy()
-    ids = np.flatnonzero(have & t.kind.isin(['lamp', 'post', 'signal', 'beacon', 'hydrant']).to_numpy())
-    major = r[(r['class'] != 'service') & ~r.is_bridge].reset_index(drop=True); tree = shapely.STRtree(major.geometry.values)
-    for _ in range(3):   # a few passes: leaving one road can enter the next at corners
-        xy = t.loc[ids, ['e', 'n']].to_numpy().copy()
-        p = shapely.points(xy); a, b = tree.query(p, predicate='dwithin', distance=9)
-        sl = shapely.shortest_line(p[a], major.geometry.values[b]); on = shapely.get_coordinates(sl).reshape(-1, 2, 2)[:, 1]
-        v = xy[a]-on; d = np.hypot(*v.T); depth = major.half.to_numpy()[b]-d
-        o = np.lexsort((-depth, a)); first = o[np.r_[True, np.diff(a[o]) > 0]] if len(o) else o
-        first = first[(depth[first] > 0.3) & (depth[first] < 5) & (d[first] > 0.2)]
-        xy[a[first]] += v[first]/d[first, None]*(depth[first]+0.4)[:, None]
-        t.loc[ids, ['e', 'n']] = xy
-    fp = gpd.read_file(WORK/'slice/fp.gpkg').geometry.values; ft = shapely.STRtree(fp)
-    all_ = np.flatnonzero(have); xy = t.loc[all_, ['e', 'n']].to_numpy().copy(); a, b = ft.query(shapely.points(xy), predicate='within')
-    sl = shapely.shortest_line(shapely.points(xy[a]), shapely.boundary(fp[b])); on = shapely.get_coordinates(sl).reshape(-1, 2, 2)[:, 1]
-    v = on-xy[a]; d = np.hypot(*v.T); ok = (d > 0.02) & (d < 4)
-    xy[a[ok]] = on[ok] + v[ok]/d[ok, None]*0.3; t.loc[all_, ['e', 'n']] = xy
+def clear(d, t):
+    """Out of buildings, then out of carriageway, bike track and crosswalk (streets clips those to the carriageway)
+    to 0.6 m behind the kerb; drop what would have to go more than 6 m (signal poles: 14 m)."""
+    fp = gpd.read_file(WORK/'slice/fp.gpkg') if t.src == SLICE else t.load('city_building_footprints_2015')
+    fp = fp.geometry.values; xy = d[['e', 'n']].to_numpy().copy(); start = xy.copy()
+    if len(fp):
+        a, b = shapely.STRtree(fp).query(shapely.points(xy), predicate='within')
+        if len(a):
+            on = shapely.get_coordinates(shapely.shortest_line(shapely.points(xy[a]), shapely.boundary(fp[b]))).reshape(-1, 2, 2)[:, 1]
+            v = on-xy[a]; n = np.hypot(*v.T); ok = (n > 0.02) & (n < 4); out = on+v/np.maximum(n, 1e-9)[:, None]*0.3
+            ok &= t.G(out) > t.G(xy[a])-2.5                          # never off the edge of a podium deck
+            xy[a[ok]] = out[ok]
+    keep = np.ones(len(d), bool); deck = d.deck.notna().to_numpy()
+    for mask, road, cycle in ((~deck, t.closed, t.cycle), (deck, t.deck, shapely.Polygon())):
+        near = U([road.buffer(.3, quad_segs=4), cycle.buffer(CYCLE, quad_segs=4)])
+        far = U([road.buffer(.6, quad_segs=4), cycle.buffer(CYCLE+.3, quad_segs=4)])
+        shapely.prepare(near); ids = np.flatnonzero(mask & shapely.contains_xy(near, *xy.T))
+        if len(ids): xy[ids] = outward(xy[ids], far)
+        keep[ids] = np.hypot(*(xy[ids]-start[ids]).T) <= np.where(d.kind.iloc[ids].isin(['signal', 'beacon']), 14, 6)   # a lost signal leaves an arrival unsignalled
+    d[['e', 'n']] = xy; moved = xy-start
+    d['arm'] = d.arm + moved[:, 0]*d.re + moved[:, 1]*d.rn            # the arm still ends where it did
+    return d[keep].reset_index(drop=True)
 
-def write(t):
-    s = t[t.y.notna()]
-    rec = np.zeros(len(s), np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('kind', 'u1'), ('heading', 'u1'), ('height', 'u1'), ('seed', 'u1')]))
-    for k, v, o in zip('xyz', world(s.e.to_numpy(), s.n.to_numpy(), s.y.to_numpy()), ORIGIN): rec[k] = np.round((v-o)/SCALE)
-    rec['kind'] = s.kind.map(KINDS.index); rec['heading'] = np.round(s.heading/360*256).astype(int) % 256
-    rec['height'] = np.clip(np.round(s.height/0.1), 0, 255); rec['seed'] = s.seed
+def finish(d, t):
+    xy = d[['e', 'n']].to_numpy(); sig = d.kind.isin(['signal', 'beacon'])
+    lines = t.roads.geometry.values; near = toward(xy, lines, shapely.STRtree(lines))[1]
+    d.loc[~sig, 'heading'] = compass(near-xy)[~sig]
+    d.loc[sig, 'seed'] = np.clip(np.round(d.arm[sig].clip(3, 16)*10), 0, 255)
+    shapely.prepare(t.walk)
+    d['y'] = np.where(d.deck.notna(), d.deck, t.G(xy)+.15*shapely.contains_xy(t.walk, *xy.T))
+
+def records(d):
+    rec = np.zeros(len(d), REC)
+    for k, v, o in zip('xyz', world(d.e.to_numpy(), d.n.to_numpy(), d.y.to_numpy()), ORIGIN): rec[k] = np.round((v-o)/SCALE)
+    rec['kind'] = d.kind.map(KINDS.index); rec['heading'] = np.round(d.heading.to_numpy(float)/360*256).astype(int) % 256
+    rec['height'] = np.clip(np.round(d.height/0.1), 0, 255); rec['seed'] = d.seed.to_numpy(float)
+    return rec
+
+def merge():
+    rec = np.concatenate([np.load(f) for f in sorted(PARTS.glob('*.npy'))])
     d = OUT/'furniture'; d.mkdir(parents=True, exist_ok=True); (d/'furniture.bin').write_bytes(rec.tobytes())
     json.dump(dict(file='furniture.bin', count=len(rec), stride=rec.itemsize, origin=ORIGIN, scale=SCALE,
                    fields=[[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names],
                    units=dict(kind=KINDS, height=0.1, heading='256 steps, compass, direction the front or arm points',
                               seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; else random')),
               open(d/'furniture.json', 'w'))
+    return len(rec)
+
+def run(src):
+    start = time.time(); t = Tile(src); d = items(t); n = len(d); defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t)
+    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(d))
+    print(src, 'items', len(d), 'dropped', n-len(d), d.kind.value_counts().to_dict(), 'lamps measured', int(d.measured.sum()), f'in {time.time()-start:.0f}s')
 
 if __name__ == '__main__':
-    start = time.time(); r = roads(); t = items(r); defaults(t, r); heights(t, r); clear(t, r)
-    t.to_parquet(WORK/'G14/all.parquet'); write(t)
-    s = t[t.y.notna()]
-    print('citywide', len(t), 'shipped', len(s), s.kind.value_counts().to_dict())
-    print('lamps measured', int(s.measured.sum()), f'in {time.time()-start:.0f}s')
+    for src in sys.argv[1:]: run(src)
+    print('merged', merge())
