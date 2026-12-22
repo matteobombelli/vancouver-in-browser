@@ -2,6 +2,32 @@
 
 **Goal:** the City of Vancouver at true scale (1 unit = 1 metre), in a browser tab, with a free-fly camera. No bike, traffic or people yet.
 
+## Status, 22 December 2026: the whole city is built
+
+All 84 tiles are done, with 54 landmarks. To open it: `cd viewer && npm run dev`, then http://localhost:5199. The sections further down are the original plan, kept as written; where they differ, this one is right.
+
+| Measured on the M5, whole city loaded | Result | Budget |
+|---|---|---|
+| Frame time, ten heavy views, 1600x900 | 8.5 to 11.1 ms | 16 ms |
+| Same at 2560x1440 (before the highway fix) | 13.3 to 14.1 ms | 16 ms |
+| Test flight: typical / slowest 1% / worst frame | 11.2 / 17.1 / 22.3 ms | 50 ms worst |
+| Draw calls | 173 to 276 | 300 |
+| Triangles | 2.0 to 4.4 million | 3 million: **over** in 7 of 10 views |
+| First view | 46 MB, 8 s at 50 Mbit/s | 25 MB, 5 s: **over** |
+| Whole city on disk | 912 MB | about 1 GB |
+
+**Real:** ground, building shapes and heights, trees, lamps, hydrants, signals, meters, drains, street layout, and 11,653 shop signs and 2,908 building names from open records.
+**Invented where nothing is recorded:** window layouts and wall materials, many doors, some parked cars and utility poles, rooftop details, the logs in the Fraser booms, highway barriers and lane counts. Totem poles and public art are simple stand-ins.
+
+**Known weak spots**
+- No aerial-photo colours: the photos need the MrSID decoder in `tools/mrsid/`. `pipeline/ortho/decode.py` is written but has never run.
+- Some shop names are out of date or odd ("626 626 Creative Lab"), because the public records are.
+- North Shore, Burnaby and Richmond are plain backdrop.
+- Small check failures left in: 14 lane poles slightly on the paving, one step touching a sidewalk, one door off its wall, one rooftop unit over an edge.
+- Steep banks show a ragged edge where a sidewalk runs along their foot (Myrtle Street at Highway 1).
+
+**Next, when wanted:** moving traffic and people; a lighter first load (buildings are 20 of the 46 MB, ground 8); Metro Vancouver, where far buildings should become instanced boxes (about 22 bytes each).
+
 **Area:** everything inside the city boundary (about 15 × 13 km). UBC, Burnaby, Richmond and the North Shore mountains are low-detail backdrop, because the skyline looks wrong without them.
 
 ## What "1:1" will mean

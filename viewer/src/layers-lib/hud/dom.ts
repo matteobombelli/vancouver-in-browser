@@ -43,7 +43,7 @@ const link = (href: string, text: string) => `<a href="${href}" target="_blank" 
 const CREDITS = `
 <p>Contains information licensed under the Open Government Licence – Vancouver.</p>
 <p>City of Vancouver open data: ${link('https://opendata.vancouver.ca/pages/licence/', 'Open Government Licence – Vancouver')}</p>
-<p>Metro Vancouver open data (LiDAR 2022, aerial photos 2025): ${link('https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence', 'Open Government Licence – Metro Vancouver')}</p>
+<p>Metro Vancouver open data (LiDAR 2022): ${link('https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence', 'Open Government Licence – Metro Vancouver')}</p>
 <p>Overture Maps Foundation, ${link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors')}, Microsoft: ${link('https://opendatacommons.org/licenses/odbl/1-0/', 'ODbL 1.0')}. Our merged building and road tables are offered under the same licence.</p>
 <p>Natural Resources Canada, MRDEM-30: ${link('https://open.canada.ca/en/open-government-licence-canada', 'Open Government Licence – Canada')}</p>
 <p>Software: ${link('https://github.com/mrdoob/three.js', 'three.js')} (MIT), ${link('https://github.com/NASA-AMMOS/3DTilesRendererJS', '3d-tiles-renderer')} (Apache-2.0), ${link('https://github.com/zeux/meshoptimizer', 'meshoptimizer')} (MIT). Built with ${link('https://github.com/3DBAG/roofer', 'roofer')} (GPL-3.0, used as a tool, not shipped).</p>`

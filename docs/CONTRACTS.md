@@ -85,3 +85,12 @@ Goal: the same quality on all 84 tiles of Vancouver, and a design that would sti
 - **Real names and places** (all already shifted): `city_storefronts_inventory`, `city_business_licences` (current trade names, address, type), `city_property_addresses` (99,705 house numbers), `osm_names` (24,644 named shops, offices, buildings, artworks and mapped doors: `kind`, `name`, `tags`), `city_zoning_districts_and_labels`, `city_schools`, `city_community_centres`, `city_libraries`, `city_fire_halls`, `city_cultural_spaces`, `city_electric_vehicle_charging_stations`, `city_bike_racks`. Never use Google Maps. Never show a private person's name.
 - **Look at eye height**, 1.7 m above the pavement, as well as from the air: that is where the user finds mistakes.
 - Port 5198 no longer runs; measure with `cost.mjs --without yourlayer`.
+
+## After the city phase
+- **Ranges.** 1 m of `geometricError` = 130 m of switching distance, on every screen size (`core/tileset.ts` scales it). Give every pack a range: `tiles.within(node, metres)`. Nothing may load at any distance.
+- **Buildings have four levels:** full to 1.3 km, then 2.6 km, then 3.4 km; beyond that boxes, only for those over 14 m tall or 900 m2.
+- **Landmarks are one `BatchedMesh`** (`viewer/src/layers/landmarks.ts`). Add it to the scene only once it holds geometry; an empty one breaks the shader.
+- **Reflections** (`layers-lib/sky/city.ts`) load only what is near the camera. Never point them at a whole layer.
+- **Motorways** (`class == 'motorway'`): `verge()` in `pipeline/ground/paint.py` makes grass instead of sidewalk, `highway()` in `pipeline/streets/pack.py` draws lanes and the barrier.
+- **After changing `surfaces()`** rerun, in this order: streets, furniture, then wires, covers, shops and cars, then each `.check`. After `paint.py`: ground.paint, ground.pack, grass.
+- **Tools:** `viewer/tools/views.mjs` (frame cost in ten heavy views, 40 s), `requests.mjs` (download per layer), `bench.mjs --only load,flight`; `python -m pipeline.whole` (is every tile there?).
