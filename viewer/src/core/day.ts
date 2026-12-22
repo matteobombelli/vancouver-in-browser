@@ -1,7 +1,7 @@
-import { DataTexture, HalfFloatType, LinearMipmapLinearFilter, ShaderChunk, Vector3, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
+import { DataTexture, HalfFloatType, LinearMipmapLinearFilter, ShaderChunk, Vector3, Vector4, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
 import { SURF, surfaceUniforms } from './surfaces'
 /** Time of day and its light, shared by every layer. The HUD sets `hour` and `speed`; layers/sky.ts reads them and writes the uniforms;
- *  layers/lamps.ts fills the lamp map. Everyone else only reads. Exposure stays 1: night is made by dimming the lights. */
+ *  layers/lamps.ts fills the lamp maps. Everyone else only reads. Exposure stays 1: night is made by dimming the lights. */
 // What a face looking down sees is light off the streets: grey, barely warm. The warm ground colour stays for walls (half ground), so shade on them is no colder.
 const mixed = 'vec3 irradiance = mix( hemiLight.groundColor, hemiLight.skyColor, hemiDiffuseWeight );'
 if (!ShaderChunk.lights_pars_begin.includes(mixed)) console.error('day.ts: hemisphere light chunk has changed')
@@ -23,19 +23,23 @@ export const day = {
     uDaySky: { value: cityCube.texture as Texture },      // the sky alone, for far water: the towers next to the camera are not what it mirrors
     uDayCityOld: { value: cityCube.texture as Texture }, // the cube before this one, while they cross over
     uDayCityMix: { value: 1 },                       // 0 = old, 1 = uDayCity alone
-    uDayLamp: { value: black as Texture },           // from above, north up: r = lamp light, g = warmth, b = ground height / 200 m
-    uDayLampBox: { value: new Vector3(0, 0, 1) },    // world x of its west edge, world z of its north edge, size in metres
+    uDayLamp: { value: black as Texture },           // round the camera, repeating, north up: r = lamp light, g = warmth, b = ground height / 200 m
+    uDayLampBox: { value: new Vector4(0, 0, -1e6, 0) }, // world x, z of the middle of what it holds, half its width in metres, 1 / metres per repeat
+    uDayLampFar: { value: black as Texture },        // the same for the whole city, coarse
+    uDayLampFarBox: { value: new Vector4() },        // world x of its west edge, world z of its north edge, 1 / width, 1 / depth
   },
   tick(dt: number) { day.u.uDayTime.value = (day.u.uDayTime.value + dt) % 3600; day.hour = (day.hour + day.speed * dt + 24) % 24 },
 }
 /** GLSL for a shader of your own; also assign `day.u` to its uniforms. Standard materials get all this from share(). */
 export const DAY = /* glsl */`
-uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow, uDayLampBox; uniform samplerCube uDayCity, uDayCityOld, uDaySky; uniform float uDayCityMix; uniform sampler2D uDayLamp;
+uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow; uniform vec4 uDayLampBox, uDayLampFarBox; uniform samplerCube uDayCity, uDayCityOld, uDaySky; uniform float uDayCityMix; uniform sampler2D uDayLamp, uDayLampFar;
 /** Street-lamp light arriving at a world position (multiply by the surface colour). Black by day. */
 vec3 lampLight(vec3 p) {
   if (uDayNight < .01) return vec3(0.);
-  vec2 q = (p.xz - uDayLampBox.xy) / uDayLampBox.z; if (q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1.) return vec3(0.);
-  vec3 t = textureLod(uDayLamp, q, 0.).rgb;
+  vec2 d = abs(p.xz - uDayLampBox.xy); float coarse = clamp((max(d.x, d.y) - uDayLampBox.z) * .01 + 1., 0., 1.); // over the near map's last 100 m
+  vec3 t = vec3(0.);
+  if (coarse < 1.) t = textureLod(uDayLamp, p.xz * uDayLampBox.w, 0.).rgb;
+  if (coarse > 0.) t = mix(t, texture(uDayLampFar, (p.xz - uDayLampFarBox.xy) * uDayLampFarBox.zw).rgb, coarse); // its rim is black
   return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.));
 }
 /** The sky alone in a world direction. */

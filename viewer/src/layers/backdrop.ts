@@ -1,16 +1,16 @@
 import { AdditiveBlending, BufferAttribute, BufferGeometry, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
-import type { LayerFactory } from '../core/types'
+import { ORIGIN, type LayerFactory } from '../core/types'
 import { day } from '../core/day'
 
 // Night: invented lights over the built-up land (main streets on an 800 m grid, scattered ones between), ski runs on
-// Grouse, and the streaks all shore lights leave on the water (downtown's from the real lamp positions). Seeded, so always alike.
+// Grouse, and the streaks all shore lights leave on the water (the city's from the real lamp positions). Seeded, so always alike.
 const SEA = .29, CELL = 40, X0 = -16000, Z0 = -18000, NX = 800, NZ = 675
 const rand = (a: number, b = 0) => { let h = Math.imul(a | 0, 1597334673) ^ Math.imul(b | 0, 3812015801 | 0); h = Math.imul(h ^ h >>> 15, 2246822519 | 0); return ((h ^ h >>> 13) >>> 0) / 4294967296 }
 
 /** The mesh on a 40 m grid: height (NaN = none) and whether it is built-up land. */
-function survey(root: Object3D) {
+function survey(root: Object3D, detailed: (x: number, z: number) => boolean) {
   const height = new Float32Array(NX * NZ).fill(NaN), town = new Uint8Array(NX * NZ), v = [new Vector3(), new Vector3(), new Vector3()]
   root.updateMatrixWorld(true)
   root.traverse(o => {
@@ -32,7 +32,7 @@ function survey(root: Object3D) {
         height[j * NX + i] = y
         town[j * NX + i] = +(p * red[0] + q * red[1] + r * red[2] > -.012 && y > 1 && y < 330
           && Math.hypot((x + 1150) / 850, (z + 4650) / 1250) > 1.05 // Stanley Park
-          && !(x > -500 && x < 1000 && z > -4000 && z < -2500))     // the detailed city lights itself
+          && !detailed(x, z))                                       // the detailed city lights itself
       }
     }
   })
@@ -69,17 +69,17 @@ function scatter({ height, town }: ReturnType<typeof survey>) {
   return { lights, shore }
 }
 
-/** Downtown's waterfront, from the lamps that are really there; some get a lit window above. */
-async function downtown() {
-  const r = await fetch('/tiles/lamplight/490500_5458500.bin'); if (!r.ok) return []
-  const a = new Float32Array(await r.arrayBuffer()), out: number[] = []
+/** From the lamp pipeline: the detailed city's 1500 m tiles, and its waterfront from the lamps that are really there (some get a lit window above). */
+async function city() {
+  const [index, bin] = await Promise.all(['index.json', 'shore.bin'].map(f => fetch('/tiles/lamplight/' + f)))
+  const tiles = new Set<string>(index.ok ? (await index.json()).city : []), a = new Float32Array(bin.ok ? await bin.arrayBuffer() : new ArrayBuffer(0)), shore: number[] = []
   for (let i = 0; i < a.length; i += 4) {
     const [x, y, z, warm] = a.subarray(i, i + 4)
-    if (y > 15) continue // higher up is inland
-    out.push(x, y, z, warm, .55)
-    if (rand(i, 1) < .45) out.push(x + 8 * rand(i, 2), y + 6 + 45 * rand(i, 3) ** 2, z + 8, .35 + .5 * rand(i, 4), .4)
+    shore.push(x, y, z, warm, .55)
+    if (rand(i, 1) < .45) shore.push(x + 8 * rand(i, 2), y + 6 + 45 * rand(i, 3) ** 2, z + 8, .35 + .5 * rand(i, 4), .4)
   }
-  return out
+  const detailed = (x: number, z: number) => tiles.has(`${Math.floor((x + ORIGIN.e) / 1500) * 1500}_${Math.floor((ORIGIN.n - z) / 1500) * 1500}`)
+  return { shore, detailed }
 }
 
 const TONE = /* glsl */`
@@ -209,8 +209,8 @@ float noise(float size, float px) { vec2 p = mat2(.8, .6, -.6, .8) * vAt.xz / si
   new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/tiles/backdrop/backdrop.glb').then(g => {
     g.scene.traverse(o => { if (o instanceof Mesh) { o.material = mat; o.matrixAutoUpdate = true } })
     ctx.scene.add(g.scene)
-    return downtown().then(near => {
-      const { lights, shore } = scatter(survey(g.scene))
+    return city().then(({ shore: near, detailed }) => {
+      const { lights, shore } = scatter(survey(g.scene, detailed))
       night = [dots(lights), streaks(shore.concat(near))]
       for (const o of night) { o.frustumCulled = false; o.visible = false; o.renderOrder = 9; ctx.scene.add(o) }
       busy = false

@@ -8,8 +8,8 @@ const ease = (t: number) => { t = clamp(t); return t * t * t * (t * (t * 6 - 15)
 export function flight(cam: PerspectiveCamera, x: number, y: number, z: number, yaw: number, pitch: number) {
   const from = cam.position.clone(), yaw0 = cam.rotation.y, pitch0 = cam.rotation.x
   const turn = Math.atan2(Math.sin(yaw - yaw0), Math.cos(yaw - yaw0))
-  const dist = Math.hypot(x - from.x, z - from.z), top = Math.max(from.y, y, dist > 30 ? CRUISE : 0)
-  const time = Math.min(2 + Math.hypot(dist, y - from.y) / 900, 4)
+  const dist = Math.hypot(x - from.x, z - from.z), top = Math.max(from.y, y, dist > 30 ? CRUISE + dist * .08 : 0)
+  const time = Math.min(2 + Math.hypot(dist, y - from.y) / 900, 7)   // slow enough for the streets on the way to appear
   let t = 0
   return (dt: number) => {
     t = Math.min(t + dt / time, 1)

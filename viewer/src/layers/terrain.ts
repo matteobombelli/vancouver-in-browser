@@ -85,6 +85,8 @@ if (gSky > 0.) { vec3 V = normalize(vGround - cameraPosition); totalEmissiveRadi
     return m
   }
   const s = streamTiles(ctx, 'terrain', ground)
+  // the shared cache must know about the pictures too, or it keeps far more tiles than fit in memory
+  s.tiles.addEventListener('load-model', (e: any) => (s.tiles as any).resourceTracker.track(e.tile, { picture: e.url }, { bytes: /\/2\//.test(e.tile.content.uri) ? .35e6 : 5.6e6 }))
   s.tiles.addEventListener('dispose-model', (ev: any) => ev.scene.traverse((o: any) => { if (o.isMesh) { o.material.userData.gone = true; loaded.delete(o.material.userData.key); o.material.userData.map?.dispose(); o.material.dispose() } }))
   // ground height without searching triangles (that took 7 ms): each tile is a regular grid, so its vertices go into a table once, on first use.
   // Vertices near the coast are slid by less than half a step, so rounding still finds their cell; skirts lie lower at the same place, so the highest wins.

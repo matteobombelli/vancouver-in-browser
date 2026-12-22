@@ -19,6 +19,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
   }
   const t = new TilesRenderer(`/tiles/${name}/tileset.json`)
   t.registerPlugin(new GLTFExtensionsPlugin({ meshoptDecoder: MeshoptDecoder }))
+  if (!all[0]) { t.lruCache.minBytesSize = .7 * 2 ** 30; t.lruCache.maxBytesSize = .9 * 2 ** 30 } // shapes and ground pictures, all layers together
   if (all[0]) { t.lruCache = all[0].lruCache; t.downloadQueue = all[0].downloadQueue; t.parseQueue = all[0].parseQueue }
   all.push(t); t.errorTarget = errorTarget; t.setCamera(ctx.camera); t.setResolutionFromRenderer(ctx.camera, ctx.renderer)
   t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = share(material(o, e.tile.content.uri)); o.receiveShadow = true; prepare(o) } }))

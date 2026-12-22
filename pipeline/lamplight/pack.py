@@ -1,26 +1,39 @@
-"""Street-lamp light: python -m pipeline.lamplight.pack [SRC ...]
-Per source tile, into viewer/public/tiles/lamplight/: SRC.png (lamp map, read by lampLight() in core/day.ts),
-SRC.bin (float32 x, y, z, warmth of every lamp head, world space) and SRC.json (where the map lies).
-Needs furniture.bin (pipeline/furniture/pack.py): the lamps are the ones the viewer draws."""
-import sys, json, time, zlib, numpy as np, geopandas as gpd, shapely
+"""Street-lamp light: python -m pipeline.lamplight.pack SRC [SRC ...]
+Into viewer/public/tiles/lamplight/:
+  SRC.png      lamp map, 2 m a pixel, row 0 = north, with 1 pixel of the neighbours all round (752 x 752): r = light, g = warmth, b = ground height / 200 m
+  SRC.bin      the tile's own lamp heads, 8 bytes each (index.json), ordered so that the first ninth and the first third are even samples
+  SRC.far.bin  that first third, for tiles seen from far off
+  far.png      the whole city's lamp map at 12 m a pixel; shore.bin: heads by the water (float32 x, y, z, warmth, world), for the reflections
+  index.json   which tiles exist and have light, where far.png lies, and the city's tiles
+Lamps are the ones the viewer draws (pipeline/furniture), the neighbours' too: run furniture on all tiles first."""
+import sys, os, json, time, zlib, functools, numpy as np, shapely
 from PIL import Image
+from scipy.spatial import cKDTree
+from pipeline.common import parts
 from pipeline.common.footprints import footprints as outlines
-from pipeline.common.grid import WORK, OUT, SRC, SLICE, ORIGIN, parse
-from pipeline.furniture.pack import REC, KINDS, ORIGIN as F0, SCALE, toward
-from pipeline.streets.pack import Ground, vectors
+from pipeline.common.ground import height
+from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse, lock
+from pipeline.common.scan import read, city
+from pipeline.furniture.read import poles
+from pipeline.furniture.pack import toward
+from pipeline.streets.pack import vectors
 
-PX, N = 2.0, int(SRC/2)          # metres per pixel, map side
+PX, N = 2.0, int(SRC/2)          # metres per pixel, map side inside the 1 pixel border
+M = N+2
+FAR = 12                         # metres per pixel of the citywide map
 ARM, LENS = 2.15, 8.62           # lamp model in layers/furniture.ts: head 2.15 m out, lens at 8.62 m on the 9 m lamp
 MARGIN, RIM = 60, 2.0            # lamps outside the tile still light it; light reaches this far into a footprint
+GAIN = 0.61                      # ground right under a typical street lamp reads 0.9 (measured downtown). The same for every tile, or edges would show
+PAD = 32
+REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('warm', 'u1'), ('rank', 'u1')])
+MINE, CITY = WORK/'C7', OUT/'lamplight'
 
 def lamps(src):
-    """Drawn lamps and posts in and around the tile: record position (e, n, y), light position (he, hn, hy), height, is-post."""
-    r = np.fromfile(OUT/'furniture/furniture.bin', REC)
-    r = r[(r['kind'] == KINDS.index('lamp')) | (r['kind'] == KINDS.index('post'))]
-    e = r['x']*SCALE+F0[0]+ORIGIN[0]; y = r['y']*SCALE+F0[1]; n = ORIGIN[1]-(r['z']*SCALE+F0[2])
-    e0, n0 = parse(src); m = (e >= e0-MARGIN) & (e < e0+SRC+MARGIN) & (n >= n0-MARGIN) & (n < n0+SRC+MARGIN)
-    r, e, n, y = r[m], e[m], n[m], y[m]
-    h = r['height']*0.1; post = r['kind'] == KINDS.index('post'); a = r['heading']/256*2*np.pi; arm = np.where(post, 0, ARM)
+    """Drawn lamps and posts in and around the tile: base (e, n, y), light position (he, hn, hy), height, is-post."""
+    e0, n0 = parse(src)
+    p = np.concatenate([poles(f'{e0+i*SRC}_{n0+j*SRC}') for i in (-1, 0, 1) for j in (-1, 0, 1)])
+    p = p[np.isin(p['kind'], ['lamp', 'post']) & (p['x'] >= e0-MARGIN) & (p['x'] < e0+SRC+MARGIN) & (p['y'] >= n0-MARGIN) & (p['y'] < n0+SRC+MARGIN)]
+    e, n, y, h = p['x'], p['y'], p['z'].astype('f8'), p['height'].astype('f8'); post = p['kind'] == 'post'; a = np.radians(p['heading']); arm = np.where(post, 0, ARM)
     return dict(e=e, n=n, y=y, he=e+arm*np.sin(a), hn=n+arm*np.cos(a), hy=y+h*np.where(post, 4.12/4.5, LENS/9), h=h, post=post)
 
 def warmth(L, load):
@@ -28,15 +41,12 @@ def warmth(L, load):
     st = load('city_public_streets'); xy = np.c_[L['e'], L['n']]
     name = np.array([''], object)
     i = np.zeros(len(xy), int)
-    if len(st):
+    if len(st) and len(xy):
         name = st.hblock.fillna('').str.replace(r'^[\d\-]+\s+', '', regex=True).to_numpy()
         i = toward(xy, st.geometry.values, shapely.STRtree(st.geometry.values))[0]
     cell = np.floor(xy/250).astype(int)
     roll = np.array([zlib.crc32(f'{name[k]} {a} {b}'.encode()) for k, (a, b) in zip(i, cell)])/2**32
     return np.where(L['post'], 0.65, np.where(roll < 0.15, 0.95, 0.05))
-
-def raster(geom, x, y):
-    shapely.prepare(geom); return shapely.contains_xy(geom, x, y)
 
 def blocked(solid, x0, y0, a, b, px, py):
     """Does the line from lamp (a, b) to each pixel cross a building? solid: 1 m mask, row 0 at y0, column 0 at x0."""
@@ -47,32 +57,36 @@ def blocked(solid, x0, y0, a, b, px, py):
     near = t*d < 3; near[-1] = False          # a lamp mounted on a wall still shines; the pixel itself always counts
     return (hit & ~near).any(0)
 
-def run(src):
-    start = time.time(); e0, n0 = parse(src); load, _ = vectors(src); G = Ground(src); L = lamps(src)
-    g = warmth(L, load)
-    # buildings, less the rim, on a 1 m grid
-    fp = outlines(src)
+def lightmap(src, L, g, load, ground_at):
+    """-> light (M x M, after the soft shoulder), warmth, ground or deck height."""
+    e0, n0 = parse(src)
     side = SRC+2*MARGIN; x0, y0 = e0-MARGIN, n0-MARGIN
-    X, Y = np.meshgrid(x0+np.arange(side)+.5, y0+np.arange(side)+.5)
-    inner = shapely.union_all(shapely.buffer(fp.geometry.values, 0.01)).buffer(-RIM)
-    solid = raster(inner, X, Y)
-    # pixel centres, row 0 = north
-    pe = e0+(np.arange(N)+.5)*PX; pn = n0+SRC-(np.arange(N)+.5)*PX; PE, PN = np.meshgrid(pe, pn)
-    ground = G(np.c_[PE.ravel(), PN.ravel()]).reshape(N, N)
-    # lamps on a bridge or plaza deck light that deck, and the map's height there is the deck's
-    up = L['y']-G(np.c_[L['e'], L['n']]) > 2.5
-    r = load('osm_roads'); r = r[r.is_bridge.astype(str).eq('True')] if 'is_bridge' in r else r[:0]
-    bridge = raster(shapely.union_all(r.geometry.buffer(9).values), PE, PN) if len(r) else np.zeros((N, N), bool)
-    deck = np.zeros((N, N), bool); best = np.full((N, N), np.inf); level = ground.copy()
+    # buildings, less the rim, on a 1 m grid
+    fp = outlines(src); solid = np.zeros((side, side), bool)
+    if len(fp):
+        inner = shapely.union_all(shapely.buffer(fp.geometry.values, 0.01)).buffer(-RIM); shapely.prepare(inner)
+        X, Y = np.meshgrid(x0+np.arange(side)+.5, y0+np.arange(side)+.5); solid = shapely.contains_xy(inner, X, Y)
+        # where a lamp stands is open ground, whatever the outline says (podiums, canopies; neighbours draw some outlines bigger)
+        dy, dx = np.mgrid[-4:5, -4:5]; disc = dx*dx+dy*dy <= 20
+        i = (np.floor(L['n']-y0).astype(int)[:, None]+dy[disc]).clip(0, side-1); j = (np.floor(L['e']-x0).astype(int)[:, None]+dx[disc]).clip(0, side-1); solid[i, j] = False
+    # pixel centres, row 0 = north; the first and last lie one pixel outside the tile
+    pe = e0+(np.arange(M)-.5)*PX; pn = n0+SRC-(np.arange(M)-.5)*PX; PE, PN = np.meshgrid(pe, pn)
+    ground = ground_at(PE, PN)
+    up = L['y']-ground_at(L['e'], L['n']) > 2.5          # lamps on a bridge or plaza deck light that deck, and the map's height there is the deck's
+    deck = np.zeros((M, M), bool); best = np.full((M, M), np.inf); level = ground.copy()
     def window(k, R):
-        c0, c1 = max(int((L['he'][k]-R-e0)/PX), 0), min(int((L['he'][k]+R-e0)/PX)+1, N)
-        r0, r1 = max(int((n0+SRC-L['hn'][k]-R)/PX), 0), min(int((n0+SRC-L['hn'][k]+R)/PX)+1, N)
+        c0, c1 = max(int((L['he'][k]-R-e0)/PX)+1, 0), min(int((L['he'][k]+R-e0)/PX)+2, M)
+        r0, r1 = max(int((n0+SRC-L['hn'][k]-R)/PX)+1, 0), min(int((n0+SRC-L['hn'][k]+R)/PX)+2, M)
         return (slice(r0, r1), slice(c0, c1)) if r1 > r0 and c1 > c0 else None
+    bridge = np.zeros((M, M), bool)
+    if up.any():
+        r = load('osm_roads'); r = r[r.is_bridge.astype(str).eq('True')] if 'is_bridge' in r else r[:0]
+        if len(r): b = shapely.union_all(r.geometry.buffer(9).values); shapely.prepare(b); bridge = shapely.contains_xy(b, PE, PN)
     for k in np.flatnonzero(up):
         if (s := window(k, 30)) is None: continue
         d = np.hypot(PE[s]-L['he'][k], PN[s]-L['hn'][k]); m = (d < np.where(bridge[s], 30, 8)) & (d < best[s])
         best[s][m] = d[m]; level[s][m] = L['y'][k]; deck[s] |= m
-    light = np.zeros((N, N)); near = np.zeros((N, N)); warm = np.zeros((N, N))
+    light = np.zeros((M, M)); near = np.zeros((M, M)); warm = np.zeros((M, M))
     power = np.where(L['post'], 0.55, 1.0)
     for k in range(len(g)):
         h = L['h'][k]; R = 3.5*h
@@ -83,23 +97,87 @@ def run(src):
         ok = deck[s].ravel() if up[k] else ~deck[s].ravel(); ids = np.flatnonzero(ok & (v > 0))
         if len(ids) and not up[k]: ids = ids[~blocked(solid, x0, y0, L['he'][k], L['hn'][k], px[ids], py[ids])]
         out = np.zeros(len(v)); out[ids] = v[ids]; light[s] += out.reshape(PE[s].shape)
-    # scale: the ground right under a typical street lamp reads 0.9; a soft shoulder instead of clipping
-    under = np.zeros(len(g))
-    for k in np.flatnonzero(~L['post']):
-        d2 = (L['he']-L['he'][k])**2+(L['hn']-L['hn'][k])**2; j = d2 < (3.5*L['h'])**2
-        under[k] = (power[j]*L['h'][j]**3/(d2[j]+L['h'][j]**2)**1.5).sum()
-    gain = 0.9/np.median(under[~L['post']]) if (~L['post']).any() else 0.9
-    v = light*gain; v = np.where(v < .8, v, .8+.2*(1-np.exp(-(v-.8)/.2)))
-    rgb = np.stack([v, warm/np.maximum(near, 1e-9), np.clip(level/200, 0, 1)], -1)
-    out = OUT/'lamplight'; out.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(np.round(rgb*255).astype(np.uint8)).save(out/f'{src}.png', optimize=True)
+    v = light*GAIN; v = np.where(v < .8, v, .8+.2*(1-np.exp(-(v-.8)/.2)))       # a soft shoulder instead of clipping
+    return v, warm/np.maximum(near, 1e-9), level
+
+def farpiece(v, warm, level):
+    """The tile at FAR metres a pixel: mean light, its warmth, the height of what is lit."""
+    k = int(FAR/PX); mean = lambda a: a[1:-1, 1:-1].reshape(N//k, k, N//k, k).mean((1, 3))
+    s = mean(v); y = np.where(s > 1e-3, mean(level*v)/np.maximum(s, 1e-9), mean(level))
+    return np.round(np.clip(np.stack([s, mean(warm*v)/np.maximum(s, 1e-9), y/200], -1), 0, 1)*255).astype(np.uint8)
+
+def shoreline(src, heads):
+    """Heads below 15 m with the sea within 60 m (heads: e, y, n, warmth)."""
+    low = heads[heads[:, 1] < 15]
+    if not len(low): return low
+    p = read(src, 64, only=(9,)); k = p.z < .8                    # sea returns
+    if not k.any(): return low[:0]
+    cells, hits = np.unique(np.floor(np.c_[p.x[k], p.y[k]]/4).astype(np.int64), axis=0, return_counts=True)
+    cells = (cells[hits >= 8]+.5)*4
+    return low[cKDTree(cells).query(low[:, [0, 2]], distance_upper_bound=60)[0] < 60] if len(cells) else low[:0]
+
+def morton(x, z):
+    a, b = (x/4).astype(np.int64), (z/4).astype(np.int64)
+    return sum(((a >> i & 1) << 2*i) | ((b >> i & 1) << 2*i+1) for i in range(10))
+
+def write(path, data):
+    t = path.with_name(f'.{path.name}.{os.getpid()}')
+    if isinstance(data, bytes): t.write_bytes(data)
+    else: data.save(t, format='png', optimize=True)
+    os.replace(t, path)
+
+@functools.lru_cache(1)
+def extent():
+    """The city's tiles and the box of the far map: west, south, east, north."""
+    c = city(); e, n = zip(*map(parse, c)); return c, (min(e), min(n), max(e)+SRC, max(n)+SRC)
+
+def joinfar():
+    held = lock('join_lamplight_far'); c, (w, s, e, n) = extent(); k = SRC//FAR
+    img = np.zeros(((n-s)//FAR, (e-w)//FAR, 3), np.uint8)
+    for f in sorted((MINE/'far').glob('*.npy')):
+        x, y = parse(f.stem)
+        if w <= x < e and s <= y < n: r, q = (n-y-SRC)//FAR, (x-w)//FAR; img[r:r+k, q:q+k] = np.load(f)
+    img[[0, -1]] = 0; img[:, [0, -1]] = 0            # the viewer clamps to this rim outside the city
+    write(CITY/'far.png', Image.fromarray(img))
+    write(CITY/'shore.bin', b''.join(np.load(f).tobytes() for f in sorted((MINE/'shore').glob('*.npy'))))
+
+def run(src):
+    start = time.time(); e0, n0 = parse(src); CITY.mkdir(parents=True, exist_ok=True)
+    for d in ('far', 'shore'): (MINE/d).mkdir(parents=True, exist_ok=True)
+    L = lamps(src)
     mine = (L['e'] >= e0) & (L['e'] < e0+SRC) & (L['n'] >= n0) & (L['n'] < n0+SRC)
-    heads = np.c_[L['he']-ORIGIN[0], L['hy'], ORIGIN[1]-L['hn'], g][mine].astype('<f4')
-    (out/f'{src}.bin').write_bytes(heads.tobytes())
-    json.dump(dict(x=e0-ORIGIN[0], z=ORIGIN[1]-n0-SRC, size=SRC, lamps=len(heads)), open(out/f'{src}.json', 'w'))
-    lit = v[v > .02]
-    print(src, 'lamps', len(heads), 'posts', int(L['post'][mine].sum()), 'orange', f"{(g[mine & ~L['post']] > .5).mean():.0%}", 'elevated', int(up[mine].sum()),
-          f'gain {gain:.2f} lit area {len(lit)/N/N:.0%} median lit {np.median(lit):.2f} over 0.95: {(v > .95).mean():.2%}', f'in {time.time()-start:.0f}s')
+    rec = np.zeros(int(mine.sum()), REC); lit = 0.; shore = np.zeros((0, 4), 'f4'); has = False
+    if len(L['e']):
+        load, _ = vectors(src); H = height(src); g = warmth(L, load)
+        v, warm, level = lightmap(src, L, g, load, lambda x, y: np.maximum(H(x, y), .45))
+        has = bool(v.max() > .004)
+    if has:
+        rgb = np.stack([v, warm, np.clip(level/200, 0, 1)], -1)
+        write(CITY/f'{src}.png', Image.fromarray(np.round(rgb*255).astype(np.uint8)))
+        np.save(MINE/'far'/f'{src}.npy', farpiece(v, warm, level)); lit = float((v > .02).mean())
+    else:
+        (CITY/f'{src}.png').unlink(missing_ok=True); (MINE/'far'/f'{src}.npy').unlink(missing_ok=True)
+    if len(rec):
+        he, hn, hy, w = (L['he'][mine], L['hn'][mine], L['hy'][mine], g[mine])
+        x, z = he-e0, n0+SRC-hn
+        order = np.argsort(morton(x+PAD, z+PAD), kind='stable'); i = np.arange(len(rec))
+        rank = np.where(i % 9 == 0, 0, np.where(i % 3 == 0, 1, 2)); order = order[np.argsort(rank, kind='stable')]; rank = np.sort(rank, kind='stable')
+        for k, a in (('x', (x+PAD)/.025), ('z', (z+PAD)/.025), ('y', (hy+10)/.01), ('warm', w*255)): rec[k] = np.clip(np.round(a[order]), 0, 65535)
+        rec['rank'] = rank
+        s = shoreline(src, np.c_[he, hy, hn, w])
+        shore = np.c_[s[:, 0]-ORIGIN[0], s[:, 1], ORIGIN[1]-s[:, 2], s[:, 3]].astype('f4')
+    np.save(MINE/'shore'/f'{src}.npy', shore)
+    third = rec[:(len(rec)+2)//3]
+    if len(third): write(CITY/f'{src}.far.bin', third.tobytes())
+    else: (CITY/f'{src}.far.bin').unlink(missing_ok=True); (CITY/f'{src}.bin').unlink(missing_ok=True)
+    (CITY/f'{src}.json').unlink(missing_ok=True)        # the format before the city phase
+    joinfar()
+    c, (w, s, e, n) = extent()
+    head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], scale=[.025, .01, .025], pad=PAD, px=PX,
+                far=dict(x=w-ORIGIN[0], z=ORIGIN[1]-n, w=e-w, h=n-s, px=FAR), city=c)
+    tile = dict(n=len(rec), map=has)
+    parts.publish('lamplight', src, rec.tobytes() if len(rec) else None, head, tile)
+    print(src, 'lamps', len(rec), 'shore', len(shore), f"lit area {lit:.0%}", f'png {(CITY/f"{src}.png").stat().st_size//1024 if has else 0} KB', f'in {time.time()-start:.1f}s')
 
 if __name__ == '__main__':
-    for src in sys.argv[1:] or [SLICE]: run(src)
+    for src in sys.argv[1:] or [f'490500_5458500']: run(src)

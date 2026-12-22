@@ -1,6 +1,6 @@
 import type { LayerFactory } from '../core/types'
 import { toWorld } from '../core/types'
-import { OVERVIEWS, PLACES } from '../layers-lib/hud/destinations'
+import { GROUPS } from '../layers-lib/hud/destinations'
 import { build } from '../layers-lib/hud/dom'
 import { flight } from '../layers-lib/hud/flight'
 import { loadPlaces } from '../layers-lib/hud/places'
@@ -30,7 +30,7 @@ const make: LayerFactory = ctx => {
   }
   const help = (seconds: number) => { helpLeft = seconds; el.help.classList.toggle('off', !seconds) }
 
-  for (const [title, items] of [['Views', OVERVIEWS], ['Places', PLACES]] as const) {
+  for (const [title, items] of GROUPS) {
     const h = document.createElement('h2'), ul = document.createElement('ul')
     h.textContent = title
     for (const [label, [e, n, up], [te, tn, th]] of items) {
