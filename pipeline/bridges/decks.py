@@ -79,11 +79,12 @@ def track_height(C, d, p, gz):
     k = np.flatnonzero(((p > -MARGIN+3) & (p < SRC+MARGIN-3)).all(1)); z, s = np.full(len(d), np.nan), np.zeros(len(d), bool)
     for r in np.split(k, np.flatnonzero(np.diff(k) > 1)+1):                         # a line that leaves the tile and comes back is two lines
         if len(r) < 3: continue
-        c_ = [C[i] for i in r]; up = [[q for q in c if q[0] > g+1.2 and q[1] >= 5] or c for c, g in zip(c_, gz[r])]; have = np.array([bool(c) for c in c_])
+        c_ = [C[i] for i in r]; have = np.array([bool(c) for c in c_])
         if not have.any(): continue
+        whole = np.mean([any(q[0] > g+5 for q in c) for c, g in zip(c_, gz[r]) if c]) > .8; up = [[q for q in c if q[0] > g+2.5 and q[1] >= 5] or c for c, g in zip(c_, gz[r])] if whole else c_      # raised all along: the street seen past its edge is not it
         v = np.interp(d[r], d[r][have], [max(c, key=lambda q: q[1])[0] for c in up if c]); long = median_filter(v, min(2*int(110/max(d[1]-d[0], .1))+1, len(v)), mode='nearest')
-        near = [[q for q in c if abs(q[0]-l) < 3.5] for c, l in zip(up, long)]
-        z[r], seen = viterbi([(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(near, long)], d[r], gz[r], .06, 25., .03, 2.6); s[r] = seen & have
+        near = [[q for q in c if abs(q[0]-l) < (3.5 if whole else 2.5)] for c, l in zip(up, long)]
+        z[r], seen = viterbi([(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(near, long)], d[r], gz[r], .06, 25., .03, 2.6 if whole else 1.4); s[r] = seen & have
     ok = np.isfinite(z)
     return (np.interp(d, d[ok], z[ok]), s) if ok.any() else (gz.copy(), s)
 
@@ -171,6 +172,7 @@ def fit(S, cls, line, marked, done):
         near = z[min(k, inner):max(k, inner)+1][seen[min(k, inner):max(k, inner)+1]]
         if joint: o = joint[0]; pins[k] = float(np.interp(o['line'].project(q), o['d'], o['z'])); ends.append('joint')
         elif covered[k] and cls != 'rail': ends.append('building')
+        elif cls == 'rail' and not len(near): ends.append('open')                # past the scan: goes on as it is
         elif not S.wet(p[k:k+1])[0] and (not len(near) or np.median(near)-gz[k] < 1.5) and not enclosed: pins[k] = float(gz[k])+.03; ends.append('ground')
         else: ends.append('open')
     target, weight = z.copy(), np.zeros(len(d))
@@ -178,7 +180,7 @@ def fit(S, cls, line, marked, done):
         a = np.abs(zz-z[k]) < .3
         if seen[k] and a.sum() >= 3: target[k] = np.median(zz[a]); weight[k] = min(a.sum(), 20)/10
     if (weight > 0).sum() < 2:                                  # nothing seen: straight between the ends
-        a, b = pins.get(0, gz[0]+.03), pins.get(len(d)-1, gz[-1]+.03); target, weight = np.interp(d, [0, d[-1]], [a, b]), np.ones(len(d))
+        a, b = pins.get(0, pins.get(len(d)-1, gz[0]+.03) if cls == 'rail' else gz[0]+.03), pins.get(len(d)-1, pins.get(0, gz[-1]+.03) if cls == 'rail' else gz[-1]+.03); target, weight = np.interp(d, [0, d[-1]], [a, b]), np.ones(len(d))
     f = smooth(target, weight, pins, 20. if cls in FOOT else 60.)
     if not enclosed: f = np.maximum(f, gz+.03)
     # width and centre from how far the surface carries across

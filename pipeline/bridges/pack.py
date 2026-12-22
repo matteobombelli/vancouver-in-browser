@@ -191,7 +191,7 @@ def run(src):
     for o in D: build(main, S, o)
     lid(main, src)
     rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
-    track(near, S, S.track, shapely.union_all(rails) if rails else shapely.Polygon())
+    track(near, S, S.track, shapely.union_all([*rails, S.own]))                   # nor under a deck that a landmark draws
     A = B = {}
     def write(out):
         nonlocal A, B

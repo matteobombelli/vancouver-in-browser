@@ -5,6 +5,7 @@ import type { Ctx } from './types'
 import { share } from './day'
 import { fading, kind, prime as primeFade } from './fade'
 import { hidden, news, sees } from './hidden'
+import { patches } from './patches'
 import { quality } from './quality'
 import { build } from './warm'
 // Streams /tiles/<layer>/tileset.json (written by pipeline/common/tiles.py). How it works:
@@ -18,31 +19,39 @@ export interface Cell { box: Box; name: string; path: File[]; reach: number; sho
 export interface Fade { from: number; at: number; slot: number }
 interface Sheet { mesh: Mesh; base: Material; starts?: Uint32Array; runs: Mesh[] }
 interface File { layer: Layer; uri: string; box: Box; range: number; split: boolean; cells: Cell[]; state: 'away' | 'coming' | 'here' | 'failed'; tile: any; scene?: Object3D; sheets: Sheet[]; bytes: number; extra: number; used: number; d: number; ahead: number; stamp: number; score: number; tries: number }
-interface Layer { name: string; files: File[]; cells: Cell[]; wanted: Set<File>; now: number; on: boolean; install(f: File, scene: Object3D): void; drop(f: File): void; dirty(): void }
+interface Layer { name: string; files: File[]; cells: Cell[]; wanted: Set<File>; now: number; on: boolean; prepare?: (scene: Object3D, uri: string) => Iterator<unknown>; install(f: File, scene: Object3D): void; drop(f: File): void; dirty(): void }
 const MOST = .85 * 2 ** 30, LEAST = .65 * 2 ** 30, AT_ONCE = 12, FADE = 350, LATER = 1e7 // bytes kept, all layers together; downloads side by side; ms
-const layers: Layer[] = [], here = new Set<File>(), arrived: { f: File; scene: Object3D }[] = [], loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+const layers: Layer[] = [], here = new Set<File>(), arrived: { f: File; scene: Object3D; work?: Iterator<unknown> }[] = [], loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
 let total = 0, active = 0, parsing = 0, calm = 0, settled = false, pumped = -1, stamp = 0
 MeshoptDecoder.useWorkers?.(2) // unpacking off the main thread
 const flat = (b: Box, p: Vector3) => { const x = Math.max(b[0] - p.x, 0, p.x - b[3]), y = Math.max(b[1] - p.y, 0, p.y - b[4]), z = Math.max(b[2] - p.z, 0, p.z - b[5]); return Math.sqrt(x * x + y * y + z * z) }
 /** True while something in view is still missing its coarsest shape: until then there is no picture worth showing. */
 export const bare = () => layers.some(l => { if (!l.on) return true; for (const f of l.wanted) if (f.score < 1e5) return true; return false })
+let saw: (() => void) | undefined
+/** Kept when, for the first time, nothing in view lacks its coarsest shape: what the first picture does not need waits for it. */
+export const seen = new Promise<void>(ok => { saw = ok })
 /** Once a frame: unpack what has come, start the next downloads, forget what is long unused. */
 function pump(ctx: Ctx) {
   const frame = ctx.renderer.info.render.frame; if (frame === pumped) return; pumped = frame
-  const t0 = performance.now(); let bytes = 0
+  const t0 = performance.now(); let bytes = 0; if (saw && !bare()) { saw(); saw = undefined }
   while (arrived.length && (!bytes || performance.now() - t0 < (settled ? 2 : 12) && bytes < (settled ? 1.5e6 : 2e7))) {
-    const { f, scene } = arrived.shift()!; parsing--; f.layer.install(f, scene); f.state = 'here'; here.add(f); total += f.bytes; bytes += f.bytes || 1
+    const next = arrived[0], { f, scene } = next
+    if (next.work ??= f.layer.prepare?.(scene, f.uri)) { // long work, in steps: a little each frame
+      let done = true; try { while (!(done = !!next.work.next().done) && performance.now() - t0 < (settled ? 2 : 12)); } catch (e) { console.error('tile broken', f.layer.name, f.uri, String(e)) }
+      if (!done) break
+    }
+    arrived.shift(); parsing--; f.layer.install(f, scene); f.state = 'here'; here.add(f); total += f.bytes; bytes += f.bytes || 1
   }
   let first: File | undefined, need = false
   const pick = () => { first = undefined; for (const l of layers) for (const f of l.wanted) { if (f.score < LATER) need = true; if (f.state === 'away' && (!first || f.score < first.score)) first = f } }
   for (pick(); first && active < AT_ONCE && parsing < 24 && (first.score < LATER || t0 - calm > 2000); pick()) fetchFile(first)
-  if (need || active || parsing) { if (need) calm = t0 } else settled = true
+  if (need || active || parsing) { if (need) calm = t0 } else if (!saw) settled = true // not before the first frames, when nobody has asked for anything yet
   if (total > MOST) for (const f of [...here].filter(f => f.used < f.layer.now).sort((a, b) => a.used - b.used)) { if (total < LEAST) break; here.delete(f); total -= f.bytes + f.extra; f.layer.drop(f); f.state = 'away'; f.bytes = f.extra = 0 }
 }
 async function fetchFile(f: File) {
   const url = `/tiles/${f.layer.name}/${f.uri}`; f.state = 'coming'; active++
   try {
-    let b: ArrayBuffer; try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); b = await r.arrayBuffer() } finally { active-- }
+    let b: ArrayBuffer; try { const r = await fetch(url, { priority: 'low' /* what a layer waits for at its start (lists, pictures) goes first; the order among tiles is ours */ }); if (!r.ok) throw new Error(String(r.status)); b = await r.arrayBuffer() } finally { active-- }
     parsing++; try { arrived.push({ f, scene: (await loader.parseAsync(b, '')).scene }) } catch (e) { parsing--; throw e }
   } catch (e) { f.state = ++f.tries < 3 ? 'away' : 'failed'; if (f.state === 'failed') { console.error('tile failed', f.layer.name, url, e); f.layer.dirty() } }
 }
@@ -66,12 +75,13 @@ function slice(mesh: Mesh, cells: Cell[], named: Record<string, [number, number]
 const events = () => { const map = new Map<string, Set<(e: any) => void>>(); return { on: (k: string, f: (e: any) => void) => { map.has(k) || map.set(k, new Set()); map.get(k)!.add(f) }, off: (k: string, f: (e: any) => void) => { map.get(k)?.delete(f) }, fire: (type: string, e: object) => { for (const f of map.get(type) ?? []) f({ type, ...e }) } } }
 export type Tiles = ReturnType<typeof streamTiles>['tiles']
 /** Stream /tiles/<name>/tileset.json. `material` replaces the material of every mesh in it; `uri` ends in <lod>/<tile name>.glb. The tile's own materials are disposed with it, so dispose per-tile textures on 'dispose-model'.
+ *  `prepare(scene, uri)`: work on a tile's shapes before it is shown, as a generator: yield every millisecond or less, and it is spread over frames.
  *  1 m of geometricError = 130 m of range at the usual errorTarget of 6, on every screen. `prime`: for a layer first seen in mid-flight (it has no far version): one of its tiles is fetched at the start, so core/warm.ts can get its shader ready; not for materials that load textures per tile. */
-export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: string) => Material, errorTarget = 6, prime = false) {
+export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: string) => Material, errorTarget = 6, prime = false, prepare?: Layer['prepare']) {
   const ev = events(), group = new Group() as Group & { tilesRenderer: unknown }, eyes: Camera[] = [], prepared = new Map<string, Promise<unknown>>(), stats = { queued: 0, downloading: 0, parsing: 0 }
   const lens = () => Math.tan(ctx.camera.fov * Math.PI / 360), usual = lens()
   let state: 'list' | 'prime' | 'on' = 'list', dirty = true, waiting = 0, fades: Fade[] = [], last = 0
-  const layer: Layer = { name, files: [], cells: [], wanted: new Set(), now: 0, on: false, install, drop, dirty: () => { dirty = true } }; layers.push(layer)
+  const layer: Layer = { name, files: [], cells: [], wanted: new Set(), now: 0, on: false, prepare, install, drop, dirty: () => { dirty = true } }; layers.push(layer)
   const tiles = {
     group, cells: layer.cells, /** Goes up whenever some leaf shows something else, or fades. */ version: 0, /** Something else stands there until a leaf's own level has come: no coarser one is fetched first. */ standIn: false, rootURL: `/tiles/${name}/tileset.json`, stats, addEventListener: ev.on, removeEventListener: ev.off, setResolution() {}, setCamera(c: Camera) { if (c !== ctx.camera && !eyes.includes(c)) { eyes.push(c); dirty = true } },
     /** f(scene, tile) for every tile that is loaded, drawn or not (behind the camera, say); tile.content.uri starts with its level, 0/ = the finest. */
@@ -95,6 +105,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     walk(t.root, Infinity, []); ev.fire('load-root-tileset', { tileset: t, url: tiles.rootURL })
     if (prime && layer.files.length) {
       state = 'prime'; const f = layer.files[0], { scene } = await loader.loadAsync(`/tiles/${name}/${f.uri}`), found: Mesh[] = []; scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) })
+      if (prepare) for (const w = prepare(scene, f.uri); !w.next().done;);
       for (const o of found) { (o.material as Material).dispose(); o.material = share(material(o, f.uri)); o.receiveShadow = true; o.visible = false; o.userData.prime = true; ctx.scene.add(o); primeFade(ctx, o, o.material as Material) }
     }
   }).catch(e => { console.error('tile list failed', name, e); ev.fire('load-error', { url: tiles.rootURL, error: e }) }).finally(() => { state = 'on'; layer.on = dirty = true })
@@ -104,7 +115,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) }); f.scene = scene; f.bytes = 0
     for (const mesh of found) {
       const named = mesh.userData.cells ?? mesh.parent?.userData.cells, starts = f.cells.length > 1 ? slice(mesh, f.cells, named) : undefined
-      ;(mesh.material as Material).dispose(); const base = mesh.material = share(material(mesh, f.uri)); mesh.receiveShadow = true; f.sheets.push({ mesh, base, starts, runs: [] })
+      ;(mesh.material as Material).dispose(); const base = mesh.material = share(material(mesh, f.uri)); mesh.receiveShadow = true; f.sheets.push({ mesh, base, starts, runs: [] }); if (!starts) patches(mesh)
     }
     ev.fire('load-model', { scene, tile: f.tile, url: `/tiles/${name}/${f.uri}` })
     const wait: Promise<unknown>[] = []

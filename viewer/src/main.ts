@@ -5,7 +5,7 @@ import { day } from './core/day'
 import { buildSurfaces, surfacesReady } from './core/surfaces'
 import { build, warmer } from './core/warm'
 import { pacer } from './core/quality'
-import { bare } from './core/tileset'
+import { bare, seen } from './core/tileset'
 import { painter } from './layers-lib/sky/paint'
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!, q = new URLSearchParams(location.search)
 const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -14,7 +14,7 @@ const scene = new Scene(), camera = new PerspectiveCamera(60, 1, 1, 60000); scen
 const sun = new Vector3(-.55, .62, .56).normalize(), light = new DirectionalLight(0xfff1dd, 3); light.position.copy(sun).multiplyScalar(1000); scene.add(light, new HemisphereLight(0xcfe2f5, 0x6b6f62, 1.4))
 const ctx: Ctx = { scene, camera, renderer, canvas, ui: document.querySelector('#ui')!, sun, groundAt: () => null }
 const paint = painter(ctx) // draws the scene into ctx.target (4 samples a pixel), then onto the canvas with contact shade
-buildSurfaces(renderer)
+buildSurfaces(renderer, seen)
 // ?at=E,N,height,heading,pitch in map metres and degrees (heading 0 = north, clockwise)
 const [e, n, h, hd, pt] = (q.get('at') ?? '491250,5460700,520,180,-24').split(',').map(Number), w = toWorld(e, n)
 camera.position.set(w.x, h, w.z); camera.rotation.set(pt * Math.PI / 180, -hd * Math.PI / 180, 0, 'YXZ')

@@ -9,6 +9,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { ORIGIN, type Ctx } from '../../core/types'
 import { cityCube, day } from '../../core/day'
 import { absent } from '../../core/files'
+import { seen } from '../../core/tileset'
 import { houseMesh } from '../houses'
 import { bright } from './light'
 import { offsets, parts, type Tile } from '../../core/parts'
@@ -89,12 +90,13 @@ void main() {
   let loading = 0, dirty = false, fresh = false
   const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), ktx = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
   const job = (p: Promise<unknown>) => { loading++; p.catch(e => { if (!absent(e)) console.error('mirror city', e) }).finally(() => { loading--; dirty = fresh = true }) }
-  const add = (url: string, mat: (m: Mesh) => ShaderMaterial, then?: (m: Mesh) => void) => job(gltf.loadAsync(url).then(g => {
+  // the view itself comes first: nothing is fetched for the panes while something in it still lacks its coarsest shape (`seen`)
+  const add = (url: string, mat: (m: Mesh) => ShaderMaterial, then?: (m: Mesh) => void) => job(seen.then(() => gltf.loadAsync(url)).then(g => {
     g.scene.updateMatrixWorld(true)
     g.scene.traverse((o: Object3D) => { const m = o as Mesh; if (m.isMesh) { m.material = mat(m); then?.(m) } })
     scene.add(g.scene)
   }))
-  const uris = (name: string, keep: (uri: string) => boolean, found: (uri: string) => void) => job(fetch(`/tiles/${name}/tileset.json`).then(r => r.json()).then(t => {
+  const uris = (name: string, keep: (uri: string) => boolean, found: (uri: string) => void) => job(seen.then(() => fetch(`/tiles/${name}/tileset.json`)).then(r => r.json()).then(t => {
     const walk = (n: any) => { const uri = n.content?.uri; if (uri && keep(uri)) found(`/tiles/${name}/${uri}`); n.children?.forEach(walk) }
     walk(t.root)
   }))
@@ -148,7 +150,7 @@ void main() {
     scene.add(root); return () => { scene.remove(root); list.forEach(m => m.geometry.dispose()); cells.forEach(k => roofs.delete(k)) }
   } })
   uris('bridges', uri => uri.startsWith('0/'), uri => { const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!; nearby3d(uri, +e + 250 - ORIGIN.e, ORIGIN.n - +n - 250, false) })
-  job(fetch('/tiles/landmarks/index.json').then(r => r.json()).then((l: { slug: string; x: number; z: number }[]) => l.forEach(x => nearby3d(`/tiles/landmarks/${x.slug}.glb`, x.x, x.z, true))))
+  job(seen.then(() => gltf.loadAsync('/tiles/landmarks/far.glb')).then(async ({ scene: root }) => { for (const m of meshes(root)) { m.material = m.geometry.getAttribute('color') ? plain : bare; await survey(m) } scene.add(root) })) // all of them, coarse: the view has just fetched that file
   add('/tiles/backdrop/backdrop.glb', () => hills)
   const sea = new Mesh(new PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), tint(3, 1, 1, 1, false)); scene.add(sea)
   job(fetch('/tiles/water/index.json').then(r => r.json()).then(w => { sea.position.y = w.level }))
@@ -161,7 +163,7 @@ void main() {
   // x, y, z, height, radius by 250 m square, for the tiles near the camera only
   let nearby: Awaited<ReturnType<typeof parts>> | undefined
   const inTile = (t: Tile, k: number) => { const i = Math.floor(k / 10000) - 5000, j = k % 10000 - 5000; return i * 250 >= t.x && i * 250 < t.x + 1500 && j * 250 >= t.z && j * 250 < t.z + 1500 }
-  job(parts('trees', TREES + 300, h => ({
+  job(seen.then(() => parts('trees', TREES + 300, h => ({
     *add(t: Tile, d: DataView) {
       const at = offsets(h)
       for (let p = 0, i = 1; p < d.byteLength; p += h.stride, i++) {
@@ -173,7 +175,7 @@ void main() {
       }
     },
     drop(t: Tile) { for (const k of cells.keys()) if (inTile(t, k)) cells.delete(k) },
-  })).then(p => { nearby = p; trees = new InstancedMesh(crown, plain, 6000); trees.count = 0; trees.frustumCulled = false; scene.add(trees) }))
+  }))).then(p => { nearby = p; trees = new InstancedMesh(crown, plain, 6000); trees.count = 0; trees.frustumCulled = false; scene.add(trees) }))
   const matrix = new Matrix4()
   function plant(at: Vector3) {
     if (!trees) return

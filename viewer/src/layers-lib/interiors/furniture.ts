@@ -310,7 +310,7 @@ export function powerRack(m: Maker, c: number) {
   }
   m.soft(0, .4, 0, .3, .1, 1.1, .04, BLACK, MAT.gloss); for (const z of [-.4, .4]) m.cube(0, 0, z, .3, .4, .06, c, MAT.metal); m.block(1.3, 1.4, 2.2)
 }
-export function ring(m: Maker, x: number, y: number, z: number, R: number, r: number, c: number, mat: number) { for (let i = 0, n = 14; i < n; i++) { const p = (k: number, q: number): V3 => [x + Math.cos(k / n * 6.283) * q, y + Math.sin(k / n * 6.283) * q, z]; m.quad(p(i, r), p(i, R), p(i + 1, R), p(i + 1, r), c, mat) } }
+export function ring(m: Maker, x: number, y: number, z: number, R: number, r: number, c: number, mat: number) { r = Math.max(r, .001); for (let i = 0, n = 14; i < n; i++) { const p = (k: number, q: number): V3 => [x + Math.cos(k / n * 6.283) * q, y + Math.sin(k / n * 6.283) * q, z]; m.quad(p(i, r), p(i, R), p(i + 1, R), p(i + 1, r), c, mat) } }
 export function washer(m: Maker, c: number, y = 0) {
   m.soft(0, y, 0, .68, .95, .68, .02, c, MAT.gloss); m.box(-.32, .32, y + .8, y + .92, .335, .35, 0x2a2b2d, MAT.gloss, 'k'); ring(m, 0, y + .42, .345, .24, .17, CHROME, MAT.metal); ring(m, 0, y + .42, .35, .17, .001, 0x24343c, MAT.gloss)
   m.small(() => { m.panel(.18, y + .83, .352, .12, .06, 0x9fd0c0, MAT.screen); m.cube(-.2, y + .84, .355, .05, .04, .02, CHROME, MAT.metal) }); if (!y) m.block(.68, .7, .95)

@@ -21,7 +21,7 @@ def build(x, high, H):
     for p, q in ((a, b), (b, c), (d, a)): S.append((True, *tri([np.array([[*p, low-.4], [*q, low-.4], [*q, floor], [*p, floor]])])))
     posts = [.12, L-.12]+([at-w/2-.1, at+w/2+.1] if L > 3.6 else []); posts = sorted(p for i, p in enumerate(posts) if all(abs(p-q) > .5 for q in posts[:i])); solid = rng.random() < .45
     for s in posts: m = a+u*s-n*.1; F += box(m, u, n, POST+.06*solid, POST+.06*solid, floor, float(under(m)))
-    ends = [(a-n*.1, b-n*.1)]; F += box((a+b)/2-n*.1, u, n, L-.05, .12, roof-.02-.18, roof-.02) if L > 2.4 and abs(under(a)-under(b)) < .05 else []
+    ends = [(a-n*.1, b-n*.1)]; F += box((a+b)/2-n*.1, u, n, L-.05, .12, roof-.02-float(np.clip(roof-floor-2.6, .18, .8)), roof-.02) if L > 2.4 and abs(under(a)-under(b)) < .05 else []
     runs = [(a+u*.12-n*.1, a+u*(at-w/2-.1)-n*.1), (a+u*(at+w/2+.1)-n*.1, a+u*(L-.12)-n*.1), (a+u*.1-n*.15, d+u*.1), (b-u*.1-n*.15, c-u*.1)]
     for p, q in runs:
         l = np.hypot(*(q-p))

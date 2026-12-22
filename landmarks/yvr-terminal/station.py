@@ -1,7 +1,7 @@
 """What stands on the city side of the terminal: the Canada Line station under its sail roof, the glass footbridges and the two parkades. Read off the scan.
 usage: .venv/bin/python landmarks/yvr-terminal/station.py   -> landmark yvr-station (its landmark.json lies in landmarks/yvr-station)"""
 import sys, pathlib, numpy as np, shapely; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import build as B
-from build import *
+from build import *; from kit import plan
 (ROOT/'landmarks/yvr-station').mkdir(exist_ok=True)
 P = lambda *q: [np.array([486740+x/3, 5449290-y/3]) for x, y in q]      # places on the shaded picture of the scan, three units a metre
 CONC, EDGE, DIM = (166, 163, 155), (182, 180, 172), (52, 52, 53)
@@ -83,6 +83,6 @@ def station():
     parkade(m, B.byid('ed305592'), [5.8, 9.5], True); parkade(m, B.byid('d98fb2b6'), [5.3, 8.7, 12.1, 15.5, 18.9])
     for poly, z, txt, k in ((B.byid('d98fb2b6'), 17.0, 'PARKING', 0),):
         q = shapely.geometry.polygon.orient(poly.simplify(1)); C = np.array(q.exterior.coords); i = max(range(len(C)-1), key=lambda i: np.hypot(*(C[i+1]-C[i]))*(-(C[i+1]-C[i])[1] > 0)); e = (C[i+1]-C[i])/np.hypot(*(C[i+1]-C[i])); words(m, txt, (C[i]+C[i+1])/2, e, np.array([e[1], -e[0]]), 18.55, 1.2)
-    names = {n_: len(t) for n_, t in zip(m.name, m.T)}; print(names); m.write('yvr-station', TILE); S = [B.byid(i) for i in ('57499db7', 'ed305592', 'd98fb2b6')]+[sail, ribbon]; U = shapely.union_all(S).buffer(1)
-    card('yvr-station', 'YVR–Airport station', 487000, 5449000, 420, [k for k, v in OSM.items() if v.intersection(U).area > .6*v.area and k not in __import__('json').loads((ROOT/'landmarks/yvr-terminal/landmark.json').read_text())['replaces']])
+    names = {n_: len(t) for n_, t in zip(m.name, m.T)}; print(names); S = [B.byid(i) for i in ('57499db7', 'ed305592', 'd98fb2b6')]+[sail, ribbon]; U = shapely.union_all(S).buffer(1)
+    card('yvr-station', 'YVR–Airport station', 487000, 5449000, 420, [k for k, v in OSM.items() if v.intersection(U).area > .6*v.area and k not in __import__('json').loads((ROOT/'landmarks/yvr-terminal/landmark.json').read_text())['replaces']], covers=plan(m)); called(m, metal='steel', ribbed='metal').write('yvr-station', TILE)
 if __name__ == '__main__': station()

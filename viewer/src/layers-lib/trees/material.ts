@@ -232,7 +232,11 @@ vec3 treeN;
   if (gLeaf > .5) {
     vec4 t = texture(uLeaf, vLeafUv); // a spray seen from its edge would be a dark spike: let it go
     vec3 fx = dFdx(vViewPosition), fy = dFdy(vViewPosition); float facing = abs(dot(normalize(cross(fx, fy) + 1e-12), normalize(vViewPosition)));
-    float edge = leafEdge(t.a * smoothstep(.03, .3, facing), vLeafUv.xy, 512.); if (edge < .05) discard;
+    float edge = leafEdge(t.a * smoothstep(.03, .3, facing)
+#if LEVEL == 0 || LEVEL == 6
+      * smoothstep(.6, 2.2, length(vViewPosition)) // nor a curtain when one looks out from among the boughs
+#endif
+      , vLeafUv.xy, 512.); if (edge < .05) discard;
     diffuseColor.rgb = vTint * t.rgb * 2.; diffuseColor.a = edge; gSun = vLit.y;
   } else {
     vec3 t = vec3(1.); float low = 1. - smoothstep(0., 3., vLit.w); int style = int(vLeafUv.z + .5);
@@ -262,11 +266,12 @@ const SHADOW_PARS = /* glsl */`
 #if LEVEL == 2 && defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
 uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
 #if NUM_DIR_LIGHT_SHADOWS > 1 && defined(SHADOWMAP_TYPE_PCF)
-/** sunShadow() of core/day.ts in four broad looks: enough beyond 130 m, and less than half the price in a forest. */
+/** sunShadow() of core/day.ts for a crown beyond 130 m, in eight looks spread over 1.4 m: the shadow of a tree is full of small holes, whose light scatters inside the crown it falls on and must not show as flecks. */
 float cardShadow(vec3 a, float facing) {
   vec2 q = abs(a.xy - .5); float w = 1. - smoothstep(.44, .495, max(q.x, q.y)), s = 1.;
   if (w < 1.) { vec3 b = (uDayFar * vec4(a, 1.)).xyz; vec2 e = abs(b.xy - .5); float in_ = 1. - smoothstep(.46, .5, max(e.x, e.y)); if (in_ > 0.) s = mix(1., LOOK4(1, b.xy, uDayPenumbra.w, b.z) * .25, in_); }
-  if (w > 0.) s = mix(s, LOOK4(0, a.xy, uDayPenumbra.y, a.z) * .25, w);
+  if (w > 0.) { float m = length(vec3(directionalShadowMatrix[0][0][0], directionalShadowMatrix[0][1][0], directionalShadowMatrix[0][2][0])); // share of the map a metre takes
+    s = mix(s, smoothstep(.2, .85, (LOOK4(0, a.xy, 1.4 * m, a.z) + LOOK4(0, a.xy, vec2(.55, -.55) * m, a.z)) * .125), w); }
   return s;
 }
 #endif

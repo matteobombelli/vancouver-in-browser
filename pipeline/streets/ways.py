@@ -198,7 +198,8 @@ def vectors(src, margin=60):
     r = r[~r['class'].eq('unknown').to_numpy() | unmapped(r, load)].copy(); r.loc[r['class'].eq('unknown'), 'class'] = 'service'
     r = more(r, load); r.geometry = [curve(g) for g in r.geometry]; r = classify(r, load)
     if (WORK/'vec/ubc_hard.parquet').exists():       # a street of the map that UBC has as a court for people on foot
-        u = load('ubc_hard'); court = minus(U(u.geometry[u.kind.eq('Pedestrian')].values), U(u.geometry[u.kind.isin(['Road', 'Driveway'])].values)); k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, court) > .6); r.loc[k, 'kind'] = 'plaza'; r.loc[k, 'half'] = 2.
+        u = load('ubc_hard'); court = minus(U(u.geometry[u.kind.eq('Pedestrian')].values), U(u.geometry[u.kind.isin(['Road', 'Driveway'])].values)); k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, court) > .6); r.loc[k, ['class', 'kind']] = 'pedestrian', 'plaza'; r.loc[k, 'half'] = 2.          # the class too: centre_lines() goes by it
+        k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, U(u.geometry[u.kind.eq('Parking')].values)) > .6); r.loc[k, ['class', 'kind']] = 'service', 'service'; r.loc[k, 'half'] = 3.          # and one that runs over a parking lot
     return load, r
 
 def parcels(load):
@@ -328,8 +329,9 @@ def ways(load, r):
     closed = U([area(minus(U([road, *fillet]), closed_lots).buffer(.15, join_style='mitre').buffer(-.15, join_style='mitre')), road])      # also welds hairline cracks
     closed = clean(closed); road = area(meet(road, closed))
     lanes = U([minus(U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), all_lots), minus(buf(K('lane')), closed_lots)])
-    survey_wins = lambda g, a: g if a.is_empty else U([minus(g, a.buffer(3, quad_segs=2)), meet(g, core), a])
-    lanes = survey_wins(lanes, S.lane); service = minus(survey_wins(buf(K('service', 'aisle', 'driveway')), S.service), S.road); W.loose = U([buf(K('service', 'aisle', 'driveway', 'lane') & r.loose.to_numpy()), S.loose])
+    mid = lambda *k: minus(U(shapely.buffer(g[K(*k)], 1.3, quad_segs=2)), U(shapely.buffer(fp.geometry.values, .3, join_style='mitre')))
+    survey_wins = lambda g, a, keep: g if a.is_empty else U([minus(g, a.buffer(3, quad_segs=2)), keep, a])          # and the middle of a mapped way stays, also where the survey stops at a sidewalk
+    lanes = survey_wins(lanes, S.lane, mid('lane')); service = minus(survey_wins(buf(K('service', 'aisle', 'driveway')), S.service, mid('service', 'aisle', 'driveway')), S.road); W.loose = U([buf(K('service', 'aisle', 'driveway', 'lane') & r.loose.to_numpy()), S.loose])
     # raised ground: between the kerb and the lots beside a town street, and out to any sidewalk that runs along the road
     flat = U([x for l in lines for s, e in ((1, l.left), (-1, l.right)) for x in stretch(l, ~l.up[:, 0 if s > 0 else 1], *((at(l, e-.3), at(l, e+9)) if s > 0 else (at(l, -e-9), at(l, -e+.3))))])
     streets = load('city_public_streets'); drive = U([U(shapely.buffer(streets.geometry.values, 17)), U(shapely.buffer(np.array([l.g for l in lines if l.town.any()], object), 14))])

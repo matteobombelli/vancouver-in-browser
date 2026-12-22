@@ -136,7 +136,7 @@ def outlines(src):
     for b, g in zip(foot.bid, foot.geometry): poly[b] = g if b not in poly else poly[b].union(g)
     for b in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')):
         roof = [shapely.polygons(p[:, :2][np.asarray(t).reshape(-1, 3)]) for w, p, t, n in b['lod']['2.2'] if not w and n[2] > .05]
-        if roof and b['bid'] in poly: g = np.concatenate(roof); poly[b['bid']] = shapely.unary_union(g[shapely.area(g) > 1e-4]).intersection(poly[b['bid']].buffer(.1))
+        if roof and b['bid'] in poly: g = np.concatenate(roof); poly[b['bid']] = shapely.unary_union(g[shapely.area(g) > 1e-4]).buffer(.2, join_style='mitre').buffer(-.2, join_style='mitre').intersection(poly[b['bid']].buffer(.1))   # hairline gaps between two roofs are no walls
     return poly
 
 def run(src):

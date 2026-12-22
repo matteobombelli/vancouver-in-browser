@@ -5,6 +5,7 @@ from scipy.sparse.csgraph import min_weight_full_bipartite_matching
 from scipy.spatial import cKDTree
 from pipeline.common.grid import SRC, WORK, parse
 from pipeline.common.landmarks import outline
+from pipeline.trees.fixed import LIST
 from pipeline.trees.detect import detect, vec, widest, R, MARGIN
 from pipeline.trees.kinds import kind_of
 from pipeline.trees.model import dice
@@ -95,6 +96,8 @@ def understorey(t, d, wood, src):
     new = pd.DataFrame(dict(e=e, n=n, height=h, radius=np.clip(np.where(fir, .22, .36)*h*(.8+.4*dice(x, y, 26)), .7, 3), rec=np.where(fir, FIR, LEAFY), dbh=np.nan, src='under', city=False))
     return pd.concat([t, new], ignore_index=True)
 
+def by_fixed(t): return np.min([np.hypot(t.e-e, t.n-n) for q in LIST for e, n in q['at']], 0)
+
 def trees(src, walls=None):
     c, o = records(src)
     t, d = detect(src, c[['e', 'n']].to_numpy(float))
@@ -110,7 +113,7 @@ def trees(src, walls=None):
         by = cKDTree(P).query(t[['e', 'n']].to_numpy(float))[0] < 1.5 if len(P) else np.zeros(len(t), bool)
         mast |= slim & ((t.filled < .32).to_numpy() | by) | (free & by & (t.radius < 1.3)).to_numpy()
         # flagpoles, masts and lamps on a landmark's decks pass for trees; keep only recorded ones there
-        mast |= gpd.GeoSeries.from_xy(t.e, t.n).intersects(outline().buffer(5)).to_numpy() & free.to_numpy()
+        marks, at = outline(), gpd.GeoSeries.from_xy(t.e, t.n); mast |= free.to_numpy() & np.where(t.wood | (by_fixed(t) < 40), at.intersects(marks.buffer(1)), at.intersects(marks.buffer(5))) # in a wood, and round trees that carry a walk, the forest comes right up to it
     t = understorey(t[~mast].reset_index(drop=True), d, wood, src); t['wood'] = shapely.contains_xy(wood, t.e.to_numpy(float), t.n.to_numpy(float)); t['city'] = t.city.fillna(False).astype(bool)
     if 'base' not in t: t['base'] = np.nan
     e0, n0 = parse(src)

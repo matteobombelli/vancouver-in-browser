@@ -2,16 +2,14 @@
 usage: python -m pipeline.common.labels SRC"""
 import sys, numpy as np, rasterio.features as rf
 from rasterio.transform import from_origin
-from scipy.ndimage import distance_transform_edt
-from .grid import SRC, LEAF, parse, leaves
-from .scan import DIR, read
+from .grid import WORK, parse, leaves
+from .scan import DIR
 from .footprints import footprints
-R, M = .5, 20
+R = .5
 def run(src):
-    e0, n0 = parse(src); N = int((SRC+2*M)/R); y1 = n0+SRC+M; f = read(src, M); at = lambda x, y: np.clip(((y1-y)/R).astype(int), 0, N-1)*N+np.clip(((x-e0+M)/R).astype(int), 0, N-1)
-    g = np.full(N*N, np.inf, 'f4'); m = f.classification == 2; np.minimum.at(g, at(f.x[m], f.y[m]), f.z[m]); g = g.reshape(N, N)
-    if m.any(): g = g[tuple(distance_transform_edt(~np.isfinite(g), return_distances=False, return_indices=True))]
-    g = np.where(np.isfinite(g), g, 0).ravel(); fp = footprints(src).geometry; T = from_origin(e0-M, y1, R, R)
+    s = np.load(WORK/'G5'/f'{src}_scan.npz'); g = s['g'].ravel(); N = len(s['g']); x0, y1 = float(s['x0']), float(s['y1']); at = lambda x, y: np.clip(((y1-y)/R).astype(int), 0, N-1)*N+np.clip(((x-x0)/R).astype(int), 0, N-1)
+    fp = footprints(src).geometry.buffer(.5, join_style='mitre'); T = from_origin(x0, y1, R, R)
+    # outlines are walls: the eaves reach half a metre further
     B = (rf.rasterize(fp, out_shape=(N, N), transform=T, dtype='uint8') if len(fp) else np.zeros((N, N), 'u1')).ravel() > 0
     for l in leaves(src):
         a, b = parse(l); r = np.load(DIR/f'{l}.npy', mmap_mode='r+'); c = np.asarray(r['c']); k = at(r['x']/100+a, r['y']/100+b); high = (c == 0) & (r['z']/100-50-g[k] > 2)

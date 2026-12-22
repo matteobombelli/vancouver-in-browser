@@ -10,6 +10,7 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, lock, parse, leaves
 from pipeline.common.tiles import BLOCK
 from pipeline.trees.read import REC, SCALE, RAD
+from pipeline.trees.kinds import conifer
 Image.MAX_IMAGE_PIXELS = None
 PIXELS = {0: 1024, 1: 1024, 2: 512, 3: 1024}               # near the camera the class picture gives the edges, so the colour picture can be small
 def bearings(src):
@@ -44,7 +45,7 @@ def crowns(src, img):
     if not f.exists(): return img
     r = np.fromfile(f, REC); s = 4*img.width/SRC; big = Image.new('L', (img.width*4, img.height*4)); fir = big.copy()     # 4 x 4 samples a pixel; 1.4: seen from the side they hide more
     A, B = ImageDraw.Draw(big), ImageDraw.Draw(fir)
-    for x, z, d, k in zip(r['x']*SCALE*s, r['z']*SCALE*s, r['radius']*RAD*s*1.4, np.isin(r['kind'], [1, 6])): A.ellipse((x-d, z-d, x+d, z+d), fill=255); k and B.ellipse((x-d, z-d, x+d, z+d), fill=255)
+    for x, z, d, k in zip(r['x']*SCALE*s, r['z']*SCALE*s, r['radius']*RAD*s*1.4, conifer(r['kind'])): A.ellipse((x-d, z-d, x+d, z+d), fill=255); k and B.ellipse((x-d, z-d, x+d, z+d), fill=255)
     a, b = (np.asarray(i.resize(img.size, Image.BOX), float)[..., None]/255 for i in (big, fir)); b = np.minimum(b, a)
     p = np.asarray(img, float); return Image.fromarray((p*(1-a)+np.array(CROWN[False])*(a-b)+np.array(CROWN[True])*b).round().astype('u1'))
 def put(img, path, **kw):

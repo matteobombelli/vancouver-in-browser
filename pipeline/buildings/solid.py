@@ -141,8 +141,11 @@ def steps(P, parts, over):
     def edges(p):                                                                  # its sides inside the building, the part on their left
         if p.poly is not None:
             for r in (p.poly.exterior, *p.poly.interiors):
-                c = np.asarray(r.coords); m = shapely.contains_xy(rim, *((c[1:]+c[:-1])/2).T)
-                for k in np.flatnonzero(~m): yield c[k], c[k+1]
+                c = np.asarray(r.coords); e = shapely.linestrings(np.stack([c[:-1], c[1:]], 1)); off = shapely.covers(rim, e); part = shapely.crosses(rim, e)
+                for k in np.flatnonzero(~off):
+                    if not part[k]: yield c[k], c[k+1]; continue
+                    for l in getattr(d := e[k].difference(rim), 'geoms', [d]):              # the stretch that leaves the outer wall
+                        if l.length > .05: yield tuple(np.asarray(l.coords)[[0, -1]])
             return
         for ax, s, c0 in sides(p.wall):
             if not b[ax]+.02 < c0 < b[ax+2]-.02: continue
@@ -151,11 +154,13 @@ def steps(P, parts, over):
                 if l.geom_type != 'LineString' or l.length < .1 or rim.covers(l): continue
                 A, B = np.asarray(l.coords)[[0, -1]]; d = B-A
                 yield (B, A) if (d[1] if ax == 0 else -d[0])*(1 if s else -1) < 0 else (A, B)
-    for p in parts:
+    for n, p in enumerate(parts):
             for A, B in edges(p):
-                L = np.hypot(*(B-A)); own = lines_along([p], A, B, .03, 'wall'); rest = [q for q in parts if q is not p]; F = lines_along(rest, A, B, .03, 'wall')+lines_along(rest, A, B, -.03, 'wall')
-                if not own or not F: continue
-                x = breaks(own+F, L); H, G = envelope(own, x)-(THICK if over or p.top else 0), envelope(F, x); up = np.isfinite(H[:, 0]) & np.isfinite(G[:, 0]) & (H.mean(1) > G.mean(1)+.03); i = 0
+                own = lines_along([p], A, B, .03, 'wall'); beside = [lines_along(q, A, B, .03, 'wall') for q in (parts[:n], parts[n+1:])]; F = lines_along([q for q in parts if q is not p], A, B, -.03, 'wall')
+                if not own or not (F or any(beside)): continue
+                x = breaks(own+F+beside[0]+beside[1], np.hypot(*(B-A))); H, G, before, after = envelope(own, x), envelope(F, x), *[envelope(q, x) for q in beside]; i = 0
+                top = (H.mean(1) > before.mean(1)+.01) & (H.mean(1) > after.mean(1)-.01); G = np.where(np.isfinite(G), G, np.maximum(before, after)); H = H-(THICK if over or p.top else 0)            # of the roofs that share this edge only the highest has a wall, down to the one outside
+                up = top & np.isfinite(H[:, 0]) & np.isfinite(G[:, 0]) & (H.mean(1) > G.mean(1)+.03)
                 while i < len(up):
                     if not up[i]: i += 1; continue
                     j = i
@@ -164,6 +169,23 @@ def steps(P, parts, over):
                     if (f := panel(A, B, lo, hi)): W.append((True, *f))
                     i = j+1
     return W
+
+def open_edges(F, z0, least):
+    """Edges of roofs that drop more than `least` metres to the roof beside them or to the ground z0 without a full wall under them. -> (n, 6: middle, direction in plan, slope), length, height at the foot, drop, share of the wall that is missing"""
+    W = [f for f in F if f[0] and np.hypot(*f[3][:2]) > .5]; roofs = [f for f in F if not f[0] and f[3][2] > .05]; A = [np.zeros((0, 6))]
+    for _, p, t, n in roofs:                                                       # the rim: edges of one triangle only
+        e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]).astype(int), 1); u, c = np.unique(e, axis=0, return_counts=True); u = u[c == 1]; a, b = p[u[:, 0]], p[u[:, 1]]; k = np.hypot(*(b-a)[:, :2].T) > .3; A.append(np.c_[(a+b)[k]/2, (b-a)[k]])
+    A = np.concatenate(A); L = np.hypot(A[:, 3], A[:, 4]); out = np.c_[A[:, 4], -A[:, 3]]/np.maximum(L, 1e-9)[:, None]*.08; low = np.full((2, len(A)), float(z0))
+    for _, p, t, n in roofs:
+        g = shapely.union_all(shapely.polygons(p[t][:, :, :2]))
+        for s, o in ((0, out), (1, -out)): q = A[:, :2]+o; m = shapely.contains_xy(g, *q.T); low[s, m] = np.maximum(low[s, m], (p[0, 2]-((q-p[0, :2])@n[:2])/n[2])[m])
+    low = low.min(0); drop = A[:, 2]-low; i = np.flatnonzero(drop > least); A, L, drop, low = A[i], L[i], drop[i], low[i]; ok = np.zeros((3, len(A)), bool)
+    for _, p, _, n in W:
+        tan = np.array([-n[1], n[0]])/np.hypot(*n[:2]); near = np.flatnonzero(np.abs((A[:, :2]-p[0, :2])@n[:2]) < .75)
+        if not len(near): continue
+        g = Polygon(np.c_[(p[:, :2]-p[0, :2])@tan, p[:, 2]]).buffer(.06); u = (A[near, :2]-p[0, :2])@tan
+        for s, f in enumerate((.2, .5, .8)): ok[s, near] |= shapely.contains_xy(g, u, low[near]+f*drop[near])
+    return A, L, low, drop, (~ok).mean(0)
 
 def solid(O, parts, z0, by=None, porch=None):
     """O: outline of the roof's edge; by: how far each outer wall stands back under it; porch: a part whose roof stands on posts, without walls.
@@ -185,20 +207,22 @@ def solid(O, parts, z0, by=None, porch=None):
             if (c0-w0)*(1 if s else -1) > .05: free.append(shapely.LineString([(c0, p.box[2]), (c0, p.box[3])] if ax == 0 else [(p.box[0], c0), (p.box[1], c0)]))
         line = shapely.multilinestrings(free+edge) if free or edge else None
         for m, pl in enumerate(p.planes):
-            g = region(Rk[k], [q-pl for i, q in enumerate(p.planes) if i != m])
+            g = big = region(Rk[k], [q-pl for i, q in enumerate(p.planes) if i != m])       # big: runs on under a higher roof where that saves corners; nobody sees it there
             for j, q in enumerate(parts):
                 if j == k or g.is_empty: continue
                 h = region((Wk if p.extra.get('under') else Sub)[j].intersection(g), above(q, pl, -.01 if j < k else .01))
-                if not h.is_empty and h.area > 1e-3: g = areas(g.difference(h))
+                if h.is_empty or h.area <= 1e-3: continue
+                g = areas(g.difference(h))
+                if over and (cut := areas(big.difference(h).simplify(.004))) is not None and shapely.get_num_coordinates(cut) <= shapely.get_num_coordinates(big): big = cut
             lift = lambda c, dz=0.: np.c_[c, pl[0]+c@pl[1:]+dz]
-            for f in polys(g):
+            for i in polys(g.intersection(P)) if over else []:
+                i = orient(i.simplify(.004), 1.)
+                if i.area > .05 and (t := tri([lift(np.asarray(r.coords)[:-1]) for r in (i.exterior, *i.interiors)])): inner.append((False, *t))
+            for f in polys(big if over else g):
                 f = f.simplify(.004)
                 if f.area < .05 or f.buffer(-.04).is_empty: continue
                 f = orient(f, 1.); rings = [np.asarray(r.coords)[:-1] for r in (f.exterior, *f.interiors)]
                 if (t := tri([lift(r) for r in rings])): roof.append((False, *t))
-                for i in polys(f.intersection(P)) if over else []:
-                    i = orient(i, 1.)
-                    if i.area > .05 and (t := tri([lift(np.asarray(r.coords)[:-1]) for r in (i.exterior, *i.interiors)])): inner.append((False, *t))
                 if line is None: continue
                 hung = False
                 for r in rings:
@@ -207,6 +231,9 @@ def solid(O, parts, z0, by=None, porch=None):
                         A, B = r[e], b[e]; za, zb = lift(np.array([A, B]))[:, 2]; hung = True
                         if (t := tri([np.array([[*A, za-LIP], [*B, zb-LIP], [*B, zb], [*A, za]])])): trim.append((True, *t))
                 if hung and (t := tri([lift(r[::-1], -THICK) for r in rings])): trim.append((True, *t))
+    A, _, low, drop, part = open_edges(W+(inner if over else roof), z0, .8)
+    for a, z, d in zip(A[part > .3], low[part > .3], drop[part > .3]):              # where two outlines all but coincide a wall may be missing
+        v = a[3:5]; h = a[5]/2; f = tri([np.array([[*(a[:2]-v/2), z-.04], [*(a[:2]+v/2), z-.04], [*(a[:2]+v/2), z+d+h], [*(a[:2]-v/2), z+d-h]])]); W += [(True, *f)] if f else []
     return dict(faces=W+(inner if over else roof), roof=roof, trim=trim, outline=P, open=floor)
 
 def placed(faces, a, c):

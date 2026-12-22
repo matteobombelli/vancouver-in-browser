@@ -16,9 +16,10 @@ const patch = (chunk: 'tonemapping_pars_fragment' | 'lights_fragment_begin' | 's
 // The film curve (layers/sky.ts picks CustomToneMapping): f(x) = x^a / (b x^(a d) + c), which keeps middle grey, opens up shade that ACES crushed and rolls off to white at 6.
 // Channels are mixed a little before it and unmixed after, so bright colours pale instead of turning neon. WHITE is the white balance.
 patch('tonemapping_pars_fragment', /vec3 CustomToneMapping\( vec3 color \) \{ return color; \}/, /* glsl */`vec3 CustomToneMapping( vec3 color ) {
-  const vec3 WHITE = vec3( 1., 1., 1. ); const float A = 1.4, D = .97, B = 1.0492, C = .3295, MIX = .06, VIVID = 1.1;
+  const vec3 WHITE = vec3( 1., 1., 1. ); const float A = 1.4, D = .97, B = 1.0492, C = .3295, MIX = .06, VIVID = 1.1, DEEP = .8;
   color = max( color * toneMappingExposure * WHITE, 0. );
   color = mix( color, vec3( ( color.r + color.g + color.b ) / 3. ), MIX );
+  color *= 1. + DEEP * exp( - 14. * ( color.r + color.g + color.b ) ); // only the deepest shade, as under trees: the eye gets used to it
   vec3 p = pow( color, vec3( A ) ); color = p / ( pow( p, vec3( D ) ) * B + C );
   float grey = ( color.r + color.g + color.b ) / 3.;
   return saturate( grey + ( color - grey ) * ( VIVID / ( 1. - MIX ) ) );

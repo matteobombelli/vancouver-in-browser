@@ -65,19 +65,21 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
   mat.customProgramCacheKey = () => 'rooftops'
 
   const leaves = new Set<Mesh>(), m = new Matrix4(), v = new Vector3()
-  function bake(mesh: Mesh, name: string) {
+  function* bake(mesh: Mesh, name: string) {
     const [e, n] = name.split('_').map(Number), ox = e - 491000, oz = 5456000 - n
     mesh.updateWorldMatrix(true, false)
     const rim = mesh.geometry, list = read(mesh.userData.units ? mesh.userData as any : mesh.parent!.userData as any), rimV = rim.attributes.position.count
     let verts = rimV, tris = rim.index!.count
     for (const u of list) for (const g of u.fade === SMALL ? [models[u.kind]] : [models[u.kind], plain[u.kind]]) { verts += g.attributes.position.count; tris += g.index!.count }
+    yield
     const pos = new Float32Array(verts * 3), col = new Float32Array(verts * 3), fade = new Float32Array(verts * 4), index = new Uint32Array(tris)
     const rp = rim.attributes.position, rc = rim.attributes.color, linear = (s: number) => Math.pow(s, 2.2)
     for (let i = 0; i < rimV; i++) {
+      if (i % 2000 === 1999) yield
       v.fromBufferAttribute(rp, i).applyMatrix4(mesh.matrixWorld)
       pos.set([v.x - ox, v.y, v.z - oz], i * 3); fade.set([v.x - ox, v.y - 1.2, v.z - oz, RIM], i * 4); col.set([linear(rc.getX(i)), linear(rc.getY(i)), linear(rc.getZ(i))], i * 3)
     }
-    let k = rimV, t = 0; const end: number[] = [] // where each stretch ends: plain units, plain big things, parapets, big things, units, small things
+    let k = rimV, t = 0, puts = 0; const end: number[] = [] // where each stretch ends: plain units, plain big things, parapets, big things, units, small things
     const put = (u: Unit, g: BufferGeometry) => {
       const p = g.attributes.position.array, c = g.attributes.color.array, ix = g.index!.array
       const cos = Math.cos(u.a), sin = Math.sin(u.a), x = u.x - ox, z = u.z - oz
@@ -89,10 +91,10 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
         fade[k * 4] = x; fade[k * 4 + 1] = u.y; fade[k * 4 + 2] = z; fade[k * 4 + 3] = u.fade
       }
     }
-    for (const f of [MID, BIG]) { for (const u of list) if (u.fade === f) put(u, plain[u.kind]); end.push(t) }
+    for (const f of [MID, BIG]) { for (const u of list) if (u.fade === f) { put(u, plain[u.kind]); if (!(++puts % 40)) yield } end.push(t) }
     for (let i = 0; i < rim.index!.count; i++) index[t++] = rim.index!.getX(i)
     end.push(t)
-    for (const f of [BIG, MID, SMALL]) { for (const u of list) if (u.fade === f) put(u, models[u.kind]); end.push(t) }
+    for (const f of [BIG, MID, SMALL]) { for (const u of list) if (u.fade === f) { put(u, models[u.kind]); if (!(++puts % 40)) yield } end.push(t) }
     const out = new BufferGeometry().setIndex(new BufferAttribute(index, 1))
     out.setAttribute('position', new BufferAttribute(pos, 3)); out.setAttribute('color', new BufferAttribute(col, 3)); out.setAttribute('aFade', new BufferAttribute(fade, 4))
     if (!rim.boundingBox) rim.computeBoundingBox(); out.boundingBox = rim.boundingBox!.clone().applyMatrix4(mesh.matrixWorld).translate(v.set(-ox, 0, -oz)); for (const u of list) for (const s of [-4, 4]) out.boundingBox.expandByPoint(v.set(u.x - ox + s, u.y + (s > 0 ? u.h : 0), u.z - oz + s))
@@ -103,7 +105,9 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
     mesh.geometry = out; mesh.userData = { end, offset: new Vector3(ox, 0, oz) }; leaves.add(mesh)
   }
 
-  const s = streamTiles(ctx, 'rooftops', (mesh, uri) => { bake(mesh, uri.split('/').pop()!.replace('.glb', '')); return mat })
+  const s = streamTiles(ctx, 'rooftops', () => mat, 6, false, function* (scene, uri) {
+    const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) }); for (const o of found) yield* bake(o, uri.split('/').pop()!.replace('.glb', ''))
+  })
   s.tiles.addEventListener('dispose-model', (e: any) => e.scene.traverse((o: any) => { if (leaves.delete(o)) o.geometry.dispose() }))
 
   // red aircraft-warning lights on the tallest towers: steady, three pixels, night only

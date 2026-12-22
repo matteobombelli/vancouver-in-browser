@@ -257,13 +257,12 @@ let ready = false
 /** true once the pictures are in and faded up (or could not be had) */
 export const surfacesReady = () => ready
 /** Called once by main.ts: the stand-ins first, then the pictures. */
-export async function buildSurfaces(renderer: WebGLRenderer) {
+export async function buildSurfaces(renderer: WebGLRenderer, seen: Promise<unknown>) {
   const made = await drawComputed(renderer)
-  try { await fetchPictures(renderer); surfaceUniforms.uSurf.value = plain; made.dispose() /* 17 MB; nothing reads them once the pictures are up */ } catch (e) { console.error('materials failed', e) }
+  try { await seen; await fetchPictures(renderer); surfaceUniforms.uSurf.value = plain; made.dispose() /* 17 MB; nothing reads them once the pictures are up */ } catch (e) { console.error('materials failed', e) }
   ready = true
 }
 async function fetchPictures(renderer: WebGLRenderer) {
-  await new Promise(r => setTimeout(r, 300)) // the first tiles go first
   const loader = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
   const load = async (name: string) => { const r = await fetch(`/tiles/materials/${name}.ktx2`, { priority: 'low' }); if (!r.ok) throw new Error(`${name}: ${r.status}`); const b = await r.arrayBuffer(); return new Promise<CompressedArrayTexture>((yes, no) => loader.parse(b, t => yes(t as CompressedArrayTexture), no)) }
   const groups = Math.ceil(kinds.length / GROUP), parts = await Promise.all(Array.from({ length: groups * 2 }, (_, i) => load('cs'[i % 2] + (i >> 1))))

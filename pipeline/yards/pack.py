@@ -204,7 +204,7 @@ def clear(S, g, walls=True, gap=0.):
 
 def kerb(S, end, f, most=9.):
     """From the lot line over the grass to the sidewalk, or to the road's edge where the street has none; None if neither is near."""
-    t = np.arange(.05, most, .1); p = shapely.points(end+f*t[:, None]); on = shapely.dwithin(S.paved, p, .02) | shapely.dwithin(S.closed, p, .02); return end+f*(t[on.argmax()]+.05) if on.any() else None
+    t = np.arange(.05, most, .1); p = shapely.points(end+f*t[:, None]); on, road = shapely.dwithin(S.paved, p, .02), shapely.dwithin(S.closed, p, .02); i = int((on | road).argmax()); return end+f*(t[i]+(.05 if on[i] else -.06)) if on[i] or road[i] else None
 def front_walk(S, Y, L):
     """From the foot of the porch steps to the sidewalk."""
     q = L.door; L.gate = L.walk = None
@@ -252,7 +252,7 @@ def drives(S, Y, L):
             end = L.at(a, -.02); k = end if shapely.dwithin(S.paved, shapely.Point(end), .05) else kerb(S, end, L.f)
             if k is None: continue
             wall = [shapely.distance(shapely.Point(end), shapely.intersection(S.fp[j], v)) for v in (strip([end, L.at(a, L.set+9)], w/2-.05),) for j in hits(S.btree, v)]; deep = min([*wall, L.set+6])-.05; line = [L.at(a, deep), k]; body = strip(line, w/2)
-            if deep > 4.8 and clear(S, body.buffer(-.06, join_style='mitre')) and L.g.buffer(9.2).contains(body.buffer(-.1)) and not (L.walk is not None and body.intersects(shapely.LineString(L.walk))): Y.lay('drive', line, w, L.yard, L, False); L.open.append((end, w+.2)); return
+            if deep > 4.8 and shapely.area(shapely.intersection(S.closed, body)) < .15*w and clear(S, body.buffer(-.06, join_style='mitre')) and L.g.buffer(9.2).contains(body.buffer(-.1)) and not (L.walk is not None and body.intersects(shapely.LineString(L.walk))): Y.lay('drive', line, w, L.yard, L, False); L.open.append((end, w+.2)); return
     Y.none['drive'] += 1
 
 def patio(S, Y, L):
@@ -328,7 +328,7 @@ def edges(S, Y, W, H):
                 g = L.at(L.gate[0], 0)+inset
                 if shapely.Point(g).distance(W.geom[i]) < w+.4:
                     for sg in (-1, 1): Y.add('pillar', g+u*sg*(L.gate[1]/2+.35), g+u*sg*(L.gate[1]/2+.35)+outward*.4, .45, 1.5, int(L.key % 3), L)
-            if zone == 'lane' and kind != 'hedge' and t1-t0 > 3.5 and L.kind == 'house' and L.i not in Y.lanegate:
+            if zone == 'lane' and kind != 'hedge' and t1-t0 > 3.5 and L.kind == 'house' and L.i not in Y.lanegate and not getattr(L, 'pad', False):      # who parks in the open there walks in over the pad
                 for t in L.rng.uniform(t0+1, t1-1, 5):               # a gate to the lane, clear of the garage and the parking place
                     g = a+u*t+inset
                     if all(np.hypot(*(g-o)) > ow/2+.9 for o, ow in L.open) and clear(S, shapely.Point(g), gap=.8): Y.add(kind, g-u*.5, g+u*.5, 0, h, look | GATE | ENDA | ENDB, L, gap=-1); Y.lanegate[L.i] = g; Y.keep.append(shapely.Point(g).buffer(.49)); break
@@ -577,6 +577,7 @@ def records(S, Y):
             f = look | (ENDA if x == 0 and (id(r), 0) not in Y.joined else 0) | (ENDB if y == len(v)-1 and (id(r), 1) not in Y.joined else 0) if kind in FENCES or kind == 'hedge' else look
             put(kind, p[x], p[y], v[x], v[y], w, h/.02, f, (seed+m*17) % 256, run)
     # slabs: tilted to the ground across their width, high enough that no grass shows through
+    strips = pieces(polygons(S.boulevard)); verge = shapely.STRtree(strips)
     def slab(kind, line, w, mat, seed, lift, steps, tilted):
         line = np.asarray(line, float); d = np.r_[0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
         for q in range(len(line)-1):
@@ -586,6 +587,8 @@ def records(S, Y):
             v = S.G((a+u*s[:, None])[:, None]+r*cross[None, :, None]).reshape(n, -1); t = float(np.clip(np.median((v[:, -1]-v[:, 0])/w), -.3, .3)) if tilted else 0.; t = np.round(t*200)/200; c = v-t*cross; c = (c.max(1) if kind != 'bed' else c.mean(1))+lift
             if steps:                                                # up to the sidewalk's height at its end, which lies 0.15 over the ground
                 left = d[-1]-d[q]-s; c += np.clip(1-left/1.2, 0, 1)*(.15-lift)
+            if kind in ('walk', 'drive') and len(strips):            # the grass strip behind the kerb is drawn 0.15 over the ground, too: climb onto it within a metre
+                i, far = verge.query_nearest(shapely.points(a+u*s[:, None]), max_distance=1., return_distance=True, all_matches=False); up = np.zeros(n); up[i[0]] = (1-far)*(.165-lift); c = np.maximum(c, v.mean(1)+lift+up)
             flights = []
             if steps and n > 4:
                 g_ = np.gradient(ndimage.uniform_filter1d(c, 3, mode='nearest'), s); steep = np.abs(g_) > .11; runs_ = np.split(np.arange(n), np.flatnonzero(np.diff(steep.astype(int)))+1); flights = [k for k in runs_ if steep[k[0]] and abs(c[k[-1]]-c[k[0]]) > .2]

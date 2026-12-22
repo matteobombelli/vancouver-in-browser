@@ -49,7 +49,7 @@ export const ROOF = /* glsl */`
     vec3 tint; vec4 sf = surfGrad(mat, q, gx * max(1., up), gy * max(1., over), tint); float con = near * (kind == 2 || kind == 5 ? .5 : kind == 0 ? .8 : 1.);
     col *= mix(vec3(1.), tint, con); bump = -(A * sf.y + B * sf.z) * .6 * con;
   }
-  seen = 1. - smoothstep(.45, 1., px); // stains are metres wide
+  seen = 1. - smoothstep(.22, .42, px); // stains are metres wide
   if (seen > 0.) stain = mix(stain, wear(q * .37 + sd * 1.3, gx * .37, gy * .37), seen);
 #endif
 
@@ -84,7 +84,9 @@ export const ROOF = /* glsl */`
     float pond = smoothstep(.74, .97, stain.x) * seen, rim = smoothstep(.66, .76, stain.x) * (1. - smoothstep(.76, .84, stain.x)) * seen;
     tone *= 1.02 - .17 * pond + .03 * rim;
     // raked and scoured gravel; on membranes, streaks that run with the fall
-    if (px < .9) tone *= 1. + ((kind == 0 ? stain.x : runs(q.yx * vec2(.6, .2) + sd).x) - .5) * .2 * (1. - smoothstep(.25, kind == 0 ? .9 : .45, px));
+#ifndef FAR
+    if (px < .42) tone *= 1. + ((kind == 0 ? stain.x : runs(q.yx * vec2(.6, .2) + sd).x) - .5) * .2 * (1. - smoothstep(.25, kind == 0 ? .9 : .45, px));
+#endif
     rough = mix(rough, .5, pond * .6);
     tone = 1. + (tone - 1.) * (1. + .7 * smoothstep(.3, .65, lum)); // the film curve flattens pale roofs
   } else if (kind == 3) { // sedum: clumps of green, yellow and rust with gravel strips for drainage

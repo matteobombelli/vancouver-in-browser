@@ -19,4 +19,13 @@ Twelve jobs were stopped in the middle; everything they wrote is committed. The 
 | K1 landmarks | 23 for UBC and North Shore, "covers" key | test on 490500_5461500, retakes, Go-to list |
 | K2 airport | terminal, planes, Canada Line in work | markings, triangles, Richmond landmarks |
 
-**Then:** `python -m pipeline.follow --before`, `python -m pipeline.follow -j 8 --from buildings.build` with TURNS=8 (about 26 h of work measured on two dense tiles on a busy machine: 3 to 7 h), `--after`, all checks, `pipeline.whole`, timing on a quiet machine, tour, credits, commit.
+## The full rebuild, in this order
+
+```
+.venv/bin/python -m pipeline.city buildings.build -j 3
+.venv/bin/python -m pipeline.follow --before
+TURNS=8 .venv/bin/python -m pipeline.follow -j 8 --from airport.field,names.build
+.venv/bin/python -m pipeline.follow --after
+```
+
+If the third one breaks off, start it again without `--from`: what is done stays. Then every `.check`, `streets.audit --lumps`, `above.mjs`, `walk.mjs`, `hiding.mjs`, `pipeline.whole`, timing on a quiet machine, a tour by day and night, credits, commit.

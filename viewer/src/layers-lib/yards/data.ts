@@ -1,4 +1,4 @@
-// The 16-byte records of pipeline/yards/pack.py -> per 50 m cell, ready-made instance data for the five meshes, sorted so that what is
+// The runs and bushes of pipeline/yards/pack.py (see pack() there for the bytes) -> per 50 m cell, ready-made instance data for the five meshes, sorted so that what is
 // seen from farthest comes first: a cell at distance d draws the prefix that reaches d.
 import { Color } from 'three'
 import type { Index, Tile } from '../../core/parts'
@@ -8,8 +8,10 @@ export const SIZE = { panel: 12, block: 16, round: 16, lump: 12, leaf: 12 } as c
 export type Part = keyof typeof SIZE
 export const PARTS = Object.keys(SIZE) as Part[]
 export interface List { data: Float32Array; n: number; /** reach of each instance, falling */ reach: Float32Array }
-export interface Cell { id: number; x: number; z: number; /** what it holds, once opened; until then its square and the ground: x0, y0, z0, x1, y1, z1 */ box: number[]; /** since when it has been out of sight behind other things */ behind: number; tile: Tile; raw: DataView[]; /** single bushes, 8 bytes each */ bushes?: DataView; lists?: Record<Part, List> }
+export interface Cell { id: number; x: number; z: number; /** what it holds, once opened; until then its square and the ground: x0, y0, z0, x1, y1, z1 */ box: number[]; /** heights of its lowest and highest thing */ low: number; high: number; /** since when it has been out of sight behind other things */ behind: number; tile: Tile; /** its runs, its bushes */ runs: DataView; bushes: DataView; lists?: Record<Part, List> }
 
+/** how far each sort of fence is drawn: board, lattice, slats, picket, iron, chain, rail */
+export const PANEL_REACH = [REACH, REACH, REACH, 200, 150, 130, 180]
 const lin = (hex: number) => { const c = new Color(hex); return [c.r, c.g, c.b] }
 const FENCE: Record<string, number[][]> = Object.fromEntries(Object.entries({
   board: [0x9a7a58, 0x8a8278, 0x7c5a3c, 0x6e6a64, 0x5a4334], lattice: [0x93724f, 0x857d73, 0x74553a, 0x8f8a80, 0x4f3c30], slats: [0x8b5e3a, 0x6b4a32, 0x4a4744, 0xa5774a], picket: [0xe4e1d8, 0xe9e7e0, 0xcfc9ba, 0x8c8a82],
@@ -29,14 +31,19 @@ class Bag {
     this.a.forEach((v, i) => { for (let k = 0; k < size; k++) data[i * size + k] = v[k]; reach[i] = v[size] }); return { data, n, reach }
   }
 }
-export function reader(h: Index, at: Record<string, number>) {
-  const kinds: string[] = h.kinds, plants: string[] = h.plants, xz: number = h.xz, slabs = new Set(['walk', 'step', 'drive', 'patio', 'bed']), solid = new Set(['hydrangea', 'rhododendron', 'boxball', 'juniper', 'rose', 'column', 'heather'])
-  /** The middle of a record: it is drawn with the cell that holds it. */
-  const place = (t: Tile, d: DataView, o: number) => [t.x - h.pad + d.getUint16(o + at.x, true) * xz + d.getInt16(o + at.dx, true) / 200, t.z - h.pad + d.getUint16(o + at.z, true) * xz + d.getInt16(o + at.dz, true) / 200]
+export function reader(h: Index) {
+  const kinds: string[] = h.kinds, plants: string[] = h.plants, slabs = new Set(['walk', 'step', 'drive', 'patio', 'bed']), solid = new Set(['hydrangea', 'rhododendron', 'boxball', 'juniper', 'rose', 'column', 'heather'])
+  /** The cells of a tile, unopened. */
+  function* cells(t: Tile, d: DataView): Generator<Omit<Cell, 'id'>> {
+    for (let i = 0, o = t.own.n * h.cell; i < t.own.n; i++) {
+      const c = i * h.cell, x = t.x + d.getUint8(c) * CELL, z = t.z + d.getUint8(c + 1) * CELL, [y0, y1, a, n] = [2, 4, 6, 8].map(k => d.getUint16(c + k, true)), view = (size: number) => { o += size; return new DataView(d.buffer, d.byteOffset + o - size, size) }
+      yield { x, z, box: [x, y0 / 100 - 10, z, x + CELL, y1 / 100 - 7.5, z + CELL], low: y0 / 100 - 10, high: y1 / 100 - 10, behind: 0, tile: t, runs: view(a), bushes: view(n * 5) }
+    }
+  }
   /** What a plant of each kind measures in a bed: width, height / width. */
   const usual: Record<string, [number, number]> = { hydrangea: [1.05, .8], boxball: [.62, .95], lavender: [.5, .95], hosta: [.55, .6], fern: [.7, .75], rose: [.75, 1], grass: [.65, 1.3], heather: [.48, .6], juniper: [.95, .45], flowers: [.45, .8], groundcover: [.4, .4] }
   function open(c: Cell) {
-    const B = Object.fromEntries(PARTS.map(p => [p, new Bag()])) as Record<Part, Bag>, t = c.tile, box = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]
+    const B = Object.fromEntries(PARTS.map(p => [p, new Bag()])) as Record<Part, Bag>, box = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]
     const holds = (x: number, y: number, z: number, r: number, high: number) => { box[0] = Math.min(box[0], x - r); box[1] = Math.min(box[1], y - .3); box[2] = Math.min(box[2], z - r); box[3] = Math.max(box[3], x + r); box[4] = Math.max(box[4], y + high + .3); box[5] = Math.max(box[5], z + r) }
     /** one bush: cards of leaves, and a solid heart in the denser kinds, or one could see through */
     const plant = (name: string, x: number, y: number, z: number, w: number, high: number, s: number) => {
@@ -58,19 +65,28 @@ export function reader(h: Index, at: Record<string, number>) {
       }
       if (look & 32) for (let at = .2, i = 0; at < L - .1; at += .33, i++) plant(seed & 1 ? 'groundcover' : 'flowers', x + ux * at - uz * (w / 2 - .15), y + dy * at / L, z + uz * at + ux * (w / 2 - .15), .34, .2, rnd(seed, i + 300))
     }
-    if (c.bushes) for (let o = 0, d = c.bushes; o < d.byteLength; o += h.shrub) {
-      const a = d.getUint8(o + 6), b = d.getUint8(o + 7), x = t.x - h.pad + d.getUint16(o, true) * xz, y = d.getUint16(o + 4, true) / 100 - 10, z = t.z - h.pad + d.getUint16(o + 2, true) * xz, w = h.sw[0] + (a >> 4) * h.sw[1], high = h.sh[0] + (b & 15) * h.sh[1]; plant(plants[a & 15], x, y, z, w, high, rnd(d.getUint16(o, true), b >> 4)); holds(x, y, z, w / 2 + .3, high)
+    const byte = (d: DataView, o: number) => d.getUint8(o), pair = (d: DataView, o: number) => [byte(d, o) | (byte(d, o + 1) & 15) << 8, byte(d, o + 1) >> 4 | byte(d, o + 2) << 4] // two numbers of 12 bits
+    for (let o = 0, d = c.bushes; o < d.byteLength; o += 5) {
+      const b = byte(d, o + 1), a = byte(d, o + 2), s = byte(d, o + 4), x = c.x + (byte(d, o) | (b & 3) << 8) * .05, z = c.z + (b >> 2 | (a & 15) << 6) * .05, y = c.low + byte(d, o + 3) / 255 * (c.high - c.low), w = h.sw[0] + (s & 15) * h.sw[1], high = h.sh[0] + (s >> 4) * h.sh[1]; plant(plants[a >> 4], x, y, z, w, high, rnd(x - c.x, z - c.z)); holds(x, y, z, w / 2 + .3, high)
     }
-    for (const d of c.raw) for (let o = 0; o < d.byteLength; o += h.stride) {
-      const x = t.x - h.pad + d.getUint16(o + at.x, true) * xz, z = t.z - h.pad + d.getUint16(o + at.z, true) * xz, y = d.getUint16(o + at.y, true) / 100 - 10
-      const dx = d.getInt16(o + at.dx, true) / 100, dz = d.getInt16(o + at.dz, true) / 100, dy = d.getInt8(o + at.dy) / 50, kind = kinds[d.getUint8(o + at.kind)], look = d.getUint8(o + at.look), w = d.getUint8(o + at.w) * .05, hb = d.getUint8(o + at.h), high = hb * .02, seed = d.getUint8(o + at.seed)
+    for (let o = 0, d = c.runs; o < d.byteLength;) {
+      const [px, pz] = pair(d, o), [dx, dz] = pair(d, o + 5).map(v => (v << 20 >> 20) * h.grid), x = c.x - h.frame + px * h.grid, z = c.z - h.frame + pz * h.grid, k = byte(d, o + 8), kind = kinds[k & 31], more = k >> 5, look = byte(d, o + 9), w = byte(d, o + 10) * .05, h8 = byte(d, o + 11), seed = byte(d, o + 12)
+      let y = d.getUint16(o + 3, true) / 100 - 10, t0 = 0
+      for (let i = 0; i <= more; i++) { // the pieces of the run: each climbs dy, but a step jumps by dy and lies flat
+        const dy = d.getInt8(o + 13 + 2 * i) / 50, t1 = i < more ? byte(d, o + 14 + 2 * i) / 255 : 1, step = kind === 'step'
+        piece(kind, x + dx * t0, step ? y + dy : y, z + dz * t0, dx * (t1 - t0), step ? 0 : dy, dz * (t1 - t0), look & ~((i ? 64 : 0) | (i < more ? 128 : 0)), w, h8, slabs.has(kind) ? seed : (seed + 17 * i) % 256); y += dy; t0 = t1
+      }
+      o += 14 + 2 * more
+    }
+    function piece(kind: string, x: number, y: number, z: number, dx: number, dy: number, dz: number, look: number, w: number, hb: number, seed: number) {
+      const high = hb * .02
       const L = Math.hypot(dx, dz), v = look & 31, yaw = Math.atan2(dx, dz); for (const e of [0, 1]) holds(x + dx * e, y + dy * e, z + dz * e, slabs.has(kind) || kind === 'hedge' ? w / 2 + .3 : FENCE[kind] ? .2 : 1.8, slabs.has(kind) ? 1.4 : FENCE[kind] || kind === 'hedge' || kind === 'wall' ? high + .2 : 2.6)
       /** a block in the frame of a thing at x, y, z that looks along yaw: right, up, forward; its size; colour, surface */
       const block = (part: 'block' | 'round', r: number, u: number, f: number, sx: number, sy: number, sz: number, c3: number[], mat: number, taper = 0, reach = reachOf(Math.max(sx, sy, sz))) =>
         B[part].add(reach, x + Math.sin(yaw) * f + Math.cos(yaw) * r, y + u, z + Math.cos(yaw) * f - Math.sin(yaw) * r, yaw, sx, sy, sz, 0, c3[0], c3[1], c3[2], mat + seed / 256, 0, taper, 0, reach)
       if (FENCE[kind]) {
         const n = Math.max(1, Math.round(L / h.panel)), col = FENCE[kind][v % FENCE[kind].length], k = kinds.indexOf(kind), age = .82 + .36 * rnd(seed, 3), warm = 1 + .12 * (rnd(seed, 4) - .5)
-        for (let i = 0; i < n; i++) B.panel.add(REACH, x + dx * i / n, y + dy * i / n, z + dz * i / n, high, dx / n, dy / n, dz / n, k + 16 * ((look & 32 ? 1 : 0) + (i === 0 && look & 64 ? 2 : 0) + (i === n - 1 && look & 128 ? 4 : 0)), col[0] * age * warm, col[1] * age, col[2] * age / warm, seed / 256)
+        for (let i = 0; i < n; i++) B.panel.add(PANEL_REACH[k], x + dx * i / n, y + dy * i / n, z + dz * i / n, high, dx / n, dy / n, dz / n, k + 16 * ((look & 32 ? 1 : 0) + (i === 0 && look & 64 ? 2 : 0) + (i === n - 1 && look & 128 ? 4 : 0)), col[0] * age * warm, col[1] * age, col[2] * age / warm, seed / 256)
       } else if (kind === 'hedge') {
         const n = Math.max(1, Math.round(L / 1.15)), m = Math.max(1, Math.round(L / 2.3)), reach = reachOf(Math.max(high, w) * 1.4 + .3) // the solid middle in longer pieces than the cards
         for (let i = 0; i < m; i++) B.lump.add(reach, x + dx * i / m, y + dy * i / m, z + dz * i / m, high, dx / m, dy / m, dz / m, w, v, seed / 256, (i === 0 && look & 64 ? 1 : 0) + (i === m - 1 && look & 128 ? 2 : 0), reach)
@@ -111,5 +127,5 @@ export function reader(h: Index, at: Record<string, number>) {
     }
     c.box = box; c.lists = Object.fromEntries(PARTS.map(p => [p, B[p].list(SIZE[p])])) as Record<Part, List>
   }
-  return { place, open }
+  return { cells, open }
 }

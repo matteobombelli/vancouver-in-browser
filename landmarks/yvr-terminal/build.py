@@ -3,14 +3,14 @@ Outlines from the map, roofs, steps, skylights and bridges from the 2022 scan. F
 usage (from the repo root): .venv/bin/python landmarks/yvr-terminal/build.py [slug]"""
 import sys, pathlib, numpy as np, shapely, geopandas as gpd
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from kit import Mesh, ground, rail, card, lathe, ROOT
+from kit import Mesh, ground, rail, card, lathe, plan, called, ROOT
 from shapely import Polygon, LineString, Point, box
 from scipy import ndimage as nd
 from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from pipeline.common.scan import read
 E0, N0, E1, N1, R = 486440, 5448620, 487420, 5449660, .5; TILE = '486000_5448000'
-MATS = [('glass', .12, .35, None), ('metal', .42, .4, None), ('cast', .9, 0, None), ('membrane', .92, 0, None), ('grass', 1, 0, None), ('lamp', .5, 0, (1.3, 1.2, 1.0)), ('asphalt', .95, 0, None), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('metal', .55, .1, None), ('glass', .12, .35, (.2, .165, .11)), ('glass', .12, .35, (.42, .36, .25))]; RIBS, HALL, LINE = 9, 10, 11      # the second metal is profiled sheet; two glasses of public halls lit all night: the hall, and brighter under its ceiling
+MATS = [('glass', .12, .35, None), ('metal', .42, .4, None), ('cast', .9, 0, None), ('membrane', .92, 0, None), ('grass', 1, 0, None), ('lamp', .5, 0, (1.3, 1.2, 1.0)), ('asphalt', .95, 0, None), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('ribbed', .55, .1, None), ('hall', .12, .35, (.2, .165, .11)), ('line', .12, .35, (.42, .36, .25))]; RIBS, HALL, LINE = 9, 10, 11      # the second metal is profiled sheet; two glasses of public halls lit all night: the hall, and brighter under its ceiling
 GLASS, GREEN, FRAME, WHITE, PANEL, SOFFIT, CAST, DARK, ROOF, LOWROOF, DOOR = (52, 64, 72), (66, 84, 90), (186, 190, 192), (222, 224, 223), (176, 183, 187), (200, 200, 195), (158, 157, 152), (44, 47, 50), (172, 174, 172), (146, 149, 148), (92, 98, 102)
 
 def surface():
@@ -287,6 +287,7 @@ def terminal():
         half = hall.buffer(1.0).intersection(shapely.affinity.rotate(box(486900, 5449450.5, 487060, 5449540), turn-14, (486975.5, 5449450.5))); sheet(m, half, 7, WHITE, 'metal', .8, 3)
     sheet(m, lens, 4, (208, 212, 212), 'metal', .7, 2)
     bridges(m); tower(m); hotel(m, H_.buffer(-.4), 19.4); departures(m, F, None)
-    print({n: len(t) for n, t in zip(m.name, m.T)}); m.write('yvr-terminal', TILE); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(F.buffer(1)).area > .5*v.area], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands())
+    drawn = shapely.union_all([shapely.Polygon(c).buffer(.1) for c in plan(m)]+[F.buffer(1)])      # with the canopies and gangways that the map lists on their own
+    print({n: len(t) for n, t in zip(m.name, m.T)}); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(drawn).area > .5*v.area], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands()); called(m, metal='steel', ribbed='metal').write('yvr-terminal', TILE)
 
 if __name__ == '__main__': terminal()

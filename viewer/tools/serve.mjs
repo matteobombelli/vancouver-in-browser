@@ -6,8 +6,9 @@ const top = fileURLToPath(new URL('../..', import.meta.url))
 const TYPE = { json: 'application/json', webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg', js: 'text/javascript', wasm: 'application/wasm' }
 const from = dir => (req, res, next) => {
   const u = decodeURIComponent(req.url.split('?')[0]); if (!/^\/(tiles|basis)\//.test(u) || u.includes('..')) return next()
-  const f = resolve(dir, 'public', u.slice(1)); let size; try { const i = statSync(f); if (!i.isFile()) throw 0; size = i.size } catch { res.statusCode = 404; return res.end() }
-  res.setHeader('Content-Type', TYPE[f.split('.').pop()] ?? 'application/octet-stream'); res.setHeader('Content-Length', size); res.setHeader('Cache-Control', 'no-cache'); createReadStream(f).on('error', () => res.destroy()).pipe(res)
+  const f = resolve(dir, 'public', u.slice(1)); let size, tag; try { const i = statSync(f); if (!i.isFile()) throw 0; size = i.size; tag = `"${size}-${i.mtimeMs}"` } catch { res.statusCode = 404; return res.end() }
+  res.setHeader('ETag', tag); res.setHeader('Cache-Control', 'no-cache'); if (req.headers['if-none-match'] === tag) { res.statusCode = 304; return res.end() }
+  res.setHeader('Content-Type', TYPE[f.split('.').pop()] ?? 'application/octet-stream'); res.setHeader('Content-Length', size); createReadStream(f).on('error', () => res.destroy()).pipe(res)
 }
 export const tiles = dir => ({ name: 'tiles', configureServer(s) { s.middlewares.use(from(dir)) }, configurePreviewServer(s) { s.middlewares.use(from(dir)) } })
 export async function serve(root = 'viewer') {

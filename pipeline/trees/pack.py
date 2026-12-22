@@ -5,7 +5,8 @@ from pipeline.common import parts
 from pipeline.common.grid import WORK, SRC, ORIGIN, parse
 from pipeline.streets.pack import Ground
 from pipeline.trees.build import trees
-from pipeline.trees.place import Land, place
+from pipeline.trees.place import Land, TALL, place
+from pipeline.trees.fixed import fixed
 from pipeline.trees.model import kinds, stems
 from pipeline.trees import far
 from pipeline.trees.kinds import KINDS, FIRST, conifer
@@ -15,13 +16,15 @@ def run(src):
     start = time.time(); e0, n0 = parse(src)
     t, recorded, masts = trees(src); clock = [time.time()-start]
     land = Land(src)
-    clock.append(time.time()-start); t, lost = place(land, t); clock.append(time.time()-start)
+    clock.append(time.time()-start); scan = t; t, lost = place(land, t); t = fixed(t, (e0-30, n0-30, e0+SRC+30, n0+SRC+30), scan); clock.append(time.time()-start)
     # a tree belongs to the tile it ends up in; both tiles of an edge work out the same margin
     inside = lambda e, n: (e >= e0) & (e < e0+SRC-SCALE) & (n > n0+SCALE) & (n <= n0+SRC)
     t = t[inside(t.e, t.n)].reset_index(drop=True); lost = lost[inside(lost.e0_, lost.n0_)]
     x, z = (t.e-e0).to_numpy(), (n0+SRC-t.n).to_numpy()
     y = Ground(src)(t[['e', 'n']].to_numpy())+.15*land.on_walk(t[['e', 'n']].to_numpy()) if len(t) else np.zeros(0)
     kind = kinds(t) if len(t) else np.zeros(0, int); dbh, base = stems(t, kind) if len(t) else (np.zeros(0), np.zeros(0)); fir = conifer(kind)
+    dbh, base = (np.where(np.isfinite(f), f, v) for f, v in ((t.fix_d.to_numpy(float), dbh), (t.fix_base.to_numpy(float), base)))
+    if len(t): base = np.where((t.deck < t.radius) & (t.height >= TALL) & fir, np.maximum(base, np.minimum(24/t.height.astype(float), .6)), base) # above a treetop walk, not through it
     # the scan sees each crown only down to where it meets the next: in a wood the boughs reach on into each other
     if len(t): t['radius'] = np.minimum(t.radius.astype(float)*np.where(t.wood, np.where(fir, 1.22, 1.1), 1), t.room)
     rec = np.zeros(len(t), REC)

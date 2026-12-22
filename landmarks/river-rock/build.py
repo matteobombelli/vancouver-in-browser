@@ -2,7 +2,7 @@
 Plans from the map, heights from the scan; colours and the window pattern are invented.  usage: .venv/bin/python landmarks/river-rock/build.py"""
 import sys, pathlib, numpy as np; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); from kit import *
 WALL, STONE, TRIM, GLASS, GREEN, FLAT, DARK = (206, 192, 166), (150, 138, 120), (228, 222, 208), (66, 80, 86), (104, 132, 122), (170, 168, 160), (46, 47, 50)
-m = Mesh(('glass', .12, .35, None), ('steel', .5, .35, None), ('cast', .9, 0, None), ('membrane', .9, 0, None), ('lamp', .5, 0, (1.4, 1.2, .9)), ('glass', .12, .35, (.34, .27, .17)), ('stucco', .9, 0, None), ('metal', .6, .1, None), ('stone', .9, 0, None), ('grass', 1, 0, None)); HALL = 5
+m = Mesh(('glass', .12, .35, None), ('steel', .5, .35, None), ('cast', .9, 0, None), ('membrane', .9, 0, None), ('lamp', .5, 0, (1.4, 1.2, .9)), ('hall', .12, .35, (.34, .27, .17)), ('stucco', .9, 0, None), ('metal', .6, .1, None), ('stone', .9, 0, None), ('grass', 1, 0, None)); HALL = 5
 rect = lambda A, t0, t1, v0, v1: shapely.Polygon([A(t0, v0), A(t1, v0), A(t1, v1), A(t0, v1)])
 def gable(A, t0, t1, v0, v1, z0, z1, vr, over=.9, ends=True, hip=0.):
     """A pitched roof between v0 and v1 with its ridge at vr, eaves standing out."""

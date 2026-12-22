@@ -30,7 +30,9 @@ class Shape:
         a, b = np.asarray(a, float), np.asarray(b, float); w = (b-a)/np.linalg.norm(b-a); x = np.cross(w, (0, 1, 0) if abs(w[1]) < .9 else (1, 0, 0)); x /= np.linalg.norm(x); y = np.cross(w, x); t = np.arange(n)*2*np.pi/n
         R = lambda c, r: c+r*(np.cos(t)[:, None]*x+np.sin(t)[:, None]*y); A, B = R(a, r0), R(b, r1); s.grid(np.stack([A, B])[:, ::-1], col, part)
         if cap: s.fan(A, col, part, True); s.fan(B, col, part)
-    def wheel(s, x, z, r, w, n=10): s.tube((x-w/2, r, z), (x+w/2, r, z), r, r, TYRE, n); s.tube((x-w/2-.01, r, z), (x+w/2+.01, r, z), r*.5, r*.5, METAL, 6)
+    def wheel(s, x, z, r, w, n=10):
+        if n < 8: return s.box(x-w/2, x+w/2, 0, 2*r, z-r, z+r, TYRE)             # far off
+        s.tube((x-w/2, r, z), (x+w/2, r, z), r, r, TYRE, n); s.tube((x-w/2-.01, r, z), (x+w/2+.01, r, z), r*.5, r*.5, METAL, 6)
     def arrays(s, crease=42):
         """Glued vertices with normals smoothed over edges flatter than `crease` degrees."""
         T = np.array(s.T, float); f = np.cross(T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]); l = np.linalg.norm(f, axis=1); k = l > 1e-9; T, f, l = T[k], f[k], l[k]; C = np.array(s.C)[k]; u = f/l[:, None]
@@ -120,7 +122,7 @@ def propeller(s, x, y, z, R, blades, fine, turn=.3):
     s.tube((x, y, z+.28), (x, y, z-.30), .3*R/2, .04, LIGHT, 10 if fine else 5)
     for k in range(blades):
         t = turn+k*2*np.pi/blades; d = np.array([np.sin(t), np.cos(t), 0]); e = np.array([np.cos(t), -np.sin(t), .75])*.09*R/2*1.6; o = np.array([x, y, z]); a, b, c, f = o+d*R*.14-e*.8, o+d*R*.62-e*1.15, o+d*R-e*.5, o+d*R+e*.4; g, h = o+d*R*.62+e*1.15, o+d*R*.14+e*.8
-        for P in ((a, b, g, h), (b, c, f, g)): s.quad(*P, TYRE); s.quad(*P[::-1], TYRE)
+        for P in ((a, b, g, h), (b, c, f, g)) if fine else ((a, c, f, h),): s.quad(*P, TYRE); s.quad(*P[::-1], TYRE)
 
 def turboprop(fine):
     """High wing, long engine housings that hold the main wheels, T-tail: like a Dash 8."""

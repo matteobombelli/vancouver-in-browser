@@ -3,6 +3,7 @@ Each is followed out to the open on both sides, and the ground between is drawn 
 usage: python -m pipeline.retaining.under SRC ...      lists what it finds; pipeline.retaining.level uses it"""
 import sys, numpy as np, shapely, geopandas as gpd
 from scipy.ndimage import distance_transform_edt, map_coordinates
+from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import PAD
 HALF = {'motorway': 6.5, 'trunk': 7.5, 'primary': 7.5, 'secondary': 6.5, 'tertiary': 5.5, 'residential': 5, 'unclassified': 5, 'living_street': 4, 'service': 3.5, 'track': 2.5, 'cycleway': 2, 'standard_gauge': 3.2, 'unknown': 3.2, 'subway': 3.2, 'river': 5, 'stream': 1.8, 'ditch': 1.2, 'drain': 1.2, 'canal': 4}
@@ -62,7 +63,8 @@ def everywhere(src, g):
     return at
 def find(src, g):
     """g: bare ground with its margin -> list of (line along the opening, half width, height at both ends, needs a lid, depth)."""
-    low, high, short = ways(src, 2*AWAY); out = []; at = everywhere(src, g)
+    from pipeline.common.scan import read
+    low, high, short = ways(src, 2*AWAY); out = []; at = everywhere(src, g); e0, n0 = parse(src)
     if not high and not short: return out
     lines = np.array([l for l, *_ in low]+[l for l, _ in short], object); half = np.array([w for _, w, _ in low]+[w for _, w in short]); wet = np.array([v for *_, v in low]+[False]*len(short), bool); tree = shapely.STRtree(lines); jobs = []
     if high:
@@ -84,7 +86,12 @@ def find(src, g):
         if not len(A) or not len(B): continue
         i, j = A[-1], B[0]; za, zb = np.median(z[max(i-3, 0):i+1]), np.median(z[j:j+4]); depth = top-(za+zb)/2
         if abs(za-zb) > (.2 if wet[k] else .1)*(d[j]-d[i])+.5 or d[j]-d[i] > LONG or depth < (1.2 if wet[k] else 2.): continue          # steeper is a ramp up beside the bridge, longer a culvert
-        out.append((shapely.line_interpolate_point(L, d[i:j+1]), half[k]+(1. if half[k] > 3 else .5), float(za), float(zb), lid, float(depth)))
+        w = half[k]+(1. if half[k] > 3 else .5); t = np.arange(i, j+1); h = za+(zb-za)*(t-i)/(j-i)
+        if lid:        # a mapped tunnel: what lies over it stays whole, only the open cuts down to its two mouths are dug
+            q = p[i:j+1]+[e0, n0]; c = read((*q.min(0)-3, *q.max(0)+3), 0, only=(2,)); n, m = cKDTree(np.c_[c.x, c.y]).query(q, distance_upper_bound=1.6) if len(c.x) else (np.full(len(q), np.inf), None)
+            solid = np.flatnonzero((n < 1.6) & (z[i:j+1] > h+1.6))
+            if len(solid): t = [t[:solid[0]+1], t[solid[-1]:]]; out += [(shapely.line_interpolate_point(L, d[u]), w, float(h[u[0]-i]), float(h[u[-1]-i]), False, float(depth)) for u in t if len(u) > 3]; continue
+        out.append((shapely.line_interpolate_point(L, d[i:j+1]), w, float(za), float(zb), lid, float(depth)))
     return out
 def plaza(src, i, j, z, top):
     """Where what stands over an opening is no mapped bridge but a square on a deck that the scan took for ground: flat, at the height of the top, ground points in it."""

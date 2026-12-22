@@ -6,7 +6,7 @@ from scipy import ndimage as ndi
 from shapely.geometry import Polygon, shape
 from shapely.geometry.polygon import orient
 from pipeline.common.scan import read as scan_read
-from pipeline.common.grid import RAW, WORK, SRC, parse
+from pipeline.common.grid import RAW, WORK, SRC, LEAF, parse
 from pipeline.water.mask import masks
 from pipeline.buildings.shape import tidy, share_walls, polys
 R, M = 0.5, 60
@@ -20,23 +20,27 @@ def raster(geoms, values=None, n=N, tr=None, dtype='int32', touched=False):
 def load(src):
     """Points of the tile plus a 60 m margin where the neighbouring LiDAR exists, and per-cell rasters (row 0 = north)."""
     e0, n0 = parse(src); s = dict(src=src, x0=e0-M, y1=n0+SRC+M, tr=from_origin(e0-M, n0+SRC+M, R, R))
-    f = scan_read(src, M); x, y, z, c, rn, nr = f.x, f.y, f.z, f.classification, f.return_number, f.number_of_returns
-    cell = np.clip(((s['y1']-y)/R).astype(int), 0, N-1)*N+np.clip(((x-s['x0'])/R).astype(int), 0, N-1)
-    g = np.full(N*N, np.inf, 'f4'); np.minimum.at(g, cell[c == 2], z[c == 2]); g = g.reshape(N, N)
-    ix = ndi.distance_transform_edt(~np.isfinite(g), return_distances=False, return_indices=True); g = g[tuple(ix)]
-    hag = z-g.ravel()[cell]; high = (c < 2) & (hag > 2) & (hag < 250)
-    top = np.full(N*N, -np.inf, 'f4'); np.maximum.at(top, cell[high], z[high]); top = top.reshape(N, N)
-    cnt = np.bincount(cell[high], minlength=N*N).reshape(N, N).astype('f4'); multi = np.bincount(cell[high & (nr > 1)], minlength=N*N).reshape(N, N).astype('f4')
+    box = (e0-M, n0-M, e0+SRC+M, n0+SRC+M); near = [(max(a, box[0]), max(b, box[1]), min(a+LEAF, box[2]), min(b+LEAF, box[3])) for a in range(box[0]//LEAF*LEAF, box[2], LEAF) for b in range(box[1]//LEAF*LEAF, box[3], LEAF)]
+    at = lambda f: (np.clip(((s['y1']-f.y)/R).astype('i4'), 0, N-1)*N+np.clip(((f.x-s['x0'])/R).astype('i4'), 0, N-1)).astype('i4')
+    g = np.full(N*N, np.inf, 'f4'); P = []
+    for q in near: f = scan_read(q, 0, (2,)); np.minimum.at(g, at(f), f.z.astype('f4'))          # leaf by leaf, and only what stands on the ground is kept: all of a dense tile at once takes gigabytes
+    g = g.reshape(N, N); s['bare'] = np.isfinite(g); ix = ndi.distance_transform_edt(~s['bare'], return_distances=False, return_indices=True); g = g[tuple(ix)]; del ix
+    for q in near:
+        f = scan_read(q, 0, (0, 1)); cell, z = at(f), f.z.astype('f4'); hag = z-g.ravel()[cell]; k = np.flatnonzero((hag > 1.8) & (hag < 260))
+        P.append(((f.x[k]-s['x0']).astype('f4'), (s['y1']-f.y[k]).astype('f4'), z[k], np.asarray(f.return_number)[k], np.asarray(f.number_of_returns)[k], cell[k], hag[k]))
+    P = {n: np.concatenate(v) for n, v in zip(('x', 'y', 'z', 'rn', 'nr', 'cell', 'hag'), zip(*P))}
+    high = (P['hag'] > 2) & (P['hag'] < 250); cell = P['cell'][high]
+    top = np.full(N*N, -np.inf, 'f4'); np.maximum.at(top, cell, P['z'][high]); top = top.reshape(N, N)
+    cnt = np.bincount(cell, minlength=N*N).reshape(N, N).astype('f4'); multi = np.bincount(cell[P['nr'][high] > 1], minlength=N*N).reshape(N, N).astype('f4'); del high, cell
     hgt = np.where(np.isfinite(top), top-g, 0).astype('f4')
     hgt = np.where(hgt > 0, hgt, ndi.grey_closing(hgt, 3))                       # fill pinholes between pulses
     mf = ndi.uniform_filter(multi, 5)/np.maximum(ndi.uniform_filter(cnt, 5), 1e-6)  # share of multi-return points around a cell
-    surf = np.where(hgt > 0, hgt+g, g).astype('f8'); u = np.arange(5)-2; one = np.ones(5)/5; surf -= 50
-    mean = ndi.uniform_filter(surf, 5); var = ndi.uniform_filter(surf*surf, 5)-mean**2
-    sx = ndi.correlate1d(ndi.correlate1d(surf, u/5, axis=1), one, axis=0); sy = ndi.correlate1d(ndi.correlate1d(surf, u/5, axis=0), one, axis=1)
-    flat = (ndi.minimum_filter(hgt, 5) > 2) & (var-(sx**2+sy**2)/2 < .2**2)      # 2.5 m neighbourhood is a plane
+    surf = np.where(hgt > 0, hgt+g, g).astype('f8'); u = np.arange(5)-2; one = np.ones(5)/5; surf -= 50; off = ndi.uniform_filter(surf*surf, 5); off -= ndi.uniform_filter(surf, 5)**2        # variance less what a tilted plane explains
+    for a, b in ((u/5, one), (one, u/5)): off -= ndi.correlate1d(ndi.correlate1d(surf, a, axis=1), b, axis=0)**2/2
+    flat = (ndi.minimum_filter(hgt, 5) > 2) & (off < .2**2); del surf, off, cnt, multi      # 2.5 m neighbourhood is a plane
     planar = ndi.binary_dilation(flat, np.ones((3, 3)), 2) & (hgt > 2)
     veg = (hgt > 2) & ~planar & (mf > .35)
-    s.update(x=x, y=y, z=z, c=c, rn=rn, nr=nr, cell=cell, hag=hag, g=g, hgt=hgt, mf=mf, planar=planar, veg=veg, top=top)
+    s.update(P, g=g, hgt=hgt, mf=mf, planar=planar, veg=veg, top=top)
     w = np.zeros((N, N), bool); k = int(M/R); n = int(SRC/R)
     w[k:k+n, k:k+n] = np.repeat(np.repeat(masks(src)[0][:-1, :-1], 2, 0), 2, 1)[::-1]; s['water'] = w
     return s
@@ -145,23 +149,34 @@ def contrast(geoms, s):
     for k, (i, j) in enumerate(SHIFTS): d = i*N+j; out[:, k] = (np.bincount(la, high[np.clip(a+d, 0, N*N-1)], n)/ca-np.bincount(lb, high[np.clip(b+d, 0, N*N-1)], n)/cb)[1:]
     return out
 
+def standing(geoms, s):
+    """Square metres where the scan has something standing in each shape, less those where it has not."""
+    lab = raster(list(geoms), np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); return np.bincount(lab, np.where((s['hgt'] > 2.2) & ~s['veg'], 1., -1.).ravel(), len(geoms)+1)[1:]*R*R
+
 def refine(t, L, s):
     """Swaps in the town's own outline where that fits the scan better, moves outlines onto the scan, cleans them. Rows keep their order and identity."""
     G = t.geometry.values.copy(); src = t.source.values.astype(object); area = shapely.area(G); whole = ~t.id.astype(str).str.contains('#').values
     if len(L):
         lg = L.geometry.values; i, j = shapely.STRtree(lg).query(G, 'intersects'); I = shapely.area(shapely.intersection(G[i], lg[j])); u = I/(area[i]+shapely.area(lg[j])-I); k = (u > .45) & whole[i] & (src[i] == 'osm') & (u < .9999); m = pd.DataFrame(dict(i=i[k], j=j[k], u=u[k])).sort_values('u').drop_duplicates('i', keep='last')
-        a, b = contrast(G[m.i.values], s)[:, 24], contrast(lg[m.j.values], s)[:, 24]; k = b > a-.02; i, j = m.i.values[k], m.j.values[k]; G[i] = lg[j]; src[i] = L.source.values[j]
+        eats = np.bincount(j, (I > .3*area[i]) & (area[i] > 25), len(lg)); m = m[(eats[m.j.values] <= 1) | (m.u.values > .85)]      # a town outline round several mapped buildings is not theirs
+        a, b = contrast(G[m.i.values], s)[:, 24], contrast(lg[m.j.values], s)[:, 24]; g, l = G[m.i.values], lg[m.j.values]
+        lost = standing(shapely.difference(g, l), s)-standing(shapely.difference(l, g), s); k = (b > a-.02) & (lost < np.maximum(20, .02*shapely.area(g))); i, j = m.i.values[k], m.j.values[k]; G[i] = lg[j]; src[i] = L.source.values[j]
         print('outlines from the town instead of OSM:', len(i), f'({a[k].mean() if k.any() else 0:.2f} -> {b[k].mean() if k.any() else 0:.2f} contrast with the scan)')
         for c in ('name', 'floors', 'height', 'cls', 'built'): v, w = t[c].values.astype(object), L[c].values.astype(object); q = m.i.values; new = w[m.j.values]; k = pd.isna(v[q]) & ~pd.isna(new); v[q[k]] = new[k]; t[c] = pd.to_numeric(v) if c in ('floors', 'height', 'built') else v
+    far = pd.read_parquet(WORK/'vec/osm_moved.parquet').set_index('id') if (WORK/'vec/osm_moved.parquet').exists() else None          # outlines of the towns came moved onto the scan: long moves can be wrong
+    if far is not None and len(G):
+        m = far.reindex(t.id.astype(str).str.split('#').str[0]); q = np.flatnonzero((np.hypot(m.dx, m.dy).values > 3) & (src == 'osm'))
+        if len(q): back = np.array([shapely.affinity.translate(G[k], -m.dx.values[k], -m.dy.values[k]) for k in q], object); k = contrast(back, s).max(1) > contrast(G[q], s).max(1)+.08; G[q[k]] = back[k]; print('long moves undone:', int(k.sum()), 'of', len(q))
     c = contrast(G, s); fee = np.array([.035*np.hypot(i, j)*(1 if (i, j) != (0, 0) else 0)+(.05 if (i, j) != (0, 0) else 0) for i, j in SHIFTS]); k = (c-fee).argmax(1); k = np.where((shapely.area(G) < 1500) & (src != 'scan'), k, 24); d = np.array(SHIFTS)[k]*R
     G = shapely.transform(G, lambda x: x) if not len(G) else np.array([shapely.affinity.translate(g, x, -y) if x or y else g for g, (y, x) in zip(G, d)], object); print('outlines moved onto the scan:', int((d != 0).any(1).sum()), 'of', len(G), f'contrast {c[:, 24].mean():.3f} -> {c[np.arange(len(k)), k].mean():.3f}' if len(k) else '')
     G = np.array([tidy(g) if g.area > 8 else g for g in G], object); order = np.lexsort((-shapely.area(G), np.isin(src, ['osm', 'scan']))); H = share_walls(list(G[order])); out = G.copy(); out[order] = H
+    A, B = shapely.area(G), shapely.area(out); k = (B < .5*A) & (2*B/np.maximum(shapely.length(out), 1) < 1.6); out[k] = Polygon()                     # the thin rest of an outline that another one covers
     t = t.assign(source=src); t['geometry'] = gpd.GeoSeries(list(out), index=t.index, crs=t.crs); return t[~t.geometry.is_empty & (t.area > 6)].reset_index(drop=True)
 
 HALF = dict(motorway=5.5, trunk=7., primary=7., secondary=6., tertiary=5.5, residential=4.2, unclassified=4.2, living_street=3.5)          # half a carriageway
 def cleared(t, box, s):
     """No building stands on a street: what the scan alone found there is a ramp or a deck and goes; a mapped building gives the street up, and if it really spans it, that part floats (`base`: metres from the ground to its underside)."""
-    r = read('osm_roads', box); near = r[r.is_bridge.fillna(False).astype(bool) & r['class'].isin(HALF)].geometry.values; r = r[r['class'].isin(HALF) & ~r.is_bridge.fillna(False).astype(bool) & ~r.is_tunnel.fillna(False).astype(bool) & ~(r.is_link & (r['class'] == 'residential')) & (r.level.fillna(0) == 0)]
+    r = read('osm_roads', box); near = r[(r.is_bridge.fillna(False).astype(bool) | (r.level.fillna(0) > 0)) & r['class'].isin(HALF)].geometry.values; r = r[r['class'].isin(HALF) & ~r.is_bridge.fillna(False).astype(bool) & ~r.is_tunnel.fillna(False).astype(bool) & ~(r.is_link & (r['class'] == 'residential')) & (r.level.fillna(0) == 0)]
     G = t.geometry.values.copy(); i, j = shapely.STRtree(r.geometry.values).query(shapely.buffer(G, -1.5, join_style='mitre'), 'intersects'); L = shapely.length(shapely.intersection(shapely.buffer(G[i], -1.5, join_style='mitre'), r.geometry.values[j])); k = L > 5; i, j = i[k], j[k]; drop, more = [], []; decks = shapely.STRtree(near)
     for b in np.unique(i):
         g, row = G[b], t.iloc[b]; road = r.iloc[j[i == b]]; C = shapely.union_all([x.buffer(HALF[c]+.8, cap_style='flat') for x, c in zip(road.geometry, road['class'])]).intersection(g); y0, y1 = [int((s['y1']-v)/R) for v in (g.bounds[3], g.bounds[1])]; x0, x1 = [int((v-s['x0'])/R) for v in (g.bounds[0], g.bounds[2])]
@@ -176,6 +191,7 @@ def cleared(t, box, s):
         if over > .5: more += [row.to_dict() | dict(geometry=q, base=4.7, lid=True) for q in polys(C) if q.area > 25]
         if left: G[b] = left[0]
         else: drop.append(b)
+    a, c = shapely.STRtree(near).query(G, 'intersects'); drop = sorted({*drop, *a[(shapely.length(shapely.intersection(G[a], near[c])) > 5) & (t.source.values[a] == 'scan')]})           # a piece of a road bridge
     if len(i): print('on a street:', len(np.unique(i)), 'dropped', len(drop), 'spanning', sum('lid' in x for x in more), 'further parts', sum('lid' not in x for x in more))
     t = t.assign(lid=False); t['geometry'] = gpd.GeoSeries(list(G), index=t.index, crs=t.crs); t = t.drop(index=t.index[drop])
     return gpd.GeoDataFrame(pd.concat([t, gpd.GeoDataFrame(more, geometry='geometry', crs=t.crs)], ignore_index=True) if more else t, geometry='geometry', crs=t.crs).reset_index(drop=True)

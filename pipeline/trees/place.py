@@ -17,6 +17,7 @@ KERB, STRIP, NEAR_KERB, GAP, MIN = .55, .8, 3.0, 3.0, 1.6
 FAR, FAR_CITY = 2.0, 3.6
 # open ground (grass, yards) costs a street tree this many metres more than the strip by the kerb, and concrete by the kerb this many more than grass there
 OPEN, PIT = 1.5, 1.5
+TALL = 30.        # m; the treetop decks of the canyon parks are up to 20 m high
 TRUNK = .4        # room for half a trunk beside a way
 M, RES = 30, .25  # margin and cell of the raster of forbidden ground
 
@@ -32,11 +33,11 @@ class Land:
         names = load('osm_names'); doors = names[names.kind.astype(str).str.startswith('entrance')]
         play = load('osm_land_use'); play = play[play['class'].isin(['pitch', 'track', 'tee', 'green', 'bunker', 'fairway']) & play.geom_type.str.contains('Polygon')]
         water = load('osm_water'); pond = water[~water['class'].isin(['ocean', 'bay', 'strait']) & water.geom_type.str.contains('Polygon') & (pd.to_numeric(water.level, errors='coerce').fillna(0) >= 0)]
-        fp = buildings(src); s.walls = shapely.STRtree(shapely.get_parts(np.asarray(fp.geometry.values, object)))
+        fp = buildings(src); marks = outline(); s.walls = shapely.STRtree(shapely.get_parts(np.asarray(fp.geometry.values, object))); s.decks = shapely.STRtree([g for g in shapely.get_parts(marks.intersection(box)) if g.area > 0])
         buf = lambda g, d: shapely.buffer(np.asarray(getattr(g, 'geometry', g).values if hasattr(g, 'columns') else g, object), d, quad_segs=3)
         near = W.closed.buffer(1.5, quad_segs=3)
         no = [W.closed.buffer(KERB, quad_segs=4), *buf([W.lanes, W.service, W.path, W.bike, W.gravel, W.board, W.trail, W.side, W.track], TRUNK), *[l.buffer(w+TRUNK) for l, w in W.steps],
-              W.paved.difference(near).buffer(.2, quad_segs=2), *buf(rail, 2.6), *buf(load('city_railways'), 2.6), *buf(fp, .5), outline().buffer(.5), low(src).buffer(.5),
+              W.paved.difference(near).buffer(.2, quad_segs=2), *buf(rail, 2.6), *buf(load('city_railways'), 2.6), *buf(fp, .5), marks.buffer(.5), low(src).buffer(.5),
               *shapely.buffer(bridge.geometry.values, deck_half.to_numpy(float)), *buf(el, 4), *buf(pier[pier.geom_type.str.contains('Polygon')], .3), *buf(pier[pier.geom_type.str.contains('Line')], 1.8),
               *buf(cross, 3), *buf(doors, 1.5), *buf(pond, .3), *buf(play, -.4)]
         N = round((SRC+2*M)/RES); s.T = from_origin(s.e0-M, s.n0+SRC+M, RES, RES)
@@ -111,4 +112,9 @@ def place(land, t):
     if len(P) and len(land.walls):
         i, d = land.walls.query_nearest(shapely.points(P), all_matches=False, return_distance=True); gap = np.full(len(P), 99.); gap[i[0]] = d
         t['room'] = np.maximum(gap+.5, np.minimum(.42*t.radius, 3)); t['radius'] = np.minimum(t.radius, t.room); t['height'] = np.where(t.city, t.height, np.minimum(t.height, 6+6*gap))
+    # nor through a landmark's deck: a small tree beside one keeps its crown off it, a tall conifer carries it above (pack.py)
+    t['deck'] = 99.
+    if len(P) and len(land.decks):
+        i, d = land.decks.query_nearest(shapely.points(P), max_distance=15, all_matches=False, return_distance=True); t.loc[i[0], 'deck'] = d
+        low_ = (t.deck < t.radius) & (t.height < TALL); t.loc[low_, 'radius'] = np.maximum(t.deck[low_], .8); t.loc[low_, 'room'] = t.radius[low_]
     return t, lost

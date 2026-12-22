@@ -115,7 +115,8 @@ export function windowBar(p: Plan) {
   })
 }
 export function plants(p: Plan, n: number) { for (let i = 0, t = 0; i < n && t < 14; t++) { const side = pick(p.r, ['L', 'R', 'B', 'F'] as const), [a, b] = p.stretch(side, .45), end = p.r() < .5; if (b - a > .45 && p.wall(side, end ? a + .23 : b - .23, .42, .42, () => F.plant(p.m, p.r, 1.1 + p.r() * .7, pick(p.r, [0xe4e0d6, 0x2f3032, 0xb0693f, 0x55685f])))) i++ } }
-export function art(p: Plan, side: Side, a: number, b: number, y = 1.35) { const { r } = p; for (let s = a + .3; s < b - .4;) { const w = .4 + r() * .7, h = Math.min(w * (.7 + r() * .7), p.H - y - .3); if (s + w > b || h < .25) break; p.hang(side, s + w / 2, () => F.picture(p.m, r, w, h, y + (r() - .5) * .1), w); s += w + .3 + r() * .8 } }
+const flat = (p: Plan, side: Side, s: number, w: number) => { const [x, d] = p.spot(side, s, .04), a = side === 'L' || side === 'R'; return p.free(x, d, a ? .04 : w, a ? w : .04) } // is this piece of wall still bare?
+export function art(p: Plan, side: Side, a: number, b: number, y = 1.35) { const { r } = p; for (let s = a + .3; s < b - .4;) { const w = .4 + r() * .7, h = Math.min(w * (.7 + r() * .7), p.H - y - .3); if (s + w > b || h < .25) break; if (flat(p, side, s + w / 2, w)) p.hang(side, s + w / 2, () => F.picture(p.m, r, w, h, y + (r() - .5) * .1), w); s += w + .3 + r() * .8 } }
 /** A closed door further in: to the washrooms, the staff or the way out. */
 export function backDoor(p: Plan, word = 'WASHROOMS', exit = false) { const { m, l } = p, e = p.right ? p.W - .62 : .62; for (const [side, s] of [['B', e], ['B', p.W - e], [p.near, p.D - .65]] as [Side, number][]) if (p.wall(side, s, .95, .7, () => { }, 0, 0)) { p.hang(side, s, () => F.door(m, .86, 2.05, tone(l.trim, .92), l.trim, p.words[exit ? 'EXIT' : word], exit)); return } }
 /** Rug, sofa, low table: 2.6 m along a wall, 2.3 m into the room. */

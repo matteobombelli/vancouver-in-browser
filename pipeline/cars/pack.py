@@ -2,7 +2,7 @@
 Real ones are fitted to the LiDAR returns 0.3-4 m above streets, lanes, surface car parks and driveways. Nothing stands in traffic:
 a car seen at a kerb is snapped to it and aligned; one seen in a travel lane (or anywhere nobody may park) goes to a free kerb space
 nearby or is dropped. Kerb spaces, lane garage pads, driveways and the bays of car parks (bays.py) that the scan found empty are filled to a
-plausible share (flag INVENTED), seeded from position. Run it after pipeline.yards.pack, which draws the driveways. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
+plausible share (flag INVENTED), seeded from position. Run it after pipeline.yards.pack, which draws the driveways, and pipeline.ground.paint, which knows what is paved. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
 import sys, json, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
@@ -16,6 +16,8 @@ from pipeline.common.grid import WORK, OUT, SRC, parse
 from pipeline.streets import pack as streets
 from pipeline.streets.pack import HALF, U, Ground, Lift, vectors, polygons, centre_lines, junctions, zones, cross_sections
 from pipeline.streets.ways import LANE_HALF, of
+from pipeline.ground.paint import C
+from PIL import Image
 from pipeline.furniture.towns import lane_lines, records as with_towns
 from pipeline.cars.bays import bays, lots, share
 from pipeline.trees.read import standing
@@ -38,6 +40,8 @@ REC = np.dtype([('x', '<u2'), ('z', '<u2'), ('y', '<u2'), ('hp', '<u2'), ('pitch
 FULL = {'': .45/.88, 'CNV': .4, 'ubc': .3, 'DNV': .2, 'DWV': .2, 'nv': .2, 'ri': .2}      # how much of a quiet street's kerb is taken; in the suburbs cars stand on driveways
 CANON = np.array([.917, .399])   # which way along a kerb counts up (bearing 66: far from both street grids and their normals)
 EMPTY = shapely.Polygon()
+HARD = 'lot asphalt lane plaza deck drive apron pier gravel white yellow'.split()      # classes of pipeline.ground.paint that cars stand on
+GRID = np.array([[u, v] for u in np.linspace(0, 1, 9) for v in np.linspace(0, 1, 5)])
 
 def unit(v): return v/np.maximum(np.linalg.norm(v), 1e-9)
 def left(d): return np.array([-d[1], d[0]])
@@ -68,6 +72,8 @@ class Tile:
         s.lane_lines = lane_lines(load); s.lanes = W.lanes; service = r[r['class'].eq('service')]
         f = WORK/f'yards/{src}_ground.parquet'; y = gpd.read_parquet(f) if f.exists() else None; s.drives = [] if y is None else [p for g in y.geometry[y.kind.eq('drive')] for p in polygons(g)]
         s.drive = U([W.service, *s.drives])
+        s.hard = U([closed, W.lanes, W.apron, W.drive, W.plaza, s.drive, *lots(load)[0]]).buffer(.05); shapely.prepare(s.hard)      # where a car may stand off the street, as the map has it
+        f, *old = WORK/f'G3/class/{src}.png', WORK/f'ways/{src}.parquet', f; s.painted = np.isin(np.asarray(Image.open(f)), [C[k] for k in HARD]) if f.exists() and f.stat().st_mtime > max(o.stat().st_mtime for o in old if o.exists()) else None
         s.lines = centre_lines(r)
         J = junctions(s.lines); Z = zones(s.lines, J); cross_sections(s.lines, closed, union(Z))
         s.J = J; s.jt = cKDTree(shapely.get_coordinates([c for c, _, _ in J])) if J else None
@@ -123,6 +129,13 @@ class Tile:
         obs = np.vstack([trees, *poles]); s.obs = obs[(np.abs(obs-[s.e0+750, s.n0+750]) < 850).all(1)]
         s.obst = shapely.STRtree(shapely.points(s.obs))
         for g in (s.closed, s.walk, s.cross, s.lots, s.lanes, s.region, s.keep, s.travel, s.water, s.bridge, s.jbox): shapely.prepare(g)
+
+    def paved(s, box):
+        """Does a car (its footprint) stand wholly on ground made for cars? pipeline.ground.paint knows best, it also sees what no map has; 2 of 45 points may be off, its pixels are 0.25 m.
+        Beyond the tile, and where the picture is missing or older than the roads, the map has to do."""
+        a, b, _, d = shapely.get_coordinates(box)[:4]; q = a+GRID[:, :1]*(b-a)+GRID[:, 1:]*(d-a); i, j = np.floor([s.n0+SRC-q[:, 1], q[:, 0]-s.e0]*np.array(4)).astype(int)
+        if s.painted is None or min(i.min(), j.min()) < 0 or max(i.max(), j.max()) >= len(s.painted): return bool(s.hard.contains(box))
+        return s.painted[i, j].sum() >= 43
 
     def ground(s, xy):
         """What the terrain draws under xy, also a little outside the tile."""
@@ -524,9 +537,9 @@ def motorcycles(t, kerb, placed):
             placed.take(dict(kind='motorcycle', L=L, H=H, W=W, flags=INVENTED, pts=0, inten=-1), c, nose, 'kerb', .15)
 
 def blocked(t, box):
-    """Off the street: not on the carriageway, a crosswalk or the pavement, not in a building, the sea, a tree or under a bridge."""
+    """Off the street: not on the carriageway, a crosswalk or the sidewalk, not on a lawn, in a building, the sea, a tree or under a bridge."""
     small = box.buffer(-.15, join_style='mitre')
-    return t.closed.intersects(small) or t.step.intersects(box.buffer(.05)) or (not t.lots.contains(small) and t.walk.intersects(small)) or t.water.intersects(box) or t.bridge.intersects(box) \
+    return not t.paved(box) or t.closed.intersects(small) or t.step.intersects(box.buffer(.05)) or (not t.lots.contains(small) and t.walk.intersects(small)) or t.water.intersects(box) or t.bridge.intersects(box) \
         or len(t.fpt.query(box, predicate='dwithin', distance=.15)) > 0 or len(t.obst.query(box, predicate='dwithin', distance=.3)) > 0
 
 def beside_lane(t, tree, p):
@@ -547,16 +560,16 @@ def off_street(t, found, placed):
         else:
             b = beside_lane(t, tree, c)
             if b and abs(b[2]) < LANE_HALF+.3:
-                q, v, off = b; u = v if v@d >= 0 else -v; side = 1 if off >= 0 else -1; edge = q+left(v)*side*(LANE_HALF-W/2-.05)
-                tries = [('lane', edge+v*s, u) for s in (0, .8, -.8, 1.6, -1.6, 3, -3)]
-                tries += [('lane', q-left(v)*side*(LANE_HALF-W/2-.05)+v*s, u) for s in (0, 1.5, -1.5)]
+                q, v, off = b; u = v if v@d >= 0 else -v; side = 1 if off >= 0 else -1; edge = lambda way, less=0: q+left(v)*way*(LANE_HALF-less-W/2-.05)
+                tries = [('lane', edge(side, less)+v*s, u) for less in (0, .5, 1) for s in (0, .8, -.8, 1.6, -1.6, 3, -3)]      # the towns' lanes are often narrower
+                tries += [('lane', edge(-side)+v*s, u) for s in (0, 1.5, -1.5)]
             else: tries = [('drive', c+s, d) for s in nudges(d)]
         for place, p, u in tries:
             if blocked(t, footprint(p, u, L, W)): continue
             if placed.take(car, p, u, place, .15): break
 
 def nudges(d):
-    n = left(d); return [np.zeros(2), *(a*s for s in (.35, .7) for a in (d, -d, n, -n))]
+    n = left(d); return [np.zeros(2), *(a*s for s in (.35, .7, 1.1, 1.5) for a in (d, -d, n, -n))]
 
 def pads(t, placed, returns):
     """Garage pads and driveways off the lanes of residential blocks: a car on about one in four of those the scan saw open."""

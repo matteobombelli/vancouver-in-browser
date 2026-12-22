@@ -7,7 +7,11 @@ const PARS = /* glsl */`
 flat varying vec4 vFace; // start along u, width (0 = too small for windows), top, pavement on the building's highest side (metres above its base)
 flat varying vec2 vPave; // the pavement at this wall's two ends
 flat varying vec4 vKind; // is-wall, seed, floor height (0 = unknown), style
+#ifdef FAR
+#define vEave vFace.zzzz // far levels and boxes have walls that end level
+#else
 flat varying vec4 vEave; // height of the wall's top at its left end and its right end, where along it the highest point is
+#endif
 flat varying vec2 vAlong; // world x,z of the direction u runs in: cross(up, wall normal)
 float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 // fraction of the pixel [x-w/2, x+w/2] inside [a, b]
@@ -20,7 +24,11 @@ float pulse(float x, float w, float P, float a, float b) {
   return mix(c, (b - a) / P, smoothstep(.18, .42, w / P));
 }
 /** top of the wall at x metres along it: straight from each end to the highest point */
+#ifdef FAR
+#define roofAt(x) vFace.z
+#else
 float roofAt(float x) { return x < vEave.z ? mix(vEave.x, vFace.z, clamp(x / max(vEave.z, .01), 0., 1.)) : mix(vFace.z, vEave.y, clamp((x - vEave.z) / max(vFace.y - vEave.z, .01), 0., 1.)); }
+#endif
 float noise(vec2 p) {
   vec2 i = floor(p), t = fract(p); t = t * t * (3. - 2. * t);
   return mix(mix(hash(vec3(i, 1.)), hash(vec3(i + vec2(1, 0), 1.)), t.x), mix(hash(vec3(i + vec2(0, 1), 1.)), hash(vec3(i + 1., 1.)), t.x), t.y);
@@ -125,7 +133,11 @@ if (vKind.x < .5) {
   if (look > 99) { type = style == 5 ? (top < 11. ? 1 : 2) : style == 2 ? 2 : 0; age = style == 5 ? 1 + int(r3 * 5.99) : style == 4 ? 1 : style == 3 ? 3 + int(r2 * 2.) : 5; }
   bool house = style == 5 && type == 1;
   float roof = roofAt(x), eave = min(vEave.x, vEave.y); // top of the wall here; where a gable starts
+#ifdef FAR
+  const bool gable = false;
+#else
   bool gable = top - eave > .9;
+#endif
 
   vec3 wall = base, frame = vec3(.09), glass = vec3(.03, .045, .06), trim = base;
   // win = x0, x1 (share of bay), y0, y1 (m); D = how far the glass sits back; panes = lights side by side
@@ -262,7 +274,7 @@ if (vKind.x < .5) {
   if (v > split) col = wall2;
   if (v < footTop) col = footCol;
 #ifndef FAR
-  float near = style == 1 ? 0. : 1. - smoothstep(.07, .15, px), dirty = 1. - smoothstep(.12, .3, px); // each picture ends where its pattern gets finer than two pixels
+  float near = style == 1 ? 0. : 1. - smoothstep(.07, .15, px), dirty = style == 1 ? 0. : 1. - smoothstep(.1, .22, px); // each picture ends where its pattern gets finer than two pixels
   if (dirty > 0. && cx * cy * upper < .99) { // not all window
     vec2 blot = vec2(.5);
     if (near > 0.) {
@@ -344,9 +356,9 @@ if (vKind.x < .5) {
   if (glazed) {
     bool cased = casing > 0. && !gf, stone = style == 4 && !gf;
 #ifndef FAR
-    if ((cased || stone || (style == 3 && !gf && age < 6)) && upper > 0. && px < .45) { // boards round the opening, lintel, sill and its shadow
+    if ((cased || stone || (style == 3 && !gf && age < 6)) && upper > 0. && px < .26) { // boards round the opening, lintel, sill and its shadow
       float side = cased ? casing : r1 < .5 ? .1 : 0., head = cased ? casing * (age == 1 ? 1.5 : 1.) : r1 < .5 && stone ? .22 : 0., ledge = cased ? .055 : style == 3 ? .06 : .1, P = one ? 1e3 : fh;
-      float all = pulse(X, wx, B, max(a.x - (cased ? side : 0.), 0.), min(b.x + (cased ? side : 0.), B)) * inside * upper, wide = pulse(X, wx, B, max(a.x - side - .04, 0.), min(b.x + side + .04, B)) * inside * upper;
+      float all = pulse(X, wx, B, max(a.x - (cased ? side : 0.), 0.), min(b.x + (cased ? side : 0.), B)) * inside * upper, wide = pulse(X, wx, B, max(a.x - side - .04, 0.), min(b.x + side + .04, B)) * inside * upper, ease = 1. - smoothstep(.13, .26, px); all *= ease; wide *= ease;
       float up = cased ? all * pulse(vu, wy, P, a.y, b.y) : 0., over = head > 0. ? wide * pulse(vu, wy, P, b.y, min(b.y + head, H)) : 0., sill = wide * pulse(vu, wy, P, max(a.y - ledge, 0.), a.y);
       col *= 1. - .45 * wide * pulse(vu, wy, P, max(a.y - ledge - .09, 0.), max(a.y - ledge, 0.)) * mix(.4, 1., sunOn);
       col = mix(col, trim, min(up + over, 1.)); col = mix(col, trim * 1.12, sill); board = max(board, min(up + over + sill, 1.));
@@ -499,9 +511,13 @@ export function facadeMaterial(far = false) {
   mat.defines = { ...mat.defines, USE_UV: '', ...(far && { FAR: '' }) }
   mat.onBeforeCompile = s => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 _facade, _face, _eave;\nattribute vec2 _ground;\nflat varying vec4 vFace, vKind, vEave;\nflat varying vec2 vAlong, vPave;')
+      .replace('#include <common>', '#include <common>\nattribute vec4 _facade, _face;\n#ifdef FAR\nvec4 vEave;\n#else\nattribute vec4 _eave; flat varying vec4 vEave;\n#endif\nattribute vec2 _ground;\nflat varying vec4 vFace, vKind;\nflat varying vec2 vAlong, vPave;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-vFace = _face * .01; vEave = _eave.x + _eave.y > 0. ? _eave / 255. * vFace.zzyz : vec4(vFace.zzz, 0.); /* no attribute (far and older tiles): flat along the top */ vPave = _ground * .01; vKind = vec4(_facade.xz, _facade.w * .025, _facade.y);
+vFace = _face * .01;
+#ifndef FAR
+vEave = _eave.x + _eave.y > 0. ? _eave / 255. * vFace.zzyz : vec4(vFace.zzz, 0.); /* no attribute (older tiles): flat along the top */
+#endif
+ vPave = _ground * .01; vKind = vec4(_facade.xz, _facade.w * .025, _facade.y);
 { vec3 n = mat3(modelMatrix) * normal; vAlong = vec2(n.z, -n.x) / max(length(n.xz), 1e-4); }`)
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\n' + PARS)

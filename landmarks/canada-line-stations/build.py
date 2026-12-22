@@ -1,7 +1,7 @@
 """The Canada Line stations of Richmond and Sea Island (YVR's own is in yvr-terminal/station.py): platforms, roofs on ribs, glass halls. Roof outlines and heights read off the scan; Capstan opened after it and is drawn after its neighbours.
 usage: .venv/bin/python landmarks/canada-line-stations/build.py [slug ...]   -> one landmark a station (landmark.json in landmarks/<slug>)"""
-import sys, pathlib, numpy as np; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); from kit import *
-MATS = [('glass', .12, .35, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .8, 0, None), ('oak', .7, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('glass', .12, .35, (.24, .2, .14))]; HALL = 8
+import sys, pathlib, numpy as np, shapely.ops; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); from kit import *
+MATS = [('glass', .12, .35, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .8, 0, None), ('oak', .7, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('sidewalk', .92, 0, None), ('paint', .8, 0, None), ('hall', .12, .35, (.24, .2, .14))]; HALL = 8
 CONC, EDGE, FRAME, GLASS, WHITE, WOOD = (170, 167, 159), (186, 183, 175), (146, 152, 156), (66, 86, 92), (222, 224, 223), (202, 158, 104)
 quad = lambda m, A, t0, t1, v0, v1, z, col, mat, up=1: m.quad(A(t0, v0, z), A(t1, v0, z), A(t1, v1, z), A(t0, v1, z), col, mat, (0, 0, up))
 rect = lambda A, t0, t1, v0, v1: shapely.Polygon([A(t0, v0), A(t1, v0), A(t1, v1), A(t0, v1)])
@@ -64,12 +64,21 @@ def templeton(m):
     for v, e in (((-8.6, -4.2), (0, 1)), ((4.2, 8.6), (1, 0))): plat(m, A, 0, L, *v, zp, e); [m.tube(A(t, np.mean(v)+w, zp), A(t, np.mean(v)+w, 7.8 if t < 24 else 11.4), .16, .16, WHITE, 'steel', 8) for t in np.arange(4, L-2, 7) for w in (-1.2, 1.2)]
     for (a, b, c, d) in ((26, 40, -20, -9.2), (17, 30, 11, 22)): hall(m, A, a, b, c, d, 10.4)
     for t in np.arange(30, 46, 7.): [m.tube(A(t, v, 2.2), A(t, v, 13), .2, .2, WHITE, 'steel', 8) for v in (-12, 12)]
+    for p, q, z in (((489372, 5449353), (489371, 5449358.5), 8.2), ((489361, 5449350.5), (489359.5, 5449356.5), 8.2), ((489349, 5449348), (489347.5, 5449354.5), 9.2)): [m.tube((*c, ground(*c)-.3), (*c, z), .16, .16, WHITE, 'steel', 8) for c in (p, q)]
     [quad(m, A, t, t+3, v-.1, v+.1, 7.7 if t < 20 else 12.8 if t > 26 else 9.6, (255, 248, 236), 'lamp', -1) for t in range(3, 44, 6) for v in (-6.4, 6.4)]
 def seaisland(m):
     L, A = along((488456.5, 5448928.4), (488517.5, 5448927.6)); h = lambda t, v=0: 14.85-(4.6 if t > L/2 else 3.6)*abs(2*t/L-1)**2.2; w = lambda t: 6.6*(1-abs(2*t/L-1)**2.6*.86); surf(m, lambda u, v: (*A(L*u, (2*v-1)*w(L*u)), h(L*u)), 18, 2, .32); zp = 3.3
     plat(m, A, 6, L-4, -3.6, 3.6, zp, (1, 1)); [ribs(m, A, [t], -w(t), w(t), (0,), zp, h, False) for t in np.arange(8, L-5, 6.2)]; [quad(m, A, t, t+3, -.1, .1, h(t+1.5)-.8, (255, 248, 236), 'lamp', -1) for t in np.arange(10, L-9, 6.2)]; L2, B = along((488450.5, 5448928.5), (488458, 5448928.4)); hall(m, B, -6, 7, -5.6, 5.6, 6.9); block(m, rect(B, -6.6, 7.4, -6.2, 6.2), 6.9, 7.4, wall=WHITE, para=.2); [quad(m, A, t, t+2.2, -.3, .3, zp+.45, (150, 112, 74), 'oak') for t in (14, 26, 40)]
 ALL = {'bridgeport-station': (bridgeport, 'Bridgeport Station', 490814, 5449199), 'capstan-station': (capstan, 'Capstan Station', 490420, 5448532), 'aberdeen-station': (aberdeen, 'Aberdeen Station', 490067, 5447912), 'lansdowne-station': (lansdowne, 'Lansdowne Station', 490054, 5446891), 'brighouse-station': (brighouse, 'Richmond-Brighouse Station', 490067, 5446157), 'templeton-station': (templeton, 'Templeton Station', 489336, 5449333), 'sea-island-centre-station': (seaisland, 'Sea Island Centre Station', 488487, 5448928)}
+def viaduct(slug):
+    """Plans of the raised track nearer to this station than to any other, so that the building step does not take it for long narrow houses."""
+    import geopandas as gpd; r = gpd.read_parquet(ROOT/'data/work/vec/osm_rail.parquet').cx[486500:491520, 5445900:5450950]; r = r[(r['class'] == 'subway') & r.is_bridge.astype(str).eq('True')]; P = np.array([v[2:] for v in ALL.values()]); own = list(ALL).index(slug); out = []
+    for l in (p for g in r.geometry for p in shapely.get_parts(shapely.force_2d(g))):
+        for a in np.arange(0, l.length, 60.):
+            s = shapely.ops.substring(l, a, min(a+60, l.length)); c = np.array(s.centroid.coords[0])
+            if s.length > 2 and np.hypot(*(P-c).T).argmin() == own: out.append([[round(x, 1), round(y, 1)] for x, y in s.buffer(4.6, cap_style='flat').simplify(.5).exterior.coords[:-1]])
+    return out
 for slug, (f, name, e, n) in ALL.items():
     if sys.argv[1:] and slug not in sys.argv[1:]: continue
     m = Mesh(*MATS); f(m); smooth(m, 35, ('membrane', 'oak'), roofs=True); (ROOT/'landmarks'/slug).mkdir(exist_ok=True)
-    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']; card(slug, name, e, n, 70, out, covers=plan(m)); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')
+    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']; card(slug, name, e, n, 70, out, covers=plan(m)+viaduct(slug)); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')

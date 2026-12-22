@@ -1,17 +1,18 @@
-"""Building faces -> what the viewer draws. Run by build.py. Distances are from the camera:
+"""Building faces -> what the viewer draws, once the ground is drawn (retaining.level). usage: python -m pipeline.buildings.pack 490500_5458500. Distances are from the camera:
 to 900 m    0/<leaf>.glb   the real roofs of everything
 beyond it   houses (under 400 m2 and 14 m) are only ever boxes: b/<tile>.bin, 20 bytes each, drawn as instances with a hipped roof, then flat, gone at about 3.5 km when they are a pixel or two
             everything else: 1/<tile>.glb blocks true to 0.6 m, from 2.2 km 2/<tile>.glb blocks true to 2 m, from 5 km a box again: k/<tile>.bin, joined to far/<6 km block>.bin by skyline()
 Records are sorted by size, so that the viewer draws only the first so many of a file; REC is their layout (viewer/src/layers-lib/boxes.ts reads it).
 _FACE (int16, cm): where the wall starts along u, its width (0 = too small for windows), its top, and `high`. _GROUND (int16, cm): the pavement at the wall's left and right end.
 _EAVE (uint8, level 0 only): top of the wall at its left and at its right end, 255 = as high as its top; how far along the highest point is, 255 = the whole width. All 0 = flat along the top, or no simple gable.
-A sloped roof hangs out over the walls (built.pkl `eaves`): level 0 draws it whole, and the wall below it ends at the soffit; fascias, soffits and porches are a file of their own, trim/E_N.glb, near the camera only.
+A sloped roof hangs out over the walls (built.pkl `eaves`): level 0 draws it whole, and the wall below it ends at the soffit; fascias, soffits and porches are a file of their own, trim/E_N_.glb (a name of its own: boxes.ts knows a leaf by its file's name), near the camera only.
 All heights are above the building's base (the lowest ground around it); `high` is the pavement on the building's highest side: its floors are level, so they are counted from there."""
-import json, os, numpy as np, shapely
+import json, os, sys, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely
 from types import SimpleNamespace
-from pipeline.common.grid import OUT, LEAF, parse, leaves, corner
+from pipeline.common.grid import OUT, WORK, LEAF, parse, leaves, corner
 from pipeline.common.ground import height
 from pipeline.common import tiles
+from pipeline.common.landmarks import replaced, outline
 from pipeline.buildings.reconstruct import prism
 from pipeline.buildings import porch
 TRIM = 300                               # metres from a 500 m leaf at which its fascias, soffits and porches appear
@@ -130,7 +131,7 @@ def run(src, buildings, fp, out=OUT/'buildings'):
     for n, items in L.items():
         if (m := mesh(items, n, 128)) is None: continue
         tiles.glb(out/'0'/f'{n}.glb', [m], n); kids.append(tiles.node(*span(m, n), 0, f'0/{n}.glb')); tris[0] += len(m['indices'])//3
-        if (m := mesh(trims(items), n, 128)): tiles.glb(out/'trim'/f'{n}.glb', [m], n); trim.append(tiles.within(tiles.node(*span(m, n), 0, f'trim/{n}.glb'), TRIM)); extra += len(m['indices'])//3
+        if (m := mesh(trims(items), n, 128)): tiles.glb(out/'trim'/f'{n}_.glb', [m], n); trim.append(tiles.within(tiles.node(*span(m, n), 0, f'trim/{n}_.glb'), TRIM)); extra += len(m['indices'])//3
     for sub, items in ('b', houses), ('k', sky):
         if items: (out/sub).mkdir(parents=True, exist_ok=True); (out/sub/f'{src}.bin').write_bytes(boxes(items, src).tobytes())
     if not kids: return None, high
@@ -151,3 +152,28 @@ def skyline(out, block):
     (out/'far').mkdir(exist_ok=True); n = {}
     for name, rs in B.items(): r = np.concatenate(rs); r = r[np.argsort(-r['size'].astype(int), kind='stable')]; n[name] = len(r); t = out/'far'/f'.{name}.{os.getpid()}'; t.write_bytes(r.tobytes()); os.replace(t, out/'far'/f'{name}.bin')
     t = out/f'.index.{os.getpid()}'; t.write_text(json.dumps({'block': block, 'far': n, 'tiles': {f.stem: f.stat().st_size//REC.itemsize for f in sorted((out/'b').glob('*.bin'))}}, separators=(',', ':'))); os.replace(t, out/'index.json')
+
+def landmark_bids(fp):
+    """Buildings a hand-made landmark stands in for: listed by id, or mostly inside the listed outlines (other sources' copies)."""
+    ids, area = replaced(), outline()
+    beside = fp.source.eq('scan') & (fp.area < 400) & (fp.distance(area) < 3)          # masts and stairs of it that only the scan has
+    return set(fp.bid[fp.id.astype(str).isin(ids) | (fp.geometry.intersection(area).area > .6*fp.area) | beside])
+
+def main(src):
+    """Saved shapes (build.py) on the drawn ground (retaining.level) -> `high` in buildings.parquet, the porches, the tiles."""
+    d = WORK/'G5'; ground = WORK/'ground'/f'{src}.npz'; put = lambda t, name: (t.to_parquet(q := d/f'.tmp_{os.getpid()}'), os.replace(q, d/f'{src}_{name}.parquet'))
+    if not ground.exists(): sys.exit(f'{src}: the drawn ground is missing ({ground}); run streets.ways, streets.level and retaining.level first')
+    if ground.stat().st_mtime < (d/f'{src}_built.pkl').stat().st_mtime: print('NOTE: the drawn ground is older than these shapes')
+    b = pickle.load(open(d/f'{src}_built.pkl', 'rb')); fp = gpd.read_parquet(d/f'{src}_buildings.parquet'); style = {r.bid: r for r in pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').itertuples()}
+    for x in b: x['style'] = style.get(x['bid'])
+    gone = landmark_bids(fp); print('left to landmarks:', [n if isinstance(n, str) else i for i, n in zip(fp.bid, fp['name']) if i in gone]) if gone else None
+    b = [x for x in b if x['bid'] not in gone]; high = {}; print('buildings with no style row:', sum(x['style'] is None for x in b))
+    def write(tmp):
+        if not b: return None
+        n, h = run(src, b, fp.set_index('bid'), tmp); high.update(h); return n
+    tiles.publish('buildings', src, write); rows = [x['porch'][2] for x in b if 'porch' in x]; print('porches:', len(rows))
+    put(gpd.GeoDataFrame(rows, columns=['bid', 'geometry', 'floor', 'roof', 'foot', 'x', 'y', 'nx', 'ny', 'width'], geometry='geometry', crs=26910), 'porches')
+    # `high`: the pavement on the building's highest side, above `ground`; the level floors are counted from there (facade.ts, balconies, doors)
+    put(fp.assign(high=[high.get(k, 0.) for k in fp.bid]), 'buildings')
+
+if __name__ == '__main__': main(sys.argv[1])

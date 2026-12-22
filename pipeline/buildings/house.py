@@ -2,6 +2,8 @@
 slopes, level eaves and a level ridge. A building is cut along straight lines into parts with a roof of their own (porch, extension), then gets the dormers the scan shows.
 All in the building's own frame: u along its main walls, v across. A roof part (Part) is a box and planes z = a+bu+cv; its height is the lowest of its planes, the building's the highest of its parts."""
 import numpy as np, shapely
+from shapely.geometry.polygon import orient
+from pipeline.buildings.shape import polys
 from dataclasses import dataclass, field
 CAP = .5                                 # metres: an error beyond this is a tree or something else, and counts no more
 DORMER = 1.2
@@ -90,13 +92,16 @@ def robust(F, z, w, prior=None):
         r = z-(a[:, None]+p[:, None]*F)
     return a, p, (w*np.minimum(np.abs(r), CAP)).sum(1)/max(w.sum(), 1e-9)
 
-def best(poly, P, flat_ok=True):
-    """The roof shape that suits the points (u, v, z, weight) best. -> (error with penalty, parts, error)"""
+def best(poly, P, front=None):
+    """The roof shape that suits the points (u, v, z, weight) best. front: (axis, 1 if it faces upwards along it) of a strip before a wall: no roof that drains to the wall. -> (error with penalty, parts, error)"""
     R = rects(poly); S = shapes(poly, R); u, v, z, w = P.T
     if len(z) > 360: k = np.linspace(0, len(z)-1, 360).astype(int); u, v, z, w = u[k], v[k], z[k], w[k]
     F = np.array([f(u, v) for *_, f, _ in S], 'f4'); at = z.mean(); a, p, e = robust(F, (z-at).astype('f4'), w.astype('f4')); a = a+at; pen = np.array([s[1] for s in S]); steep = np.array([s[0] != 'flat' for s in S])
-    pen = pen+np.where(steep & (p < .05), .03, 0)+np.where(np.array([s[0] == 'shed' for s in S]) & (p > .3), .1*(p-.3)*min(poly.area/40, 1.5), 0)+np.where(steep & (p > 1.45), .05, 0)
-    k = int(np.argmin(e+pen)); return float(e[k]+pen[k]), S[k][3](float(a[k]), float(p[k])), float(e[k])
+    pen = pen+np.where(steep & (p < .05), .03, 0)+np.where(np.array([s[0] == 'shed' for s in S]) & (p > .3), .22*(p-.3)*min(poly.area/40, 1.5), 0)+np.where(steep & (p > 1.45), .05, 0)
+    for k in np.argsort(e+pen, kind='stable'):
+        q = S[k][3](float(a[k]), float(p[k]))
+        if not front or not any(t.pitch > .04 and (t.ridge == 1-front[0] if t.kind != 'shed' else t.planes[0, 1+front[0]]*(1 if front[1] else -1) > -.02 and abs(t.planes[0, 1+front[0]]) > .02) for t in q): break
+    return float(e[k]+pen[k]), q, float(e[k])
 
 def clip(poly, box): return shapely.intersection(poly, shapely.box(box[0], box[2], box[1], box[3]))
 
@@ -121,19 +126,19 @@ def cuts_of(poly, P, box):
                 out.append((ax, float(x), max([o[2] for o in near], default=.2)))
     return [o[:2] for o in sorted(out, key=lambda o: -o[2])[:7]]
 
-def split(poly, P, box, depth=3, fee=1.4):
+def split(poly, P, box, depth=3, fee=2.2, front=None):
     """Cut an outline until every piece has one clean roof. -> [(cost, box, poly, points, parts, error)]"""
-    s, parts, e = best(poly, P); A = poly.area; whole = [(s*A, box, poly, P, parts, e)]
+    s, parts, e = best(poly, P, front); A = poly.area; whole = [(s*A, box, poly, P, parts, e)]
     if depth == 0 or A < 24 or e < .07 or len(P) < 40: return whole
     top = None; fee = fee+.006*A
     for ax, c in cuts_of(poly, P, box):
         lo, hi = list(box), list(box); lo[2*ax+1] = c; hi[2*ax] = c; a, b = clip(poly, lo), clip(poly, hi); k = P[:, ax] <= c
         if min(a.area, b.area) < 5 or min(k.sum(), (~k).sum()) < 10 or min((a.bounds[2+ax]-a.bounds[ax]), (b.bounds[2+ax]-b.bounds[ax])) < 1.3: continue
-        a, b = largest(a), largest(b); sa, pa, ea = best(a, P[k]); sb, pb, eb = best(b, P[~k]); J = sa*a.area+sb*b.area
+        a, b = largest(a), largest(b); sa, pa, ea = best(a, P[k], front); sb, pb, eb = best(b, P[~k], front); J = sa*a.area+sb*b.area
         if top is None or J < top[0]: top = (J, (a, P[k], tuple(lo)), (b, P[~k], tuple(hi)))
     if top is None: return whole
     if top[0]+fee > s*A and not (depth == 3 and e > .16): return whole
-    two = [x for t in top[1:] for x in split(*t, depth-1)]
+    two = [x for t in top[1:] for x in split(*t, depth-1, front=front)]
     return two if sum(x[0] for x in two)+fee*(len(two)-1) < s*A else whole
 
 def largest(g): return max(getattr(g, 'geoms', [g]), key=lambda q: q.area)
@@ -198,13 +203,38 @@ def reach(leaves):
                 if far < .1: continue
                 d = min(far/climb+.3, q.box[2*ax+1]-q.box[2*ax]); bx = list(p.box); bx[2*ax+s] = e+(d if s else -d); p.box = tuple(bx); p.extra['into'] = (ax, s, e)
 
-def fit(poly, P):
-    """The roof of an outline from its points (n, 4: u, v, height, weight). -> (parts, mean error)"""
-    b = poly.bounds; box = (b[0], b[2], b[1], b[3]); L = split(poly, P, box); leaves = []
+def strip(P, b, z0, front):
+    """Where a low roof runs along the front of a house: (axis, position, 1 if it lies beyond it), or None. front: the way to the street."""
+    ax = int(abs(front[1]) > abs(front[0])); s = int(front[ax] > 0); d = (b[ax+2*s]-P[:, ax])*(1 if s else -1); z = P[:, 2]-z0; k = P[:, 3] > .4; best = None
+    for c in np.arange(1.2, 3.5, .3):
+        t, u = z[k & (d > .2) & (d < c-.2)], z[k & (d > c+.2) & (d < c+1.4)]
+        if len(t) > 7 and len(u) > 7 and 2.3 < np.median(t) < 5.4 and (j := np.median(u)-np.median(t)-.25*np.std(t)-.25*np.std(u)) > (best[0] if best else 1.1): best = (j, c)
+    return (ax, b[ax+2*s]-best[1]*(1 if s else -1), s) if best else None
+
+def fit(poly, P, low=None):
+    """The roof of an outline from its points (n, 4: u, v, height, weight). low: a strip with a roof of its own (see strip). -> (parts, mean error)"""
+    b = poly.bounds; box = (b[0], b[2], b[1], b[3]); L = None
+    if low:
+        ax, c, s = low; A, B = list(box), list(box); A[2*ax+1-s] = c; B[2*ax+s] = c; g, h = clip(poly, A), clip(poly, B); k = P[:, ax] > c if s else P[:, ax] < c
+        if min(g.area, h.area) > 5 and min(k.sum(), (~k).sum()) > 9: L = split(largest(h), P[~k], tuple(B))+split(largest(g), P[k], tuple(A), 1, .5, (ax, s))
+    L = L or split(poly, P, box); leaves = []
     for _, bx, g, q, parts, e in L:
         x0, y0, x1, y1 = g.bounds; cell = (max(bx[0], x0), min(bx[1], x1), max(bx[2], y0), min(bx[3], y1))
         for p in parts: p.box = (max(p.box[0], cell[0]), min(p.box[1], cell[1]), max(p.box[2], cell[2]), min(p.box[3], cell[3]))
         leaves.append(parts)
+    rest = poly.difference(shapely.union_all([shapely.box(p.box[0], p.box[2], p.box[1], p.box[3]) for l in leaves for p in l]).buffer(.02, join_style='mitre')); own = [p for l in leaves for p in l]
+    for g in polys(rest):                                                           # corners the cuts have left without a roof: one of their own, or the neighbour's
+        if g.area < .05: continue
+        k = shapely.contains_xy(g, P[:, 0], P[:, 1]); b = g.bounds; c = np.array(g.representative_point().coords[0])
+        if g.area > 12 and k.sum() > 20: q = best(g, P[k])[1]
+        else: near = min(own, key=lambda p: shapely.box(p.box[0], p.box[2], p.box[1], p.box[3]).distance(g)); m = np.clip(c, [near.box[0]+.1, near.box[2]+.1], [near.box[1]-.1, near.box[3]-.1]); z = float(np.median(P[k, 2])) if k.sum() > 8 else float(height([near], m[:1], m[1:])[0]); q = [Part((b[0], b[2], b[1], b[3]), np.array([[z, 0, 0]]))]
+        g = orient(g.buffer(.02, join_style='mitre').intersection(poly), 1.); g = g if g.geom_type == 'Polygon' else largest(g); leaves.append([])
+        for t in q: t.box = (b[0], b[2], b[1], b[3]); t.poly = g; own.append(t)
+        leaves[-1] = q
+    size = lambda p: (p.box[1]-p.box[0])*(p.box[3]-p.box[2]); flat = [p for l in leaves for p in l]; tops = np.array([p.planes[:, 0].max() if p.kind == 'flat' else float(height([p], *np.array([[(p.box[0]+p.box[1])/2], [(p.box[2]+p.box[3])/2]]))[0]) for p in flat])
+    for p, t in zip(flat, tops):                                                    # a tree or a mast over a corner of the house is no tower
+        rest = [(q, z) for q, z in zip(flat, tops) if q is not p]
+        if rest and size(p) < .3*sum(map(size, flat)) and size(p) < 30 and t > (m := max(z for _, z in rest))+3.5: p.planes = np.array([[m-.6, 0, 0]]); p.kind, p.pitch, p.ridge = 'flat', 0., -1
     even(leaves); reach(leaves); parts = [p for l in leaves for p in l]; parts += dormers(parts, P, poly)
     u, v, z, w = P.T; r = np.abs(z-height(parts, u, v)); return parts, float((w*np.minimum(r, CAP)).sum()/max(w.sum(), 1e-9))
 

@@ -1,11 +1,11 @@
 // What costs what: per layer and pass, processor and graphics, corners or pixels. About 15 s a view.
-// usage: node viewer/tools/layers.mjs [--views harbour,street | --at E,N,h,heading,pitch] [--root data/work/P1/base] [--hour 21] [--size 1600x900]
+// usage: node viewer/tools/layers.mjs [--views harbour,street | --at name:E,N,h,heading,pitch;...   h below 10 = above the ground] [--root data/work/P1/base] [--hour 21] [--size 1600x900]
 // all = whole frame; cpu = until render() returns; tiny = the same frame on 1/64 of the pixels (what corners and calls cost); shadow = extra for a frame that redraws the shadows
 import { chromium } from 'playwright-core'
 import { turn } from './turn.mjs'
 import { serve, VIEWS } from './serve.mjs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, [width, height] = opt('size', '1600x900').split('x').map(Number)
-const views = opt('at') ? { here: opt('at').split(',').map(Number) } : Object.fromEntries((opt('views')?.split(',') ?? Object.keys(VIEWS)).map(v => [v, VIEWS[v]]))
+const views = opt('at') ? Object.fromEntries(opt('at').split(';').map((q, i) => { const [n, c] = q.includes(':') ? q.split(':') : ['here' + (i || ''), q]; return [n, c.split(',').map(Number)] })) : Object.fromEntries((opt('views')?.split(',') ?? Object.keys(VIEWS)).map(v => [v, VIEWS[v]]))
 const s = await serve(opt('root')), b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
 try {
   const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
@@ -15,6 +15,7 @@ try {
   for (const [v, pose] of Object.entries(views)) {
     await p.evaluate(([e, n, h, hd, pt]) => { const c = van.ctx.camera; c.position.set(e - 491000, h, 5456000 - n); c.rotation.set(pt * Math.PI / 180, -hd * Math.PI / 180, 0, 'YXZ') }, pose)
     await p.waitForTimeout(600); for (let i = 0, ok = 0; i < 100 && ok < 5; i++) { ok = await p.evaluate('van.idle()') ? ok + 1 : 0; await p.waitForTimeout(150) }
+    if (pose[2] < 10) { await p.evaluate(([e, n, h]) => { const c = van.ctx.camera; c.position.y = (van.ctx.groundAt(e - 491000, 5456000 - n) ?? 0) + h }, pose); await p.waitForTimeout(600); for (let i = 0, ok = 0; i < 100 && ok < 5; i++) { ok = await p.evaluate('van.idle()') ? ok + 1 : 0; await p.waitForTimeout(150) } }
     const r = await p.evaluate(([w, h]) => {
       const r = van.ctx.renderer, g = r.getContext(), x = new Uint8Array(4), end = () => g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, x); r.setAnimationLoop(null)
       let cpu = 0; const f = () => { const t = performance.now(); van.frame(t); cpu += performance.now() - t; end() }

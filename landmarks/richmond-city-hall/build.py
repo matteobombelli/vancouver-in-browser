@@ -3,7 +3,7 @@ usage: .venv/bin/python landmarks/richmond-city-hall/build.py"""
 import sys, pathlib, numpy as np; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); from kit import *
 X = lambda x: 489900+x/6; Y = lambda y: 5445680-y/6; R = lambda x0, y0, x1, y1: shapely.box(X(x0), Y(y1), X(x1), Y(y0))
 STONE, PALE, GLASS, FRAME, ZINC = (196, 184, 160), (214, 211, 203), (70, 96, 102), (158, 164, 166), (132, 138, 140)
-m = Mesh(('glass', .12, .35, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .9, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('glass', .12, .35, (.3, .25, .18)), ('granite', .85, 0, None), ('oak', .7, 0, None)); HALL = 5; g = ground(489985, 5445618)
+m = Mesh(('glass', .12, .35, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .9, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('hall', .12, .35, (.3, .25, .18)), ('granite', .85, 0, None), ('oak', .7, 0, None)); HALL = 5; g = ground(489985, 5445618)
 fl = lambda z0, z1, n, sill=.9: [(z0+(z1-z0)*i/n+sill, z0+(z1-z0)*(i+1)/n-.35) for i in range(n)]
 block(m, R(445, 172, 625, 325), g-.4, 32, [(g+.3, g+4.6), *fl(g+5, 31.2, 7)], PALE, GLASS, 1.5, .1, .6, deep=.15, gmat='glass')             # office floors
 block(m, R(397, 272, 450, 328), g-.4, 36.1, [(g+.3, g+4.6), *fl(g+5, 35.3, 8)], STONE, GLASS, 3, 1.1, .6, mat='granite')                       # stone-faced core and south side

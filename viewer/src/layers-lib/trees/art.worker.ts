@@ -1,6 +1,6 @@
 // Takes the picture sheets of the trees apart into the layers of a texture array, off the main thread.
-onmessage = async ({ data: { url, count, size, across } }) => {
-  const img = await createImageBitmap(await (await fetch(url)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+onmessage = async ({ data: { sheet, count, size, across } }) => {
+  const img = await createImageBitmap(sheet, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
   const g = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true })!, out = new Uint8Array(size * size * 4 * count)
   for (let k = 0; k < count; k++) {
     g.clearRect(0, 0, size, size); g.drawImage(img, k % across * size, Math.floor(k / across) * size, size, size, 0, 0, size, size)

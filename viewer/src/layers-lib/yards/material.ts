@@ -2,7 +2,7 @@
 // and how much of the pixel they cover, so ten triangles hold every picket at any distance. Hedges and bushes are a solid leafy lump with cards of leaves on it.
 import { BoxGeometry, BufferAttribute, CylinderGeometry, DoubleSide, FrontSide, InstancedBufferAttribute, InstancedBufferGeometry, MeshDepthMaterial, MeshStandardMaterial, type BufferGeometry, type IUniform, type Material } from 'three'
 import { day, share } from '../../core/day'
-import { SIZE, type Part } from './data'
+import { PANEL_REACH, SIZE, type Part } from './data'
 import { SPRAY as S } from './leaves'
 
 /** Cards of leaves on a bush: all of them near by, FEW from where a cell may switch (NEAR metres) on. */
@@ -39,17 +39,20 @@ float yHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33);
 float yNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(yHash(i), yHash(i + vec2(1, 0)), f.x), mix(yHash(i + vec2(0, 1)), yHash(i + 1.), f.x), f.y); }
 `
 const VERT = HASH + /* glsl */`
-uniform float uDayTime; uniform vec4 uYardEye;                             // w = 1 / quality.range: on a weak machine everything counts as farther away
+uniform float uDayTime, uYardAir; uniform vec4 uYardEye;                             // w = 1 / quality.range: on a weak machine everything counts as farther away
 /** things sink away before they are too small to see; the shadow pass has another camera, so the eye is a uniform */
 float yShown(vec3 at, float reach) { return 1. - smoothstep(reach * .72, reach, distance(uYardEye.xyz, at) * uYardEye.w); }
+/** beds, paving, furniture and leaves go sooner when seen from the air (uYardAir > 1): the picture on the ground has the beds and the paving too */
+float ySmall(vec3 at, float reach) { return yShown(at, reach / uYardAir); }
 vec2 yWind(vec2 at, float ph) { float gust = yNoise(at * .12 - uDayTime * vec2(.35, .2)); return vec2(1., .6) * gust * (.012 + .016 * sin(uDayTime * 2.1 + ph * 6.3 + at.x * .7)); }
 `
 // ---- fences ----------------------------------------------------------------------------------------------------------------------
 const PANEL_V = VERT + /* glsl */`
+const float yFar[7] = float[7](${PANEL_REACH.map(v => v.toFixed(1)).join()});
 attribute vec4 a0, a1, a2;                                             // start, height | run, kind + 16 x (gate 1, free start 2, free end 4) | colour, seed
 varying vec3 vL, vEyeL; flat varying vec4 vF, vC; flat varying vec3 vDir;
 void yard(out vec3 P, out vec3 N) {
-  float L = max(length(a1.xz), .01), flags = floor(a1.w / 16.), kind = a1.w - flags * 16., s = yShown(a0.xyz, 250.), sink = (1. - s) * (a0.w + .3); vec2 d = a1.xz / L;
+  float L = max(length(a1.xz), .01), flags = floor(a1.w / 16.), kind = a1.w - flags * 16., s = yShown(a0.xyz, yFar[int(kind)]), sink = (1. - s) * (a0.w + .3); vec2 d = a1.xz / L;
   float ea = mod(floor(flags / 2.), 2.), eb = floor(flags / 4.);
   vL = vec3(position.x < .5 ? -.055 * ea : L + .055 * eb, mix(-.15, a0.w + .1, position.y), position.z * .13);
   vec3 e = uYardEye.xyz - a0.xyz; float du = dot(e.xz, d); vEyeL = vec3(du, e.y - a1.y / L * du + sink, dot(e.xz, vec2(-d.y, d.x)));
@@ -88,10 +91,15 @@ vec3 yWood(vec3 c, float along, float across, float id, float age, bool upright)
 }
 /** woven or crossed strips: both diagonals */
 float yCross(vec2 q, float wide, float p, float f) { return 1. - (1. - yBars(q.x + q.y, 0., wide, p, f)) * (1. - yBars(q.x - q.y, 0., wide, p, f)); }
+bool wood0(int kind) { return kind <= 2 || kind == 6; }
 void yFence() {
   float L = vF.x, H = vF.y; int kind = int(vF.z + .5); bool gate = vF.w > .5; vec3 e = vL - vEyeL; float dist = length(e), px = dist * uYardPx; yFacing = e.z > 0. ? -1. : 1.;
   yK = e.xy / max(abs(e.z), dist * .035); yP = vL.xy - yK * abs(vL.z - yT * yFacing);
   yPxU = clamp(abs(dFdx(vL.x)) + abs(dFdy(vL.x)), px, px * 14.); yPxV = clamp(abs(dFdx(vL.y)) + abs(dFdy(vL.y)), px, px * 14.);
+  if (px > .075) {                                                      // a picket is smaller than a pixel: what the bars below come to on average
+    float H1 = H + .03, c = kind == 0 ? .97 : kind == 1 ? .93 : kind == 2 ? .86 : kind == 3 ? .7 : kind == 4 ? .24 : kind == 5 ? .16 : .3;
+    yPut((1. - pow(1. - c, clamp(length(e) / max(abs(e.z), .05), 1., 4.))) * yIn(yP.x, 0., L, yPxU) * yIn(yP.y, .03, H1, yPxV), vC.rgb * (wood0(kind) ? .84 : .95), vec3(0, .15, yFacing)); return;
+  }
   vec3 base = vC.rgb, face = vec3(0, 0, yFacing); float seed = vC.a, age = fract(seed * 7.31), lift = gate ? .07 : .04, a0 = gate ? .012 : 0., a1 = gate ? L - .012 : L; bool wood = kind <= 3 || kind == 6;
   // boards on the +w side, rails and posts behind them: whichever is nearer the eye comes first
   for (int pass = 0; pass < 2; pass++) {
@@ -135,7 +143,7 @@ const BLOCK_V = VERT + /* glsl */`
 attribute vec4 a0, a1, a2, a3;                                         // middle of the foot, yaw | size, rise along it | colour, surface + seed | rise across it, taper, lies on the ground, reach
 varying vec3 vP, vNl; flat varying vec3 vS; flat varying vec4 vC; flat varying float vLies;
 void yard(out vec3 P, out vec3 N) {
-  float s = yShown(a0.xyz, a3.w), c = cos(a0.w), k = sin(a0.w); vec3 q = position, n = normal; vLies = a3.z;
+  float s = ySmall(a0.xyz, a3.w), c = cos(a0.w), k = sin(a0.w); vec3 q = position, n = normal; vLies = a3.z;
   if (a3.z > .5 && a3.y < 0.) { vec2 h = a1.xz * .5, m = max(h + a3.y * q.y, h * .3); q.xz *= m / h; n = normalize(n + vec3(sign(position.x), 0., sign(position.z)) * .25 * step(.5, n.y)); }   // a bed: heaped soil
   else q.xz *= a3.y < 0. ? 1. + a3.y * (1. - q.y) : 1. - a3.y * (1. - q.y);
   vP = q * a1.xyz; vS = a1.xyz; vNl = n; vC = a2;                       // what lies on the ground sinks into it by its own thickness only
@@ -241,7 +249,7 @@ attribute vec4 a0, a1, a2;                                             // foot, 
 varying vec2 vSpray; varying vec3 vYoung, vOld; varying vec4 vBloom; varying float vLight;
 vec4 yRnd(vec2 p, float s) { return fract(sin(vec4(dot(p, vec2(12.9898, 78.233)), dot(p, vec2(39.346, 11.135)), dot(p, vec2(73.156, 52.235)), dot(p, vec2(27.17, 94.61))) + s * 17.31) * 43758.5453); }
 void yard(out vec3 P, out vec3 N) {
-  int kind = int(a2.x + .5); float i = position.z, s = yShown(a0.xyz, a2.z), h = a0.w, r = a1.w * .5, n = ${CARDS}., few = ${FEW}.; vec2 key = fract(a0.xz * .37) * 9. + fract(a0.y); vec4 q = yRnd(key, i), z = yRnd(key, i + 53.);
+  int kind = int(a2.x + .5); float i = position.z, s = ySmall(a0.xyz, a2.z), h = a0.w, r = a1.w * .5, n = ${CARDS}., few = ${FEW}.; vec2 key = fract(a0.xz * .37) * 9. + fract(a0.y); vec4 q = yRnd(key, i), z = yRnd(key, i + 53.);
   float extra = 1. - smoothstep(${NEAR - 18}., ${NEAR - 2}., distance(uYardEye.xyz, a0.xyz) * uYardEye.w), grown = i < few ? 1. : extra, wider = mix(1.75, 1., extra);   // the first few grow as the others go
   float a = (i + q.x * .7) * 2.39996, tile = ${S.small}., size = .36 * r + .06, stand = 0., flower = 0., t = (i + .5) / (i < few ? few : n), sy = 1. - t * 1.02, rim = sqrt(max(0., 1. - sy * sy)); vec3 bloom = vec3(.5), dir, c, up = vec3(0, 1, 0); bool hedge = kind >= 32;
   yGreen(kind, a2.y, vYoung, vOld);
@@ -299,7 +307,7 @@ void yAround(const in vec3 e, const in vec3 p, const in vec3 n, const in vec3 v,
 #define RE_Direct yDirect
 #define RE_IndirectDiffuse yAround
 `
-export type Shared = Record<'uSpray' | 'uWall' | 'uYardPx' | 'uYardEye', IUniform>
+export type Shared = Record<'uSpray' | 'uWall' | 'uYardPx' | 'uYardEye' | 'uYardAir', IUniform>
 const V: Record<Part, string> = { panel: PANEL_V, block: BLOCK_V, round: BLOCK_V, lump: LUMP_V, leaf: LEAF_V }, F: Record<Part, string> = { panel: PANEL_F, block: BLOCK_F, round: BLOCK_F, lump: LUMP_F, leaf: LEAF_F }
 const vertex = (s: { vertexShader: string }, part: Part) => { s.vertexShader = V[part] + s.vertexShader.replace('#include <shadowmap_vertex>', part === 'leaf' ? '#ifdef USE_SHADOWMAP\nworldPosition.xyz += yardN * .2;\n#endif\n#include <shadowmap_vertex>' : '#include <shadowmap_vertex>') /* or cards lie in the shadow of the hedge they sit on */.replace('void main() {', 'void main() {\n vec3 yardP, yardN; yard(yardP, yardN);').replace('#include <beginnormal_vertex>', 'vec3 objectNormal = yardN;').replace('#include <begin_vertex>', 'vec3 transformed = yardP;') }
 const COLOUR: Record<Part, string> = {

@@ -5,7 +5,7 @@ P = lambda s: shapely.Polygon([(490150+x/5, 5448010-y/5) for x, y in (map(float,
 EGG = P('462,365 470,320 500,280 540,258 600,250 650,260 700,290 745,330 790,380 820,430 832,480 825,510 790,535 740,550 690,552 630,540 580,522 520,490 480,440 465,400'); ARM = P('312,455 400,510 430,530 545,595 568,525 655,545 600,670 520,745 480,780 400,770 372,728 455,688 280,570'); NE = P('585,245 700,205 835,190 870,220 885,270 870,320 795,385 740,325 690,285 650,258')
 WHITE, FRAME, GLASS, SHOP = (218, 219, 216), (170, 176, 178), (72, 98, 106), (54, 66, 72)
 PANE = [(176, 204, 204), (150, 190, 196), (196, 212, 206), (112, 166, 184), (206, 214, 208), (134, 186, 176)]; HOT = [(226, 168, 62), (222, 126, 58), (232, 202, 92), (108, 172, 112), (74, 134, 178)]
-m = Mesh(('glass', .14, .3, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .85, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('glass', .12, .35, (.34, .29, .2))); rng = np.random.default_rng(7)
+m = Mesh(('glass', .14, .3, None), ('steel', .45, .4, None), ('cast', .9, 0, None), ('membrane', .85, 0, None), ('lamp', .5, 0, (1.4, 1.3, 1.1)), ('hall', .12, .35, (.34, .29, .2))); rng = np.random.default_rng(7)
 MAP = outlines('30fdc941'); body = shapely.geometry.polygon.orient(max(shapely.get_parts(shapely.union_all(list(MAP.values()))), key=lambda p: p.area)); TOP, SKY = 16.6, 5.5; g = min(ground(*c) for c in body.exterior.coords)
 m.cap(body, TOP-.5, (176, 178, 174), 'membrane'); s = 0.; C = np.array(shapely.segmentize(body.simplify(.1), 5).exterior.coords)
 for a, b in zip(C[:-1], C[1:]):

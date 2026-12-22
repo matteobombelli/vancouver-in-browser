@@ -18,6 +18,9 @@ const LEAFY = 90, SHADOW = 500 // metres: shadows with leaves in them, shadows a
 const BEHIND = 450 // cells farther than any shadow reaches are left out while they are wholly behind other things
 
 const make: LayerFactory = async ctx => {
+  const cells = new Map<string, Cell>(), clumps = new Map<string, Grove>()
+  const inTile = (t: Tile, c: { x: number; z: number }) => c.x >= t.x && c.x < t.x + 1500 && c.z >= t.z && c.z < t.z + 1500
+  const lists = Promise.all([parts('trees', CARD_END[1] + 200, head => ({ add: (t, d) => cellsOf(head, t, d, cells), drop: t => { for (const [k, c] of cells) if (inTile(t, c)) cells.delete(k) } })), groves(CLUMP_END[1], clumps)]) // all asked for at once
   const leaf = await art()
   const u: Uniforms = { uLeaf: { value: leaf }, uKinds: { value: kindTexture() }, uShots: { value: null }, uRange: { value: 1 }, uEye: { value: new Vector3() }, uSunDir: { value: ctx.sun } }
   ctx.canvas.style.background = '#000' // leaf edges leave the canvas a little see-through
@@ -52,10 +55,7 @@ const make: LayerFactory = async ctx => {
   const cast = plain.map(g => { const own = g.clone() as InstancedBufferGeometry; own.deleteAttribute('aTree'); return draw(own, CASTER, 256) }), solid = shapes.map(s => draw(shade(s), SOLID, 512))
   const far = draw(card(), FAR, 40000), clump = draw(card(), FAR, 30000, true), seen = [...close.filter(d => d !== null), ...near, ...mid, far, clump], casts = [...cast, ...solid]
 
-  const cells = new Map<string, Cell>(), clumps = new Map<string, Grove>()
-  const inTile = (t: Tile, c: { x: number; z: number }) => c.x >= t.x && c.x < t.x + 1500 && c.z >= t.z && c.z < t.z + 1500
-  const trees = await parts('trees', CARD_END[1] + 200, head => ({ add: (t, d) => cellsOf(head, t, d, cells), drop: t => { for (const [k, c] of cells) if (inTile(t, c)) cells.delete(k) } }))
-  const distant = await groves(CLUMP_END[1], clumps)
+  const [trees, distant] = await lists
 
   const frustum = new Frustum(), matrix = new Matrix4(), last = new Matrix4(), ball = new Sphere(), stood = new Vector3(1e9, 0, 0), sub = CELL / SUB
   const visible = (x: number, y: number, z: number, r: number) => {
