@@ -52,3 +52,9 @@ Map metres and degrees; heading 0 = north, clockwise; pitch negative = down. It 
 
 ## Budget for the slice, everything on, 1600x900
 16 ms or less per frame on this Mac in the harbour view (aim for 6), 300 draw calls or fewer, 25 MB or less downloaded for the first view, 3 million triangles or fewer.
+
+## Added since the start
+- `osm_roads.parquet` has `oneway`: 1 = traffic only in the line's direction, -1 = only against it, 0 = both ways. Never guess directions.
+- Screenshots of the scene only: leave `hud` out with `--only`, or press H.
+- Texture encoder: `isPerceptual` stays off (measured: 30% less colour drift).
+- 491270,5459020 is Hornby at W Georgia. Burrard at W Georgia is about 120 m north-west of it.

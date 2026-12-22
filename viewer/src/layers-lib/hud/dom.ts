@@ -1,0 +1,59 @@
+/** Markup and styles of the interface. #ui has pointer-events none; only the controls turn it back on. */
+const CSS = `
+.hud{position:absolute;inset:0;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.hud .pill{background:rgba(12,18,24,.66);border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.18)}
+.hud button{font:inherit;color:inherit;text-shadow:inherit;cursor:pointer;border:0;pointer-events:auto;background:none}
+.hud button.pill{background:rgba(12,18,24,.66);min-height:40px;padding:8px 16px}
+.hud button.pill:hover,.hud li button:hover{background:rgba(48,62,76,.85)}
+.hud :focus-visible{outline:2px solid #fff;outline-offset:2px;box-shadow:0 0 0 5px rgba(0,0,0,.6)}
+.hud [hidden]{display:none!important}
+.hud .where{position:absolute;left:max(16px,env(safe-area-inset-left));bottom:max(16px,env(safe-area-inset-bottom));max-width:min(420px,calc(100% - 144px));padding:10px 16px}
+.hud .street{font-size:17px;font-weight:600}
+.hud .height{font-size:12px;opacity:.75;font-variant-numeric:tabular-nums}
+.hud .credits-link{position:absolute;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));text-decoration:underline;text-underline-offset:3px;z-index:2}
+.hud .go{position:absolute;right:max(16px,env(safe-area-inset-right));top:max(16px,env(safe-area-inset-top))}
+.hud .list{position:absolute;right:max(16px,env(safe-area-inset-right));top:calc(max(16px,env(safe-area-inset-top)) + 48px);width:260px;max-height:calc(100% - 200px);overflow:auto;overscroll-behavior:contain;pointer-events:auto;padding:8px}
+.hud h2{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.7;margin:8px 10px 4px}
+.hud ul{list-style:none;margin:0;padding:0}
+.hud li button{display:block;width:100%;text-align:left;padding:8px 10px;border-radius:8px}
+.hud .list :focus-visible{outline-offset:-2px;box-shadow:none}
+.hud .help{position:absolute;left:50%;top:max(72px,env(safe-area-inset-top));transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;padding:12px 20px;text-align:center;transition:opacity .6s,visibility .6s}
+.hud .help span{display:inline-block;margin:2px 10px}
+.hud .help.off{opacity:0;visibility:hidden}
+.hud .credits{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(480px,calc(100% - 32px));max-height:calc(100% - 144px);overflow:auto;box-sizing:border-box;padding:20px 24px;pointer-events:auto;background:rgba(12,18,24,.93);z-index:1}
+.hud .credits h2{margin:0 0 12px;font-size:14px}
+.hud .credits p{margin:0 0 12px}
+.hud .credits a{color:#bfe0ff}
+.hud.bare>:not(.credits-link,.credits){display:none}
+@media(prefers-reduced-motion:reduce){.hud .help{transition:none}}
+`
+const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
+const CREDITS = `
+<p>Contains information licensed under the Open Government Licence – Vancouver.</p>
+<p>City of Vancouver open data: ${link('https://opendata.vancouver.ca/pages/licence/', 'Open Government Licence – Vancouver')}</p>
+<p>Metro Vancouver open data (LiDAR 2022, aerial photos 2025): ${link('https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence', 'Open Government Licence – Metro Vancouver')}</p>
+<p>Overture Maps Foundation, ${link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors')}, Microsoft: ${link('https://opendatacommons.org/licenses/odbl/1-0/', 'ODbL 1.0')}. Our merged building and road tables are offered under the same licence.</p>
+<p>Natural Resources Canada, MRDEM-30: ${link('https://open.canada.ca/en/open-government-licence-canada', 'Open Government Licence – Canada')}</p>
+<p>Software: ${link('https://github.com/mrdoob/three.js', 'three.js')} (MIT), ${link('https://github.com/NASA-AMMOS/3DTilesRendererJS', '3d-tiles-renderer')} (Apache-2.0), ${link('https://github.com/zeux/meshoptimizer', 'meshoptimizer')} (MIT). Built with ${link('https://github.com/3DBAG/roofer', 'roofer')} (GPL-3.0, used as a tool, not shipped).</p>`
+
+export function build(ui: HTMLElement, touch: boolean) {
+  const style = document.createElement('style')
+  style.textContent = CSS
+  document.head.append(style)
+  const root = document.createElement('div')
+  root.className = 'hud'
+  const hints = touch
+    ? ['Drag to look', 'Two fingers to move', 'Pinch to zoom']
+    : ['Drag to look', 'WASD to move', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'H hide', '? help']
+  root.innerHTML = `
+<button type="button" class="pill go" aria-expanded="false" aria-controls="hud-list">Go to</button>
+<nav class="pill list" id="hud-list" aria-label="Go to" hidden></nav>
+<div class="pill help">${hints.map(h => `<span>${h}</span>`).join('')}</div>
+<div class="pill where"><div class="street">Vancouver</div><div class="area" hidden></div><div class="height"></div></div>
+<div class="pill credits" role="dialog" aria-label="Credits" hidden><h2>Credits</h2>${CREDITS}<button type="button" class="pill close">Close</button></div>
+<button type="button" class="credits-link" aria-expanded="false">Credits</button>`
+  ui.append(root)
+  const q = <T extends Element = HTMLElement>(s: string) => root.querySelector(s) as unknown as T
+  return { root, go: q<HTMLButtonElement>('.go'), list: q('.list'), help: q('.help'), where: q('.where'), street: q('.street'), area: q('.area'),
+    height: q('.height'), credits: q('.credits'), close: q<HTMLButtonElement>('.close'), link: q<HTMLButtonElement>('.credits-link') }
+}

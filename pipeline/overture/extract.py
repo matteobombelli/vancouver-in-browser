@@ -13,7 +13,7 @@ BLD = ('height,min_height,num_floors,num_floors_underground,min_floor,level,is_u
        'roof_material,roof_shape,roof_direction,roof_orientation,roof_color,roof_height')
 # type -> (overture path, columns, filter)
 TYPES = {
-    'roads': ('transportation/type=segment', 'class,subclass,subclass_rules,road_surface,road_flags,width_rules,level_rules,names', "subtype='road'"),
+    'roads': ('transportation/type=segment', 'class,subclass,subclass_rules,road_surface,road_flags,width_rules,level_rules,access_restrictions,names', "subtype='road'"),
     'rail': ('transportation/type=segment', 'class,subclass,subclass_rules,rail_flags,width_rules,level_rules,names', "subtype='rail'"),
     'water': ('base/type=water', 'subtype,class,level,is_salt,is_intermittent,wikidata,source_tags,names', 'true'),
     'land_use': ('base/type=land_use', 'subtype,class,level,surface,elevation,wikidata,source_tags,names', 'true'),
@@ -71,6 +71,12 @@ def at(rules, m, key='value'):
         a, b = span(r)
         if a <= m <= b: return r[key]
 
+def oneway(rules, m):
+    """+1 = traffic only along the line, -1 = only against it, 0 = both ways. Rules for one vehicle type or time of day don't count."""
+    shut = {w['heading'] for r in rules or [] if r['access_type'] == 'denied' and (w := r['when'] or {}).get('heading')
+            and not any(v for k, v in w.items() if k != 'heading') and span(r)[0] <= m <= span(r)[1]}
+    return {('backward',): 1, ('forward',): -1}.get(tuple(shut), 0)
+
 def split(t):
     """Road/rail: cut each segment wherever a linear-referenced rule starts or ends, then flatten the rules."""
     path, cols, extra = TYPES[t]
@@ -102,7 +108,7 @@ def split(t):
                    'subclass': at(r['subclass_rules'], m) or r['subclass'],
                    'name': at(nrules, m, 'value') or names.get('primary'),
                    'width': at(r['width_rules'], m), 'level': at(r['level_rules'], m) or 0, 'src': r['src']}
-            if road: row['surface'] = at(r['road_surface'], m)
+            if road: row['surface'] = at(r['road_surface'], m); row['oneway'] = oneway(r['access_restrictions'], m)
             row.update({f: f in on for f in flags})
             rows.append(row)
             geoms.append(line if (a, b) == (0, 1) else substring(line, a, b, normalized=True))
