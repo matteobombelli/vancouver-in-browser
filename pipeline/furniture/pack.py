@@ -4,12 +4,14 @@ import sys, json, time, numpy as np, pandas as pd, geopandas as gpd, shapely, la
 from scipy.spatial import cKDTree
 from pipeline.common.grid import RAW, WORK, OUT, SRC, SLICE, parse, world
 from pipeline.streets.pack import HALF, Ground, vectors, surfaces, polygons, U
+from pipeline.furniture import extras
 
 ORIGIN, SCALE = (-7600, -10, -6800), 0.02
 KINDS = ['lamp', 'post', 'signal', 'beacon', 'hydrant', 'bench', 'bus_stop', 'waste_basket', 'bicycle_parking', 'bollard', 'post_box']
+OLD = len(KINDS); KINDS += extras.NEW                               # other jobs read the first ones: only ever add at the end
 CAPS = {'Blue': 1, 'Green': 2, 'Yellow': 3, 'Red': 4, 'White/Blue': 5}
 REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('kind', 'u1'), ('heading', 'u1'), ('height', 'u1'), ('seed', 'u1')])
-PARTS = WORK/'G14b/parts'
+PARTS = WORK/'S10/parts'
 CYCLE = 1.2                                                          # half width kept clear around a separate cycle track
 
 class Tile:
@@ -105,9 +107,12 @@ def defaults(d, t):
 
 def lidar(d, t):
     """Measured lamp heights, and which things stand on a bridge or plaza deck (d.deck = its height, else NaN)."""
-    f = laspy.read(WORK/'slice/labelled.laz' if t.src == SLICE else RAW/'slice_las'/f'{t.src}.las')
-    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
-    live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; pz = z[live]; pc = c[live]; kd = cKDTree(pts)
+    if not hasattr(t, 'las'):                                        # read and indexed once per tile
+        f = laspy.read(WORK/'slice/labelled.laz' if t.src == SLICE else RAW/'slice_las'/f'{t.src}.las')
+        x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification)
+        live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; two = c == 2
+        t.las = pts, z[live], c[live], cKDTree(pts), cKDTree(np.c_[x, y][two]), z[two]
+    pts, pz, pc, kd, k2, z2 = t.las
     xy = d[['e', 'n']].to_numpy(); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False
     if len(t.bridges):                                               # median return height over the nearest point of a bridge centreline
         k, on, dist = toward(xy, t.bridges.geometry.values, shapely.STRtree(t.bridges.geometry.values))
@@ -115,12 +120,13 @@ def lidar(d, t):
             q = kd.query_ball_point(on[a], 2.0)
             if len(q) > 5 and (deck := np.percentile(pz[q], 50)) >= ground[a]+3: d.loc[a, 'deck'] = deck; ground[a] = deck
     # off the street, a raised plaza (Canada Place, podium decks) is its own ground: the mesh there is the level below
-    two = c == 2; k2 = cKDTree(np.c_[x, y][two]); z2 = z[two]
     off = d.deck.isna() & ~shapely.contains_xy(shapely.union(t.walk, t.closed), *xy.T)
     for a, q in zip(np.flatnonzero(off), k2.query_ball_point(xy[off], 1.5)):
         if q and (up := np.median(z2[q])) > ground[a]+2.5: d.loc[a, 'deck'] = ground[a] = up
     # lamp height: top return within 1 m, unless there is canopy or wall around it
-    lamp = np.flatnonzero(d.kind == 'lamp'); tall = (pc != 6) & (pc != 2); tk = cKDTree(pts[tall]); tz = pz[tall]
+    lamp = np.flatnonzero(d.kind == 'lamp')
+    if not len(lamp): return
+    tall = (pc != 6) & (pc != 2); tk = cKDTree(pts[tall]); tz = pz[tall]
     for a, q, o in zip(lamp, tk.query_ball_point(xy[lamp], 1.2), tk.query_ball_point(xy[lamp], 3.5)):
         hag = tz[q]-ground[a]; hag = hag[(hag > 4) & (hag < 14)]
         if not len(hag): continue
@@ -137,11 +143,14 @@ def outward(xy, area):
             c = shapely.get_coordinates(ring); seg.append(np.stack([c[:-1], c[1:]], 1))
     seg = shapely.linestrings(np.concatenate(seg)); return toward(xy, seg, shapely.STRtree(seg))[1]
 
+def footprints(t):
+    fp = gpd.read_file(WORK/'slice/fp.gpkg') if t.src == SLICE else t.load('city_building_footprints_2015')
+    return fp.geometry.values
+
 def clear(d, t):
     """Out of buildings, then out of carriageway, bike track and crosswalk (streets clips those to the carriageway)
     to 0.6 m behind the kerb; drop what would have to go more than 6 m (signal poles: 14 m)."""
-    fp = gpd.read_file(WORK/'slice/fp.gpkg') if t.src == SLICE else t.load('city_building_footprints_2015')
-    fp = fp.geometry.values; xy = d[['e', 'n']].to_numpy().copy(); start = xy.copy()
+    fp = footprints(t); xy = d[['e', 'n']].to_numpy().copy(); start = xy.copy()
     if len(fp):
         a, b = shapely.STRtree(fp).query(shapely.points(xy), predicate='within')
         if len(a):
@@ -176,19 +185,24 @@ def records(d):
     return rec
 
 def merge():
-    rec = np.concatenate([np.load(f) for f in sorted(PARTS.glob('*.npy'))])
+    names, recs = [], []
+    for f in sorted(PARTS.glob('*.npy')):
+        r = np.load(f); own = json.loads(f.with_suffix('.names.json').read_text()); names += [n for n in own if n not in names]
+        m = r['kind'] == KINDS.index('blade'); r['seed'][m] = [names.index(own[i]) for i in r['seed'][m]]; recs.append(r)
+    rec = np.concatenate(recs)
     d = OUT/'furniture'; d.mkdir(parents=True, exist_ok=True); (d/'furniture.bin').write_bytes(rec.tobytes())
-    json.dump(dict(file='furniture.bin', count=len(rec), stride=rec.itemsize, origin=ORIGIN, scale=SCALE,
+    json.dump(dict(file='furniture.bin', count=len(rec), stride=rec.itemsize, origin=ORIGIN, scale=SCALE, names=names,
                    fields=[[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names],
                    units=dict(kind=KINDS, height=0.1, heading='256 steps, compass, direction the front or arm points',
-                              seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; else random')),
+                              seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; else random; see pipeline/furniture/extras.py for the newer kinds')),
               open(d/'furniture.json', 'w'))
     return len(rec)
 
 def run(src):
-    start = time.time(); t = Tile(src); d = items(t); n = len(d); defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t)
-    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(d))
-    print(src, 'items', len(d), 'dropped', n-len(d), d.kind.value_counts().to_dict(), 'lamps measured', int(d.measured.sum()), f'in {time.time()-start:.0f}s')
+    start = time.time(); t = Tile(src); d = items(t); n = len(d); defaults(d, t); lidar(d, t); d = clear(d, t); finish(d, t); gone = n-len(d)
+    e, names = extras.items(t, d, footprints(t), lidar, CYCLE); d = pd.concat([d, e], ignore_index=True)
+    PARTS.mkdir(parents=True, exist_ok=True); np.save(PARTS/f'{src}.npy', records(d)); (PARTS/f'{src}.names.json').write_text(json.dumps(names))
+    print(src, 'items', len(d), 'dropped', gone, d.kind.value_counts().to_dict(), 'lamps measured', int(d.measured.sum()), f'in {time.time()-start:.0f}s')
 
 if __name__ == '__main__':
     for src in sys.argv[1:]: run(src)
