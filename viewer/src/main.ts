@@ -3,6 +3,7 @@ import type { Ctx, Layer, LayerFactory } from './core/types'
 import { toWorld } from './core/types'
 import { day } from './core/day'
 import { buildSurfaces } from './core/surfaces'
+import { warmer } from './core/warm'
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!, q = new URLSearchParams(location.search)
 const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', reversedDepthBuffer: true })
 // full sharpness costs 5-7 ms a frame on an M5; it steps down if this computer can't keep up
@@ -15,16 +16,19 @@ buildSurfaces(renderer)
 // ?at=E,N,height,heading,pitch in map metres and degrees (heading 0 = north, clockwise)
 const [e, n, h, hd, pt] = (q.get('at') ?? '491250,5460700,520,180,-24').split(',').map(Number), w = toWorld(e, n)
 camera.position.set(w.x, h, w.z); camera.rotation.set(pt * Math.PI / 180, -hd * Math.PI / 180, 0, 'YXZ')
+let warming: 'wait' | 'on' | 'done' = 'wait', late = false; const warm = warmer(ctx), loaded = () => !starting && layers.every(l => !l.busy?.())
 const files = import.meta.glob<{ default: LayerFactory }>('./layers/*.ts'), only = q.get('only')?.split(',')
 // all layers load side by side; each keeps its place, because later ones may correct the camera (fly, then hud)
 const slots: (Layer | undefined)[] = [], layers: Layer[] = []; let starting = 0
 Object.entries(files).filter(([path]) => !only || only.some(o => path.endsWith(`/${o}.ts`))).forEach(([path, load], i) => {
   starting++
-  load().then(m => m.default(ctx)).then(l => { slots[i] = l; layers.splice(0, layers.length, ...slots.filter(s => s !== undefined)) }, err => console.error('layer failed', path, err)).finally(() => { if (!--starting) renderer.compileAsync(scene, camera).catch(() => {}) }) // builds shaders of things not in view yet
+  load().then(m => m.default(ctx)).then(l => { slots[i] = l; layers.splice(0, layers.length, ...slots.filter(s => s !== undefined)) }, err => console.error('layer failed', path, err)).finally(() => { if (!--starting) renderer.compileAsync(scene, camera).catch(() => {}).then(() => { warming = 'on' }) }) // builds shaders of things not in view yet
 })
 const size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix() }; addEventListener('resize', size); size()
 let last = performance.now(); const frames: number[] = []
-const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (!starting) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); for (const l of layers) l.update?.(dt, camera); renderer.render(scene, camera) }
+const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (!starting) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); for (const l of layers) l.update?.(dt, camera); if (warming === 'on' && !warm(late ? 0 : 6) && loaded()) { warming = 'done'; late = true } renderer.render(scene, camera) }
+// what a layer brings later (shops load when you come near) stays hidden until its shaders are built, or the flight would stutter
+scene.addEventListener('childadded', ({ child }) => { if (!late) return; child.visible = false; renderer.compileAsync(child, camera, scene).catch(() => {}).then(() => { child.visible = true; warming = 'on' }) })
 renderer.setAnimationLoop(frame)
 /** For testers: window.van */
-Object.assign(window, { van: { ctx, day, layers, frames, frame, idle: () => !starting && layers.every(l => !l.busy?.()), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })
+Object.assign(window, { van: { ctx, day, layers, frames, frame, idle: () => warming === 'done' && loaded(), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })

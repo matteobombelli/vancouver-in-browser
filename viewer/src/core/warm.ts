@@ -1,0 +1,31 @@
+import { type BufferGeometry, type InstancedBufferGeometry, type InstancedMesh, type Material, type Mesh, type Object3D, PerspectiveCamera, Vector4 } from 'three'
+import type { Ctx } from './types'
+const CORNER = 31 // a render layer of our own
+/** The first draw of each kind of object makes the graphics driver build its program, which holds one frame up for 30-60 ms.
+ *  So draw one of every kind, hidden ones too, into a single corner pixel while the page is still loading; the real frame then paints over it.
+ *  Returns step(ms): call before each frame until it says there is nothing left; it stops after ms, but always does one. */
+export function warmer(ctx: Ctx) {
+  const done = new Set<string>(), eye = new PerspectiveCamera(), port = new Vector4(); eye.layers.set(CORNER)
+  const kind = (m: Mesh) => [...[m.material].flat().map(x => (x as Material).uuid), m.type, m.receiveShadow, ...Object.keys((m.geometry as BufferGeometry).attributes)].join()
+  return (ms: number) => {
+    const { scene, renderer } = ctx, start = performance.now(), next: Mesh[] = []; let did = 0
+    scene.traverse(o => { if ((o as { isLight?: boolean }).isLight) o.layers.enable(CORNER); else if ((o as Mesh).geometry && (o as Mesh).material && !done.has(kind(o as Mesh))) next.push(o as Mesh) })
+    const shadows = renderer.shadowMap.needsUpdate; renderer.shadowMap.needsUpdate = false // the shadow map must not be redrawn with one object in it
+    const end = (more: boolean) => { renderer.setViewport(port); renderer.shadowMap.needsUpdate = shadows; return more }
+    renderer.getViewport(port)
+    for (const m of next) {
+      const k = kind(m); if (done.has(k)) continue
+      if (did++ && performance.now() - start > ms) return end(true)
+      done.add(k)
+      const shown: Object3D[] = [], many = m as unknown as InstancedMesh, geo = m.geometry as InstancedBufferGeometry, was = { layers: m.layers.mask, cull: m.frustumCulled, count: many.count, inst: geo.instanceCount }
+      for (let o: Object3D | null = m; o; o = o.parent) if (!o.visible) { o.visible = true; shown.push(o) }
+      m.layers.set(CORNER); m.frustumCulled = false
+      if (many.isInstancedMesh && !many.count) many.count = 1
+      if (geo.isInstancedBufferGeometry && !geo.instanceCount) geo.instanceCount = 1
+      renderer.setViewport(0, 0, 1, 1); renderer.render(scene, eye)
+      m.layers.mask = was.layers; m.frustumCulled = was.cull; if (many.isInstancedMesh) many.count = was.count; if (geo.isInstancedBufferGeometry) geo.instanceCount = was.inst
+      for (const o of shown) o.visible = false
+    }
+    return end(false)
+  }
+}
