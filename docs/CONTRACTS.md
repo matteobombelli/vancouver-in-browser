@@ -94,3 +94,30 @@ Goal: the same quality on all 84 tiles of Vancouver, and a design that would sti
 - **Motorways** (`class == 'motorway'`): `verge()` in `pipeline/ground/paint.py` makes grass instead of sidewalk, `highway()` in `pipeline/streets/pack.py` draws lanes and the barrier.
 - **After changing `surfaces()`** rerun, in this order: streets, furniture, then wires, covers, shops and cars, then each `.check`. After `paint.py`: ground.paint, ground.pack, grass.
 - **Tools:** `viewer/tools/views.mjs` (frame cost in ten heavy views, 40 s), `requests.mjs` (download per layer), `bench.mjs --only load,flight`; `python -m pipeline.whole` (is every tile there?).
+
+## Region phase (jobs R1...): this replaces anything above that disagrees
+What the user asked for: less detail far away; faster at the same look; insides of shops and buildings, as true to life as possible; UBC, North Vancouver, and Richmond down to the airport; roads that all connect and make sense, also in parks; noisy data cleaned up and gaps filled so that it looks right; trails, sidewalks and roads that look different; tidier trees; fences and gardens in front of houses; hills you can see; better textures and more detail wherever speed allows.
+
+**The standard to aim for** is in `data/work/ref/*.png` (pictures of another person's Vancouver). Look at them: weathered real materials, strong light and shade, glass that shows a room and a reflection, real rooms behind it. Aim for that quality. Never open that site's code, and never copy its shaders, models, pictures, names or text.
+
+**How to judge your work.** Stand at eye height (ground + 1.7 m) in at least eight places of your own choice, different neighbourhoods, day and night, plus two from the air. Ask of every picture: "would someone who lives here believe this?" List what is wrong, fix it, look again. A passing check is not enough. Send no picture you haven't looked at.
+
+**Real first, then sensible.** Use recorded data where it exists. It is noisy: when it gives something that can't be true (a road that stops in a lawn, a trunk on a trail, a 1 m wide wall stub, a fence through a house), correct it or fill the gap with what would normally be there, the same way every run (seed from position or id). Small corrections and interpolations are wanted. Say in your report what you invented.
+
+**Any tile, any town.** The region grows to about 170 tiles, and the new towns have no City of Vancouver records. Everything must work with only the scan, `osm_*` and parcels, and get better where city records exist. Never write a list of tiles or streets into code; `from pipeline.common.scan import city` gives the tiles.
+
+**Speed is a feature.** Whole frame, 1600x900, everything on, in `viewer/tools/views.mjs`: 10 ms or less, 3 million triangles, 300 draw calls, 25 MB for the first view, no frame over 33 ms in the test flight. Things that add detail must exist only near the camera and vanish without a pop:
+
+| Thing | Drawn within | Its share |
+|---|---|---|
+| Rooms you can enter | 60 m (seen through glass from outside), nothing loaded beyond 150 m | 0.8 ms, 10 calls, 250,000 triangles |
+| Fences, hedges, garden plants, steps, low walls | 250 m, shrinking away | 0.5 ms, 6 calls, 250,000 triangles |
+| Street furniture, signs, meters | 350 m | as now |
+| Parked cars | 500 m, boxes beyond 120 m | as now |
+| Trees | leaves near, cards beyond | no slower than now |
+
+**Working together.** Seven agents share this checkout and this Mac (10 cores, 24 GB). Edit only the files your job names; if you need a change elsewhere, make the smallest hook you can describe and put it in your report under HOOKS, or ask the lead with SendMessage to "main". Never run git. At most 3 processes at once, one headless Chrome at a time. Timings are noisy while others work: compare with and without your change in the same run (`cost.mjs`). Build and test on the five test tiles plus the ones your job names; the lead rebuilds the rest. No downloads. Don't touch the dev server on port 5199.
+
+**Commands must be quick.** Split long work into independent parts and run them at the same time, within the limit above. A script that checks or measures should finish in about a minute, unless a longer run is needed for a sound answer. Still run every check, as often as you normally would.
+
+**Report** (under 400 words): what changed, files, numbers before and after, what is invented, what is still wrong, HOOKS, the exact command for the lead to rebuild every tile and its time per tile, paths of your best four pictures.
