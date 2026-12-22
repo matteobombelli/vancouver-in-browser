@@ -132,6 +132,8 @@ def detect(t):
     low = np.flatnonzero(c == 0); P = np.c_[x[low], y[low]]; h = z[low]-t.G(P)
     ok = (h > .35) & (h < 12) & (P[:, 0] >= t.e0) & (P[:, 0] < t.e0+SRC) & (P[:, 1] >= t.n0) & (P[:, 1] < t.n0+SRC)
     P, h, inten = P[ok], h[ok], inten[low][ok]
+    last = (np.asarray(f.return_number) == np.asarray(f.number_of_returns))[low][ok]
+    everything = cKDTree(P), P, h, np.asarray(f.number_of_returns)[low][ok] > 1, last
     # canopy overhead: there, anything above car height is leaves
     cell = ((P-[t.e0, t.n0])//1).astype(int); N = SRC+1
     above = np.zeros((N, N)); np.add.at(above, tuple(cell[(h > 4.2)].T), 1)
@@ -142,7 +144,7 @@ def detect(t):
     lab = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), (len(P), len(P))), directed=False)[1]
     order = np.argsort(lab, kind='stable'); starts = np.flatnonzero(np.r_[True, np.diff(lab[order]) != 0])
     trees = t.load('city_public_trees'); tt = cKDTree(shapely.get_coordinates(trees.geometry)) if len(trees) else None
-    cars = []; why = dict(small=0, shape=0, tree=0)
+    cars = []; why = dict(small=0, shape=0, tree=0, foliage=0)
     for g in np.split(order, starts[1:]):                            # one loop per blob, not per point
         if len(g) < 10: continue
         q = P[g]; mid = q.mean(0); w, vec = np.linalg.eigh(np.cov((q-mid).T)); pca = vec[:, 1] if w[1] > 2.5*w[0] else None
@@ -154,8 +156,22 @@ def detect(t):
             car = fit(t, q[idx], h[g][idx], inten[g][idx], a, turned, uv[idx])
             if isinstance(car, str): why[car] += 1; continue
             if tt is not None and car['L'] < 4.0 and car['pts'] < 45 and tt.query(car['c'])[0] < 1.0: why['tree'] += 1; continue
+            if foliage(car, *everything): why['foliage'] += 1; continue
             cars.append(car)
     return cars, why
+
+def foliage(car, tree, P, h, multi, last):
+    """Mostly split returns means leaves, unless it is a car under a tree: a crown overhead AND a flat hard surface at car height."""
+    i = np.array(tree.query_ball_point(car['c'], np.hypot(car['L'], car['W'])/2), int); r = P[i]-car['c']
+    i = i[(np.abs(r@car['d']) < car['L']/2) & (np.abs(r@left(car['d'])) < car['W']/2)]
+    low = i[h[i] < 2.6]
+    if not len(low) or multi[low].mean() <= .5: return False
+    hard = i[last[i] & (h[i] >= 1.2) & (h[i] <= 2.0)]; best = hard[:0]
+    for x in h[hard]:                                                # the fullest 25 cm slice
+        k = hard[(h[hard] >= x) & (h[hard] < x+.25)]
+        if len(k) > len(best): best = k
+    flat = len(best) >= 6 and np.ptp((P[best]-car['c'])@car['d']) >= 1.2 and len(best) >= .35*(h[low] >= 1.0).sum()
+    return not (flat and (h[i] >= 3).sum() >= 6)
 
 def fit(t, q, h, inten, a, turned, uv):
     """A rotated box round one vehicle, its kind, and which way it faces."""
@@ -182,10 +198,11 @@ def fit(t, q, h, inten, a, turned, uv):
     heading = a*front; u = u*front
     edge = lambda s: np.percentile(h[s], 92) if s.sum() > 2 else 0.
     tail, nose = edge(u < -L*.28), edge(u > L*.28)
+    mL, mH, fixed = L, H, False
     if bigv and H > 2.6: kind = 'bus' if L >= 10.3 and where == 'street' else 'truck' if L >= 5.8 else 'van'
     elif H >= 2.05: kind = 'van'
     elif L > 6.4: return 'shape'
-    elif L >= 5.0 and H > 1.7 and 0 < tail < H-.5: kind = 'pickup'
+    elif L >= 5.0 and H > 1.7 and 0 < tail < H-.5: kind, fixed = 'pickup', True
     elif H > 1.66: kind = 'suv'
     elif L < 4.0 or tail > H-.3: kind = 'hatchback'
     else: kind = 'sedan'
@@ -200,7 +217,33 @@ def fit(t, q, h, inten, a, turned, uv):
             if abs(k-off) <= .6: c = c+n*(k-off)
     (lmin, lmax), W_, H_ = SIZE[kind]
     return dict(c=c, d=heading, kind=kind, L=float(np.clip(L, lmin, lmax)), H=float(np.clip(H, H_*.9, H_*1.12)), W=W_,
+                mL=mL, mH=mH, fixed=fixed or kind in ('bus', 'truck') or mH >= 2.05,
                 flags=MOVING if moving else 0, pts=len(q), inten=float(np.percentile(inten, 60)), where=where)
+
+MIX = dict(suv=.40, sedan=.25, hatchback=.20, pickup=.08, van=.07)
+
+def settle(cars, seed):
+    """Sparse returns rarely tell a sedan from a crossover: keep what length and height clearly show, deal the rest to the local mix."""
+    rng = np.random.default_rng(seed); light = [c for c in cars if c['kind'] not in ('bus', 'truck')]
+    want = {k: v*len(light) for k, v in MIX.items()}; doubt = []
+    for c in light:
+        L, H = c['mL'], c['mH']
+        if not c['fixed']:
+            if H >= 1.85 and L < 4.8: c['kind'] = 'suv'
+            elif H < 1.4 and L >= 4.5: c['kind'] = 'sedan'
+            elif H < 1.5 and L < 3.7: c['kind'] = 'hatchback'
+            else: doubt.append(c); continue
+        want[c['kind']] -= 1
+    for i in rng.permutation(len(doubt)):
+        c = doubt[i]; L, H = c['mL'], c['mH']
+        may = [k for k, ok in dict(suv=H >= 1.3, sedan=L >= 3.8 and H < 1.75, hatchback=L < 4.6 and H < 1.8,
+                                   pickup=L >= 4.4 and H >= 1.55, van=H >= 1.85).items() if ok] or ['suv']
+        w = np.array([max(want[k], 0) for k in may])
+        c['kind'] = str(rng.choice(may, p=w/w.sum())) if w.sum() else may[0]
+        want[c['kind']] -= 1
+    for c in light:
+        (lo, hi), W, H = SIZE[c['kind']]
+        c.update(L=float(np.clip(c['mL'], lo, hi)), H=float(np.clip(c['mH'], H*.9, H*1.12)), W=W)
 
 class Placed:
     """Accepted vehicles: nothing overlaps them, a building or (mostly) a crosswalk, and all four wheels are on one surface."""
@@ -296,7 +339,7 @@ def invent(t, placed):
     rng = np.random.default_rng([t.e0, t.n0]); n = 0
     for i in rng.permutation(len(empty)):
         if n >= len(empty)//2: break
-        s, d = empty[i]; kind = str(rng.choice(['sedan', 'suv', 'hatchback', 'pickup', 'van'], p=[.3, .38, .2, .07, .05]))
+        s, d = empty[i]; kind = str(rng.choice(['sedan', 'suv', 'hatchback', 'pickup', 'van'], p=[.25, .4, .2, .08, .07]))
         (lo, hi), W, H = SIZE[kind]
         n += placed.add(dict(c=s, d=d, kind=kind, L=float(rng.uniform(lo, min(hi, lo+.5))), H=H, W=W, flags=INVENTED, pts=0, inten=-1, where='street'), False)
     bikes = 0
@@ -354,7 +397,7 @@ def merge():
 
 def run(src):
     start = time.time(); t = Tile(src); found, why = detect(t)
-    placed = Placed(t)
+    settle(found, list(parse(src))); placed = Placed(t)
     for car in sorted(found, key=lambda c: -c['pts']): placed.add(car)
     real = len(placed.cars); extra = invent(t, placed); cars = placed.cars
     one_way(t, cars); colours(cars, list(parse(src)))
