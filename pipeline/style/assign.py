@@ -159,6 +159,9 @@ def main(src):
     t = pd.DataFrame(out, columns='bid id style wall_r wall_g wall_b roof_r roof_g roof_b floor_height confidence why'.split())
     t = t.astype({c: 'u1' for c in t.columns[2:9]} | {'floor_height': 'f4', 'confidence': 'f4'})
     # one u1[3] column each, as the contract of this job asks
+    # the viewer's film curve deepens strong colours, so vivid walls (brick) are muted here to look right on screen
+    w = t[['wall_r', 'wall_g', 'wall_b']].to_numpy(float); hi, lo = w.max(1, keepdims=True), w.min(1, keepdims=True); vivid = np.clip(((hi-lo)/np.maximum(hi, 1)-.35)/.15, 0, 1)
+    grey = w@np.array([[.3], [.55], [.15]]); t[['wall_r', 'wall_g', 'wall_b']] = (w+(grey-w)*.25*vivid).round().astype('u1')
     t.insert(3, 'wall_rgb', list(t[['wall_r', 'wall_g', 'wall_b']].values)); t.insert(4, 'roof_rgb', list(t[['roof_r', 'roof_g', 'roof_b']].values))
     t = t.drop(columns=['wall_r', 'wall_g', 'wall_b', 'roof_r', 'roof_g', 'roof_b'])
     (WORK/'G7').mkdir(exist_ok=True); t.to_parquet(WORK/'G7'/f'{src}_style.parquet')
