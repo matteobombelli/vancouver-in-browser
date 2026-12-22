@@ -1,0 +1,133 @@
+"""What stands at the water's edge, as 2D shapes in source-tile metres (x east, y north of the SW corner):
+fixed decks on piles, floating docks, seawall lines. Used by terrain/pack.py (to take decks out of the land) and shoreworks/pack.py."""
+import numpy as np, laspy, geopandas as gpd, shapely
+from functools import lru_cache
+from scipy import ndimage as nd
+from skimage.measure import find_contours
+from rasterio.features import shapes, rasterize
+from rasterio.transform import Affine
+from shapely.affinity import translate
+from pipeline.common.grid import RAW, WORK, SRC, parse
+from pipeline.water.mask import masks
+# buildings on piles whose walkways the scan calls ground
+PILED = ['Vancouver Convention Centre West']
+NODES = Affine(1, 0, -.5, 0, 1, -.5)        # raster cell [i, j] is the node at (j, i) metres
+
+def raster(geoms, grow=0.):
+    g = [x.buffer(grow) if grow else x for x in geoms]; g = [x for x in g if not x.is_empty]
+    return rasterize(g, (SRC+1, SRC+1), transform=NODES).astype(bool) if g else np.zeros((SRC+1, SRC+1), bool)
+def parts(g): return [p for p in shapely.get_parts(g) if p.geom_type == 'Polygon' and not p.is_empty]
+def trace(m): return [shapely.geometry.shape(g) for g, v in shapes(m.astype('uint8'), m, transform=NODES) if v]
+def vec(name, src):
+    e0, n0 = parse(src); g = gpd.read_parquet(WORK/'vec'/f'{name}.parquet'); g = g[g.intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))].copy()
+    g.geometry = [translate(x, -e0, -n0) for x in shapely.make_valid(g.geometry.values)]; return g
+
+@lru_cache
+def sea(src):
+    w = vec('osm_water', src); return shapely.union_all(w.geometry[w['class'].isin(['ocean', 'bay', 'strait']) & w.geom_type.str.contains('Polygon')].values)
+
+@lru_cache
+def openwater(src):
+    """Mask water that the map also calls sea (the mask alone counts some buildings' footprints), plus what lies under decks."""
+    return masks(src)[0] & raster([sea(src)], 8) | raster([p for p, _ in decks(src)])
+
+@lru_cache
+def scan(src):
+    e0, n0 = parse(src); f = laspy.read(RAW/'slice_las'/f'{src}.las')
+    return np.asarray(f.x)-e0, np.asarray(f.y)-n0, np.asarray(f.z), np.asarray(f.classification)
+
+@lru_cache
+def decks(src):
+    """-> [(polygon, height or None where the deck slopes with the ground)]"""
+    x, y, z, c = scan(src); box = shapely.box(0, 0, SRC, SRC); pts = shapely.STRtree(shapely.points(x[c == 2], y[c == 2])); gz = z[c == 2]
+    water = masks(src)[0]; inf = vec('osm_infrastructure', src)
+    out = []
+    for g in inf.geometry[(inf['class'] == 'pier') & inf.geom_type.str.contains('Polygon')]:
+        g = g.intersection(box)
+        if g.is_empty or len(pts.query(g, predicate='intersects')) < .3*g.area: continue   # no ground on it: it floats
+        if g.area > 5000: g = g.intersection(sea(src))                                     # the mapped pier runs on into the street
+        for p in parts(g):
+            if p.area < 50: continue
+            i = pts.query(p.difference(p.buffer(-6)), predicate='intersects'); out.append((p.simplify(.4), float(np.median(gz[i]))))
+    b = vec('osm_buildings', src); b = b[b['name'].isin(PILED)]
+    if len(b):
+        r = 14; yy, xx = np.ogrid[-r:r+1, -r:r+1]; land = ~water
+        thin = land & ~nd.binary_opening(np.pad(land, r+1, 'edge'), xx*xx+yy*yy <= r*r)[r+1:-r-1, r+1:-r-1] & raster(b.geometry, 25)
+        for p in trace(thin):
+            if p.area > 400: out.append((p.simplify(1.2), None))
+    return out
+
+def widths(line, px, py, pz, tree):
+    """Look across the line every 2 m for the run of dock-height returns: -> widths, offsets, heights."""
+    W, O, Z = [], [], []
+    for s in np.arange(1, line.length-.5, 2.):
+        a, b = np.array(line.interpolate(s-.5).coords[0]), np.array(line.interpolate(s+.5).coords[0]); t = (b-a)/(np.linalg.norm(b-a) or 1); n = np.array([-t[1], t[0]]); m = (a+b)/2
+        i = tree.query(shapely.box(*(m-5), *(m+5))); d = np.c_[px[i], py[i]]-m; k = (np.abs(d@t) < 1) & (np.abs(d@n) < 4)
+        if k.sum() < 4: continue
+        off = d[k]@n; occ = np.histogram(off, 16, (-4, 4))[0] > 0; near = np.flatnonzero(occ[5:11])+5
+        if not len(near): continue
+        lo = hi = near[np.argmin(np.abs(near-7.5))]
+        while lo > 0 and occ[lo-1]: lo -= 1
+        while hi < 15 and occ[hi+1]: hi += 1
+        W.append((hi-lo+1)*.5); O.append((hi+lo+1)*.25-4); Z.append(np.median(pz[i][k]))
+    return W, O, Z
+
+@lru_cache
+def floats(src):
+    """-> [(polygon, deck height)], stats"""
+    x, y, z, c = scan(src); box = shapely.box(0, 0, SRC, SRC); water, _, _, level = masks(src); N = SRC+1
+    low = (c == 0) & (z > level+.23) & (z < 1.4); px, py, pz = x[low], y[low], z[low]; tree = shapely.STRtree(shapely.points(px, py))
+    fixed = shapely.union_all([p for p, _ in decks(src)]); inf = vec('osm_infrastructure', src); pier = inf[inf['class'] == 'pier']
+    got, offs, ws, seen = [], [], [], 0
+    for g in pier.geometry:
+        g = g.intersection(box).difference(fixed.buffer(1))
+        if g.is_empty: continue
+        if 'Polygon' in g.geom_type:
+            i = tree.query(g, predicate='intersects')
+            if len(i) > .3*g.area: got += [(p.simplify(.5), float(np.median(pz[i]))) for p in parts(g)]     # enough returns: it is really there
+            continue
+        for line in [p for p in shapely.get_parts(g) if p.geom_type == 'LineString' and p.length > 1]:
+            s = np.arange(0, line.length, 1.); q = shapely.get_coordinates(shapely.line_interpolate_point(line, s)).round().astype(int).clip(0, SRC)
+            if (~water[q[:, 1], q[:, 0]]).mean() > .7: continue                    # a path on the shore, not a float
+            W, O, Z = widths(line, px, py, pz, tree); ok = len(W) >= max(2, line.length/8)
+            w = float(np.clip(np.median(W), 1.5, 4)) if ok else 2.5; h = float(np.clip(np.median(Z), .55, 1.2)) if ok else .66
+            if ok: offs += O; ws.append(w); seen += line.length
+            got.append((line.buffer(w/2, cap_style='square', join_style='mitre'), h))
+    mapped = shapely.union_all([p for p, _ in got])
+    # flat dock-height patches the map lacks: solid returns, no water returns among them
+    def grid(m): a = np.zeros((N, N), bool); a[y[m].round().astype(int).clip(0, SRC), x[m].round().astype(int).clip(0, SRC)] = True; return a
+    solid = nd.uniform_filter((grid(low) & ~grid(c == 9)).astype('f4'), 3) > .6
+    solid &= water & (nd.distance_transform_edt(water) > 2) & ~raster([mapped], 4) & ~raster([fixed], 4)
+    added = [(a, .66) for p in trace(solid) if p.area >= 60 for a in parts(shapely.make_valid(p.buffer(.2, join_style="mitre").simplify(1.3)))]
+    got += added
+    U = shapely.union_all([p for p, _ in got]).simplify(.3); tz = shapely.STRtree([p for p, _ in got]); H = np.array([h for _, h in got])
+    out = [(p, float(np.median(H[tz.query(p, predicate='intersects')]))) for p in parts(U) if p.area > 8]
+    stats = dict(lines_seen_m=round(seen), median_width=round(float(np.median(ws)), 2) if ws else None, median_offset=round(float(np.median(np.abs(offs))), 2) if offs else None, patches_added=len(added), patch_m2=round(sum(p.area for p, _ in added)))
+    return out, stats
+
+def at(A, p): return nd.map_coordinates(A, [p[:, 1], p[:, 0]], order=1, mode='nearest')
+
+def walls(G, water, level):
+    """Where the land drops steeply to the sea, or to a low ledge beside it.
+    -> [(points, seaward normals, top heights)], max smoothing error, signed distance to the foot of the high ground (+ seaward)"""
+    near = nd.distance_transform_edt(~water) <= 12; low = water | (near & (G < level+1.3))
+    lab, _ = nd.label(low); low = water | np.isin(lab, np.unique(lab[water])) & low & (lab > 0)       # ledges open to the sea, not inland hollows
+    sd = nd.gaussian_filter(np.where(low, nd.distance_transform_edt(low)-.5, .5-nd.distance_transform_edt(~low)), 1.)
+    H = np.where(water, level, G)
+    gy, gx = np.gradient(sd); out = []; err = 0.
+    for c in find_contours(sd, 0):
+        line = shapely.LineString(c[:, ::-1])
+        if line.length < 8: continue
+        s = np.linspace(0, line.length, int(line.length/1.)+2); P = shapely.get_coordinates(shapely.line_interpolate_point(line, s)); closed = np.allclose(P[0], P[-1])
+        Q = nd.gaussian_filter1d(P, 1.5, axis=0, mode='wrap' if closed else 'nearest'); d = np.linalg.norm(Q-P, axis=1); Q = P+(Q-P)*np.minimum(1, .45/np.maximum(d, 1e-9))[:, None]
+        N = np.c_[at(gx, Q), at(gy, Q)]; N = nd.gaussian_filter1d(N, 2, axis=0); N /= np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
+        h1, h3 = at(G, Q-N), at(G, Q-3*N); foot = at(H, Q+1.5*N); steep = (h3-foot > 1.2) & (h1-foot > .8) & (nd.distance_transform_edt(~water)[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] < 9) & (Q > 2).all(1) & (Q < SRC-2).all(1)
+        steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)
+        top = nd.median_filter(np.maximum(at(G, Q-1.2*N), h1), 7)
+        for k in range(1, n+1):
+            i = np.flatnonzero(lab == k)
+            if len(i) < 4: continue
+            i = np.arange(max(i[0]-1, 0), min(i[-1]+2, len(Q)))                        # one step longer, so ends tuck into the slope
+            keep = shapely.LineString(Q[i]).simplify(.25); j = i[np.unique([np.argmin(((Q[i]-v)**2).sum(1)) for v in keep.coords])]
+            err = max(err, float(np.minimum(d[j], .45).max()+.25)); out.append((Q[j], N[j], top[j]))
+    return out, err, sd

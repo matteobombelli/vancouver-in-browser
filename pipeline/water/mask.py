@@ -17,5 +17,5 @@ def masks(src):
     lab, n = nd.label(~land); hits = np.bincount(lab[w9], minlength=n+1); hits[0] = 0; water = (hits >= 500)[lab]
     water = big(water, MIN_AREA); water = ~big(~water, MIN_AREA)
     low = np.full((N, N), np.inf); m = (c == 0) & (z < 1.6) & (z > .4); np.minimum.at(low, (i[m], j[m]), z[m])
-    pier = big(nd.binary_closing(np.isfinite(low)) & (nd.distance_transform_edt(water) > 3), 120)  # > 3 m out: not the seawall's own edge
+    pier = np.zeros_like(water)   # docks and decks are real meshes now (pipeline/shoreworks); nothing is drawn from this mask
     return water, pier, low, float(np.median(z[sea])) if sea.any() else None
