@@ -7,9 +7,9 @@ import { RANKS } from './data'
 export const NEAR = 0, MID = 1, FAR = 2, CASTER = 3
 /** Cross-fade bands in metres: near shape -> middle shape -> one card a tree; then cards -> clumps, and clumps -> nothing. */
 export const BAND = [[180, 230], [600, 800]] as const
-export const CARD_END = [1900, 2300] as const, CLUMP_END = [6500, 7500] as const
+export const CARD_END = [1900, 2300] as const, CLUMP_END = [15000, 18000] as const
 /** Cards thin out beyond this distance, and the ones left widen to cover the same ground. */
-export const THIN = 1200, KEEP = .25
+export const THIN = 1200, KEEP = .25, CLUMP_THIN = 4500, CLUMP_KEEP = .22      // the second pair: clumps
 export type Uniforms = Record<'uLeaf' | 'uEye' | 'uSunDir', IUniform>
 
 const NOISE = /* glsl */`
@@ -67,9 +67,9 @@ void treeVertex(out vec3 p, out vec3 n) {
 #elif LEVEL == 1
   gone = gone || f1 <= 0. || f2 >= 1.;
 #elif defined(CLUMP)
-  float shrink = 1. - smoothstep(${CLUMP_END[0]}., ${CLUMP_END[1]}., d), wider = shrink;
+  float shrink = 1. - smoothstep(${CLUMP_END[0]}., ${CLUMP_END[1]}., d), keep = clamp(pow(${CLUMP_THIN}. / d, 1.5), ${CLUMP_KEEP}, 1.), wider = shrink * inversesqrt(keep);
   h *= shrink;
-  gone = gone || f3 <= 0. || shrink <= 0.;
+  gone = gone || f3 <= 0. || shrink <= 0. || float(w >> 19u) >= keep * ${RANKS}.;
 #elif LEVEL == 2
   float keep = clamp(pow(${THIN}. / d, 1.5), ${KEEP}, 1.), wider = inversesqrt(keep);
   gone = gone || f2 <= 0. || f3 >= 1. || float(w >> 19u) >= keep * ${RANKS}.;

@@ -7,6 +7,21 @@ def outline():
     """Union of the mapped outlines the landmarks stand in for."""
     import geopandas as gpd, pandas as pd
     g = pd.concat([gpd.read_parquet(WORK/'vec'/f'osm_{t}.parquet', columns=['id', 'geometry']) for t in ('buildings', 'building_parts')]); return g.geometry[g.id.isin(replaced())].union_all()
+def low(src, reach=2.5):
+    """What the landmarks in and around a source tile have within `reach` m of the ground (map polygon): no tree, car or bench belongs there."""
+    import subprocess, numpy as np, shapely
+    from .grid import parse, SRC, ORIGIN
+    from .ground import height
+    subprocess.run(['node', 'tools/triangles.mjs', str(OUT/'landmarks'), str(WORK/'landmarks')], cwd=ROOT/'viewer', check=True)
+    e0, n0 = parse(src); H = height(src); out = []
+    for l in all():
+        p = WORK/'landmarks'/f"{l['slug']}.f32"
+        if not p.exists() or max(e0-l['e'], l['e']-e0-SRC, n0-l['n'], l['n']-n0-SRC) > l['size']+20: continue
+        T = np.fromfile(p, 'f4').reshape(-1, 3, 3).astype(float); T = np.stack([T[..., 0]+ORIGIN[0], ORIGIN[1]-T[..., 2], T[..., 1]], -1); c = T.mean(1)
+        k = (c[:, 0] > e0-20) & (c[:, 0] < e0+SRC+20) & (c[:, 1] > n0-20) & (c[:, 1] < n0+SRC+20); T, c = T[k], c[k]
+        if not len(T): continue
+        g = H(c[:, 0], c[:, 1]); k = (T[..., 2].min(1) < g+reach) & (T[..., 2].max(1) > g+.12); out += list(shapely.buffer(shapely.convex_hull(shapely.multipoints(T[k][..., :2])), .1, quad_segs=1))
+    return shapely.union_all(out) if out else shapely.Polygon()
 if __name__ == '__main__':
     L = [l for l in all() if (OUT/'landmarks'/f"{l['slug']}.glb").exists()]; (OUT/'landmarks').mkdir(parents=True, exist_ok=True)
     (OUT/'landmarks/index.json').write_text(json.dumps([{'slug': l['slug'], 'size': l['size'], **dict(zip('xyz', world(l['e'], l['n'], 0)))} for l in L])); print(len(L), 'landmarks')

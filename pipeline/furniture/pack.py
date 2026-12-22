@@ -5,6 +5,7 @@ import sys, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.spatial import cKDTree
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
+from pipeline.common.landmarks import low
 from pipeline.common import parts
 from pipeline.common.grid import SRC, parse
 from pipeline.ground.paint import LANE_HALF
@@ -150,8 +151,7 @@ def outward(xy, area):
     seg = shapely.linestrings(np.concatenate(seg)); return toward(xy, seg, shapely.STRtree(seg))[1]
 
 def footprints(t):
-    fp = outlines(t.src)
-    return fp.geometry.values
+    return np.concatenate([np.asarray(outlines(t.src).geometry.values, object), polygons(low(t.src))])
 
 def clear(d, t):
     """Out of buildings, then out of carriageway, bike track and crosswalk (streets clips those to the carriageway)

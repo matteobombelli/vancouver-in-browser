@@ -9,6 +9,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
+from pipeline.common.landmarks import low
 from pipeline.common.ground import height
 from pipeline.common import parts
 from pipeline.common.grid import WORK, OUT, SRC, parse
@@ -78,7 +79,7 @@ class Tile:
         ow = r[(r.oneway != 0) & r['class'].isin(list(HALF))]
         s.ow = [g if o > 0 else g.reverse() for g, o in zip(ow.geometry, ow.oneway)]; s.owt = shapely.STRtree(s.ow)
         s.alleys = service.geometry.values; s.at = shapely.STRtree(s.alleys)
-        s.fp = outlines(src).geometry.values; s.fpt = shapely.STRtree(s.fp)
+        s.fp = np.concatenate([np.asarray(outlines(src).geometry.values, object), polygons(low(src))]); s.fpt = shapely.STRtree(s.fp)
         region = union([closed.buffer(.4), s.lanes, s.drive, s.lots])
         s.region = region.difference(union(shapely.buffer(s.fp, .5, quad_segs=2)))
         water = load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]

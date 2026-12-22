@@ -7,7 +7,7 @@ LOG = WORK/'logs'
 NEEDS = {'ground.paint': ['buildings.build'], 'trees.pack': ['buildings.build'], 'names.build': ['buildings.build'], 'rooftops.pack': ['buildings.build'], 'balconies.pack': ['buildings.build'],
          'grass.pack': ['ground.paint', 'trees.pack'], 'furniture.pack': ['trees.pack', 'streets.pack'], 'wires.pack': ['furniture.pack'], 'covers.pack': ['furniture.pack'],
          'cars.pack': ['furniture.pack'], 'shops.pack': ['names.build', 'furniture.pack']}
-HEAVY = {'trees.pack': 3, 'cars.pack': 2, 'ground.paint': 2, 'grass.pack': 2}     # at most so many of a kind at once (memory)
+HEAVY = {'trees.pack': 3, 'cars.pack': 3, 'ground.paint': 2, 'grass.pack': 3}     # at most so many of a kind at once (memory)
 ok = lambda step, s: LOG/step/f'{s}.ok'
 def main(a):
     N = int(a[a.index('-j')+1]) if '-j' in a else 4; T = city(); skip = [x[5:] for x in a if x.startswith('--no-')]; steps = {k: v for k, v in NEEDS.items() if k not in skip}

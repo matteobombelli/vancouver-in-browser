@@ -46,7 +46,7 @@ export function* cellsOf(h: Index, t: Tile, d: DataView, out: Map<string, Cell>)
   }
 }
 
-export interface Clumps { x: number; z: number; lo: number; hi: number; data: Float32Array }
+export interface Clumps { x: number; z: number; lo: number; hi: number; data: Float32Array; upto: Uint32Array }
 /** The far file (4 bytes a clump, pipeline/trees/pack.py) -> the same four floats, in 500 m cells. */
 export function* clumpsOf(h: Index, t: Tile, d: DataView, out: Map<string, Clumps>) {
   const of = new Map<number, number[]>()
@@ -57,14 +57,18 @@ export function* clumpsOf(h: Index, t: Tile, d: DataView, out: Map<string, Clump
     const y = d.getUint8(p + 2) - 10, what = d.getUint8(p + 3), radius = (what >> 4 & 7) + 2, height = ((what & 15) + 1) * 3
     const c = Math.floor(z / CLUMPS) * 4 + Math.floor(x / CLUMPS); let list = of.get(c)
     if (!list) of.set(c, list = [])
-    list.push(t.x + x, y, t.z + z, height * 2 + radius * 10 * 256 + (what >> 7) * 65536)
+    list.push(t.x + x, y, t.z + z, height * 2 + radius * 10 * 256 + (what >> 7) * 65536 + (s >>> 16 & RANKS - 1) * 524288)
     if (p % 8000 === 7996) yield
   }
   for (const [c, list] of of) {
-    const x = t.x + c % 4 * CLUMPS, z = t.z + (c >> 2) * CLUMPS, data = new Float32Array(list)
+    const x = t.x + c % 4 * CLUMPS, z = t.z + (c >> 2) * CLUMPS, n = list.length / 4, data = new Float32Array(list.length)
+    // in order of rank, so that a prefix is an even sample of the wood
+    const upto = new Uint32Array(RANKS + 1); for (let i = 0; i < n; i++) upto[(list[i * 4 + 3] / 524288 | 0) + 1]++
+    for (let r = 0; r < RANKS; r++) upto[r + 1] += upto[r]
+    const next = upto.slice(); for (let i = 0; i < n; i++) data.set(list.slice(i * 4, i * 4 + 4), next[list[i * 4 + 3] / 524288 | 0]++ * 4)
     let lo = 1e9, hi = -1e9
     for (let i = 0; i < data.length; i += 4) { lo = Math.min(lo, data[i + 1]); hi = Math.max(hi, data[i + 1] + (data[i + 3] & 255) * .5) }
-    out.set(x + ',' + z, { x, z, lo, hi, data })
+    out.set(x + ',' + z, { x, z, lo, hi, data, upto })
     yield
   }
 }

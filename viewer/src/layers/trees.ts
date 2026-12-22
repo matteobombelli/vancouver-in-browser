@@ -7,7 +7,7 @@ import { parts, type Tile } from '../core/parts'
 import { CELL, CLUMPS, RANKS, SUB, cellsOf, clumpsOf, type Cell, type Clumps } from '../layers-lib/trees/data'
 import { leafAtlas } from '../layers-lib/trees/atlas'
 import { broadleafMid, broadleafNear, broadleafShade, card, coniferMid, coniferNear, coniferShade } from '../layers-lib/trees/geometry'
-import { BAND, CARD_END, CASTER, CLUMP_END, FAR, KEEP, MID, NEAR, THIN, treeMaterial, type Uniforms } from '../layers-lib/trees/material'
+import { BAND, CARD_END, CASTER, CLUMP_END, CLUMP_KEEP, CLUMP_THIN, FAR, KEEP, MID, NEAR, THIN, treeMaterial, type Uniforms } from '../layers-lib/trees/material'
 
 const SHADOW = 500 // trees this close to the camera cast
 
@@ -100,9 +100,9 @@ const make: LayerFactory = async ctx => {
         }
       })
     }
-    for (const [, c] of within(clumps, CLUMPS, p, CLUMP_END[1])) {
+    for (const [d, c] of within(clumps, CLUMPS, p, CLUMP_END[1])) {
       if (farthest(c, CLUMPS, p) < CARD_END[0] || !visible(c.x + CLUMPS / 2, (c.lo + c.hi) / 2, c.z + CLUMPS / 2, CLUMPS * .75)) continue
-      clump.push(c.data, 0, c.data.length / 4)
+      clump.push(c.data, 0, c.upto[Math.ceil(Math.max(CLUMP_KEEP, Math.min(1, (CLUMP_THIN / Math.max(d, 1)) ** 1.5)) * RANKS)])
     }
     for (const d of [...near, ...mid, far, clump]) d.send()
   }

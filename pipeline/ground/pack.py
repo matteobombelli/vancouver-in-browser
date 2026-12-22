@@ -3,9 +3,10 @@ usage: python -m pipeline.ground.pack E_N ... [IMAGE_DIR]   (default folder: dat
 import sys, os, subprocess, shutil, pathlib, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np, geopandas as gpd, shapely
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, parse, leaves
+from pipeline.trees.read import REC, SCALE, RAD
 Image.MAX_IMAGE_PIXELS = None
 def bearings(src):
     """The street grid's local bearing, degrees mod 90 x 2, one byte per 50 m cell (row 0 = south): the viewer's sidewalk joints and road repairs follow it."""
@@ -23,13 +24,25 @@ def bearings(src):
     top = np.bincount(np.round(deg).astype(int).ravel() % 90, minlength=90).argmax(); near = np.abs((deg-top+45) % 90-45) < 3
     deg[near] = (top+np.median((deg[near]-top+45) % 90-45)) % 90       # one angle over a regular grid: no seams in it
     (OUT/'ground/dir').mkdir(parents=True, exist_ok=True); (OUT/'ground/dir'/f'{src}.bin').write_bytes(np.round(deg*2).astype('u1').tobytes())
+CROWN = {False: (92, 116, 58), True: (58, 82, 50)}         # broadleaf, conifer: the far trees' colours as the ground shader wants them
+def crowns(src, img):
+    """The picture used from 2.5 km on, with the trees painted in: they are drawn only up to 7 km (pipeline.trees.pack first)."""
+    f = OUT/'trees'/f'{src}.bin'
+    if not f.exists(): return img
+    r = np.fromfile(f, REC); s = 4*img.width/SRC; big = Image.new('L', (img.width*4, img.height*4)); fir = big.copy()     # 4 x 4 samples a pixel; 1.4: seen from the side they hide more
+    A, B = ImageDraw.Draw(big), ImageDraw.Draw(fir)
+    for x, z, d, k in zip(r['x']*SCALE*s, r['z']*SCALE*s, r['radius']*RAD*s*1.4, np.isin(r['kind'], [1, 6])): A.ellipse((x-d, z-d, x+d, z+d), fill=255); k and B.ellipse((x-d, z-d, x+d, z+d), fill=255)
+    a, b = (np.asarray(i.resize(img.size, Image.BOX), float)[..., None]/255 for i in (big, fir)); b = np.minimum(b, a)
+    p = np.asarray(img, float); return Image.fromarray((p*(1-a)+np.array(CROWN[False])*(a-b)+np.array(CROWN[True])*b).round().astype('u1'))
 def main(folder, names):
     t = time.time(); tmp = WORK/'G3/pack'/str(os.getpid()); jobs = []
+    far = '--far' in names; names = [n for n in names if n != '--far']         # --far: only the distant pictures
     for f in sorted(p for p in folder.iterdir() if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.tif', '.tiff') and (not names or p.stem in names)):
         bearings(f.stem); img = Image.open(f).convert('RGB'); e0, n0 = parse(f.stem); sx, sy = img.width/SRC, img.height/SRC
         for lod, name, size in [(0, n, LEAF) for n in leaves(f.stem)] + [(1, f.stem, SRC), (2, f.stem, SRC)]:
+            if far and lod != 2: continue
             e, n = parse(name); x, y = (e-e0)*sx, (n0+SRC-n-size)*sy; d = tmp/str(lod); d.mkdir(parents=True, exist_ok=True)
-            img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
+            small = img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)); (crowns(f.stem, small) if lod == 2 else small).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
     def encode(p):
         subprocess.run(['node', str(ROOT/'viewer/tools/ktx.mjs'), str(p)], check=True, stdout=subprocess.DEVNULL)
         k = p.with_suffix('.ktx2'); dst = OUT/'ground'/p.parent.name; dst.mkdir(parents=True, exist_ok=True); shutil.move(k, dst/k.name); p.unlink()

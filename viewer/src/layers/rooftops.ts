@@ -40,7 +40,7 @@ const make: LayerFactory = async ctx => {
   const head = await (await fetch('/tiles/rooftops/index.json')).json()
   // each leaf's file carries its own units (mesh.userData): 14 bytes each, see pipeline/rooftops/scene.py
   function read({ units, offset }: { units: string; offset: number[] }) {
-    const raw = atob(units), bytes = new DataView(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer), list: Unit[] = []
+    const raw = atob(units || ''), bytes = new DataView(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer), list: Unit[] = []
     for (let o = 0; o < bytes.byteLength; o += head.stride) {
       const p = (k: number) => offset[k] + bytes.getUint16(o + 2 * k, true) / head.scale[k], u8 = (k: number) => bytes.getUint8(o + k)
       const w = u8(6) / 10, d = u8(7) / 10, h = u8(8) / 10, found = head.kinds[u8(10) & 127], kind = found === 'ahu' && w > 2.4 * d ? 'duct' : found   // a long narrow unit is a pipe run: fans would smear

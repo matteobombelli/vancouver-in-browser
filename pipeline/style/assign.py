@@ -114,7 +114,7 @@ def shade(rgb, bid, salt, amp):
 def hexrgb(s):
     if not isinstance(s, str) or len(s) != 7 or s == '#000000': return None
     h, sat, v = colorsys.rgb_to_hsv(*(int(s[i:i+2], 16)/255 for i in (1, 3, 5)))                # mappers write 'blue' and 'red'; no wall is that blue
-    return tuple(int(np.clip(round(c*255), 40, 222)) for c in colorsys.hsv_to_rgb(h, min(sat, .3+.3*sat), v*(1-.35*max(sat-.5, 0)/.5)))     # nor purely white or black
+    return tuple(int(np.clip(round(c*255), 40, 222)) for c in colorsys.hsv_to_rgb(h, min(sat, .24 if .5 < h < .9 else .3+.3*sat), v*(1-.35*max(sat-.5, 0)/.5)))     # nor purely white or black
 
 def roof(x, style):
     if (c := hexrgb(x.roof_color)): return c, 'osm roof colour'

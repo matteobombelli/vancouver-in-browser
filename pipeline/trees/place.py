@@ -4,7 +4,7 @@ import numpy as np, pandas as pd, shapely
 from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 from pipeline.common.grid import SRC, parse
-from pipeline.common.landmarks import outline
+from pipeline.common.landmarks import outline, low
 from pipeline.ground.paint import HALF, LANE_HALF
 from pipeline.streets.pack import vectors, surfaces, polygons, U
 from pipeline.water.mask import masks
@@ -43,7 +43,7 @@ class Land:
             road=closed.buffer(KERB, quad_segs=4),
             lane=U([lanes.buffer(.3, quad_segs=2), U(shapely.buffer(r.geometry[drive].values, half, quad_segs=4)), U(buf(r[service], 2.2))]),
             rail=U([U(buf(rail, 2.6)), U(buf(load('city_railways'), 2.6))]),
-            building=U([U(buf(fp, .5)), outline().buffer(.5)]),
+            building=U([U(buf(fp, .5)), outline().buffer(.5), low(src).buffer(.5)]),
             deck=U([U(shapely.buffer(bridge.geometry.values, deck_half.to_numpy(float))), U(buf(el, 4)), U(buf(pier[pier.geom_type.str.contains('Polygon')], .3)), U(buf(pier[pier.geom_type.str.contains('Line')], 1.8))]),
             crossing=U([U(buf(cross, 3)), U(buf(doors, 1.5))]),
             water=U(buf(pond, .3)))
