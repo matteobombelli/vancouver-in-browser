@@ -171,3 +171,26 @@ Small fix jobs follow until the pass marks below are met.
 1. **Approval to download 24.6 GB** (LiDAR and photos) from Metro Vancouver's open data. The Mac has about 250 GB free.
 2. **The MrSID decoder:** if it requires accepting a licence, that has to be you. I'll send the link and terms first.
 3. **A look at the finished test tile** at the end of Wave 2.
+
+## Detail phase (asked for after the first flight, before the whole city)
+
+Goal: much more detail on the downtown tile at the same smoothness. Rules and budgets are in `docs/CONTRACTS.md`, "Detail phase". Everything together may add 4 ms a frame at 2560x1440 (it was 4.1 ms in the street view).
+
+| Job | What | Positions |
+|---|---|---|
+| S1 | Close-up surface textures, drawn at start-up | - |
+| S2 | Sky, sun, moon, shadows and reflections over 24 hours | Real sun path, 22 September |
+| S3 | Street-lamp light and glow | Real lamps |
+| S4 | Windows with depth, rooms behind glass, lit at night; wall materials | Real buildings, invented windows |
+| S5 | Rooftop units and parapets | Laser scan; some filler |
+| S6 | Manholes, storm drains, valve covers, junction boxes | City records |
+| S7 | Trolley wires, utility poles and lines | Mapped routes and poles; heights from standards |
+| S8 | Cars | Laser scan |
+| S9 | Asphalt, sidewalk joints, kerbs, ground close up | - |
+| S10 | Meters, map stands, shelters, food carts, fountains, public art | City records, OpenStreetMap |
+| S11 | Shopfronts, awnings and real shop names | City storefront survey 2026 |
+| S12 | Grass near the camera | Mapped parks and lawns |
+| S13 | Time-of-day control | - |
+| S14 | Water and far land at night; skyline in reflections | - |
+| S15 | Roof surfaces | Real roof colours |
+| S16 | Balconies on residential towers | Laser scan where visible; otherwise by style |
