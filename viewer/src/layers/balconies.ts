@@ -1,6 +1,7 @@
 import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { hidden } from '../core/hidden'
 import { offsets, parts, type Tile } from '../core/parts'
 // Balconies from pipeline/balconies/pack.py. Three instanced meshes: slabs, rails (glass, pickets or concrete), and near by a few chairs and plants.
 // Cells of 250 m are refilled into them: everything within NEAR (so the shadows are whole), farther out only what the camera sees.
@@ -13,10 +14,23 @@ const fade = (R: number) => `
 { float f = 1. - smoothstep(${(R * .8).toFixed(1)}, ${R.toFixed(1)}, distance(cameraPosition, instanceMatrix[3].xyz));
   transformed.z = mix(-.25, transformed.z, f); transformed.y *= step(.001, f); }`
 
-function slabMaterial(R: number) {
+/** Only the three faces that can show: the front, the side nearer the eye, and the bottom or the top. As it stands here (right side, bottom) it casts the shadow: that is drawn from the faces turned away from the sun. */
+function slabGeometry() {
+  const g = new BufferGeometry(), y = -SLAB, z0 = -.02, z1 = 1
+  g.setAttribute('position', new BufferAttribute(new Float32Array([-.5, y, z1, .5, y, z1, .5, 0, z1, -.5, 0, z1, .5, y, z1, .5, y, z0, .5, 0, z0, .5, 0, z1, .5, y, z1, -.5, y, z1, -.5, y, z0, .5, y, z0]), 3))
+  g.setAttribute('normal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0]), 3))
+  return g.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11])
+}
+/** Turns the side or the bottom round when the eye is on its other side. */
+const turn = `#include <beginnormal_vertex>
+vec3 toEye = cameraPosition - instanceMatrix[3].xyz; bool round_ = normal.x != 0. && dot(toEye, instanceMatrix[0].xyz) < 0. || normal.y != 0. && toEye.y > 0.; if (round_) objectNormal = -objectNormal;`
+const turned = `
+if (round_) { if (normal.x != 0.) transformed.xz = vec2(-transformed.x, .98 - transformed.z); else transformed.xy = vec2(-transformed.x, 0.); }`
+
+function slabMaterial(R: number, open = false) {
   const m = new MeshStandardMaterial({ roughness: .85 })
-  m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + fade(R)) }
-  m.customProgramCacheKey = () => 'balcony slab ' + R
+  m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + (open ? turned : '') + fade(R)); if (open) s.vertexShader = s.vertexShader.replace('#include <beginnormal_vertex>', turn) }
+  m.customProgramCacheKey = () => `balcony slab ${R} ${open}`
   return share(m)
 }
 
@@ -135,7 +149,7 @@ const make: LayerFactory = async ctx => {
     return o
   }
   // a unit slab: 1 wide, its top at 0, from just inside the wall out to 1
-  const slabs = mesh(new BoxGeometry(1, SLAB, 1.02).translate(0, -SLAB / 2, .49), slabMaterial(FAR), MOST)
+  const slabs = mesh(slabGeometry(), slabMaterial(FAR, true), MOST)
   slabs.castShadow = true
   slabs.instanceColor = new InstancedBufferAttribute(new Float32Array(MOST * 3), 3)
   const rg = railGeometry(), aRail = new InstancedBufferAttribute(new Float32Array(MOST * 4), 4)
@@ -145,7 +159,7 @@ const make: LayerFactory = async ctx => {
   things.instanceColor = new InstancedBufferAttribute(new Float32Array(THINGS * 3), 3)
 
   const frustum = new Frustum(), view = new Matrix4()
-  let last = '', lastNear = '', id = 0
+  let last = '', lastNear = '', id = 0, filled = 0, filledWith = -1, drawn = new Set<number>()
   const ids = new WeakMap<Cell, number>(), used = (a: InstancedBufferAttribute, n: number) => { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true }
   return {
     name: 'balconies',
@@ -154,19 +168,20 @@ const make: LayerFactory = async ctx => {
       stream.update(camera)
       frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, ctx.camera.reversedDepth)
       const show: { c: Cell; d: number; seen: boolean }[] = []
-      let key = version + ':', near = version + ':'
+      let key = version + ':', near = version + ':'; const list = new Set<number>()
       for (const c of cells) {
         const d = c.box.distanceToPoint(camera.position)
         if (d > FAR) continue
         const seen = frustum.intersectsBox(c.box)
         if (d > NEAR && !seen) continue
         let i = ids.get(c); if (i === undefined) ids.set(c, i = id++)
-        show.push({ c, d, seen }); key += i + ' '
+        if (d > NEAR && hidden(ctx, 'balconies/' + i, [c.box.min.x, c.box.min.y, c.box.min.z, c.box.max.x, c.box.max.y, c.box.max.z])) continue
+        show.push({ c, d, seen }); list.add(i); key += i + ' '
         if (d <= NEAR) near += i + ' '
         if (d <= STUFF && seen) key += 's '
       }
-      if (key === last) return
-      last = key
+      const now = performance.now(); if (key === last || now - filled < 1000 && filledWith === version && [...list].every(i => drawn.has(i))) return // something only went out of sight: no hurry
+      last = key; filled = now; drawn = list; filledWith = version
       show.sort((a, b) => a.d - b.d)
       let n = 0, k = 0
       for (const { c, d, seen } of show) {

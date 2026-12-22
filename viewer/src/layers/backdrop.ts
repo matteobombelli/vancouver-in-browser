@@ -1,8 +1,9 @@
-import { AdditiveBlending, BufferAttribute, BufferGeometry, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
+import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, Matrix3, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type LayerFactory } from '../core/types'
 import { day } from '../core/day'
+import { hidden } from '../core/hidden'
 
 // Night: invented lights over the built-up land (main streets on an 800 m grid, scattered ones between), ski runs on
 // Grouse, and the streaks all shore lights leave on the water (the city's from the real lamp positions). Seeded, so always alike.
@@ -170,6 +171,21 @@ void main() {
 }`,
   }))
 }
+/** Cuts the mesh into 4 km blocks, drawn with one call, so that what is behind the camera costs nothing. */
+function blocks(root: Object3D, mat: MeshStandardMaterial) {
+  const parts: BufferGeometry[] = [], v = new Vector3(), n = new Matrix3(); let verts = 0, idx = 0; root.updateMatrixWorld(true)
+  root.traverse(o => {
+    if (!(o instanceof Mesh)) return
+    const { position: P, normal: N, color: C } = o.geometry.attributes, I = o.geometry.index!, cells = new Map<string, number[]>(); n.getNormalMatrix(o.matrixWorld)
+    for (let t = 0; t < I.count; t += 3) { v.fromBufferAttribute(P, I.getX(t)).applyMatrix4(o.matrixWorld); const k = `${Math.floor(v.x / 4000)},${Math.floor(v.z / 4000)}`; let c = cells.get(k); if (!c) cells.set(k, c = []); c.push(I.getX(t), I.getX(t + 1), I.getX(t + 2)) }
+    for (const list of cells.values()) {
+      const at = new Map<number, number>(), index = list.map(i => { let j = at.get(i); if (j === undefined) at.set(i, j = at.size); return j }), pos = new Float32Array(at.size * 3), nor = new Int8Array(at.size * 4), col = new Uint8Array(at.size * 4)
+      for (const [i, j] of at) { v.fromBufferAttribute(P, i).applyMatrix4(o.matrixWorld).toArray(pos, j * 3); v.fromBufferAttribute(N, i).applyMatrix3(n).normalize(); nor.set([v.x * 127, v.y * 127, v.z * 127], j * 4); col.set([C.getX(i) * 255 + .5, C.getY(i) * 255 + .5, C.getZ(i) * 255 + .5, 255], j * 4) }
+      parts.push(new BufferGeometry().setIndex(new BufferAttribute(new Uint32Array(index), 1)).setAttribute('position', new BufferAttribute(pos, 3)).setAttribute('normal', new BufferAttribute(nor, 4, true)).setAttribute('color', new BufferAttribute(col, 4, true))); verts += at.size; idx += index.length
+    }
+  })
+  const out = new BatchedMesh(parts.length, verts, idx, mat); out.name = 'backdrop'; out.frustumCulled = out.sortObjects = false; const boxes = parts.map(g => { const id = out.addInstance(out.addGeometry(g)); g.computeBoundingBox(); const { min, max } = g.boundingBox!; return { id, on: true, box: [min.x, min.y, min.z, max.x, max.y, max.z] } }); return { out, boxes }
+}
 /** The far mountains and suburbs: one static mesh, loaded whole. Built by pipeline/backdrop. */
 const make: LayerFactory = ctx => {
   const mat = new MeshStandardMaterial({ roughness: 1, vertexColors: true })
@@ -205,10 +221,9 @@ float noise(float size, float px) { vec2 p = mat2(.8, .6, -.6, .8) * vAt.xz / si
       wood = mix(wood, raw, smoothstep(.09, .15, raw.g));
       diffuseColor.rgb *= mix(wood, built, town);`)
   }
-  let busy = true, night: (Points<BufferGeometry, ShaderMaterial> | Mesh<InstancedBufferGeometry, ShaderMaterial>)[] = []
+  let busy = true, look = () => {}, night: (Points<BufferGeometry, ShaderMaterial> | Mesh<InstancedBufferGeometry, ShaderMaterial>)[] = []
   new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/tiles/backdrop/backdrop.glb').then(g => {
-    g.scene.traverse(o => { if (o instanceof Mesh) { o.material = mat; o.matrixAutoUpdate = true } })
-    ctx.scene.add(g.scene)
+    const { out, boxes } = blocks(g.scene, mat); ctx.scene.add(out); look = () => { for (const b of boxes) { const on = !hidden(ctx, 'backdrop/' + b.id, b.box); if (on !== b.on) out.setVisibleAt(b.id, b.on = on) } }
     return city().then(({ shore: near, detailed }) => {
       const { lights, shore } = scatter(survey(g.scene, detailed))
       night = [dots(lights), streaks(shore.concat(near))]
@@ -219,6 +234,7 @@ float noise(float size, float px) { vec2 p = mat2(.8, .6, -.6, .8) * vAt.xz / si
   return {
     name: 'backdrop', busy: () => busy,
     update() {
+      look()
       for (const o of night) {
         o.visible = day.u.uDayNight.value > .01
         if (o.visible) ctx.renderer.getDrawingBufferSize(o.material.uniforms.screen.value)

@@ -1,14 +1,16 @@
-"""OSM-derived Overture layers for the city + 1.5 km margin -> data/work/vec/osm_*.parquet (EPSG:26910, shifted).
-python -m pipeline.overture.extract <roads|rail|water|land_use|land_cover|land|infrastructure|buildings|building_parts|all>"""
-import json, sys
+"""OSM-derived Overture layers for the whole region + 1.5 km margin -> data/work/vec/new/osm_*.parquet (EPSG:26910, shifted).
+python -m pipeline.overture.extract <roads|rail|water|land_use|land_cover|land|infrastructure|buildings|building_parts|all>
+Then `python -m pipeline.overture.swap` compares them with the files in use and puts them in place."""
+import functools, json, sys
 from concurrent.futures import ProcessPoolExecutor
 import duckdb, geopandas as gpd, numpy as np, pandas as pd, shapely
 from shapely.ops import substring
-from pipeline.common.grid import CRS, SHIFT, WORK
+from pipeline.common.grid import CRS, SHIFT, SRC, WORK, parse
+from pipeline.common.region import region
 
 BASE = 's3://overturemaps-us-west-2/release/2026-12-16.0/theme='
-W, E, S, N = -123.245, -123.000, 49.185, 49.330
-VEC, CACHE = WORK/'vec', WORK/'D4'
+FIRST, MARGIN = (-123.245, 49.185, -123.000, 49.330), 1500      # the box of the first extract, city only: everything in it stays
+VEC, NEW = WORK/'vec', WORK/'vec/new'
 BLD = ('height,min_height,num_floors,num_floors_underground,min_floor,level,is_underground,facade_color,facade_material,'
        'roof_material,roof_shape,roof_direction,roof_orientation,roof_color,roof_height')
 # type -> (overture path, columns, filter)
@@ -29,15 +31,23 @@ def connect():
     c.execute("install httpfs;load httpfs;install spatial;load spatial;set s3_region='us-west-2';set memory_limit='1200MB';set threads=4;set enable_progress_bar=false")
     return c
 
-def where(extra): return f'bbox.xmin<{E} and bbox.xmax>{W} and bbox.ymin<{N} and bbox.ymax>{S} and {extra}'
+def where(extra):
+    w, s, e, n = gpd.GeoSeries([extent().buffer(100)], crs=CRS).to_crs(4326).total_bounds
+    return f'bbox.xmin<{e} and bbox.xmax>{w} and bbox.ymin<{n} and bbox.ymax>{s} and {extra}'
+
+def near(g, lonlat):
+    """Features whose own box touches the extent, or the first extract's box."""
+    b, f = shapely.bounds(lonlat), FIRST
+    return shapely.intersects(shapely.box(*shapely.bounds(g).T), extent()) | ((b[:, 0] < f[2]) & (b[:, 2] > f[0]) & (b[:, 1] < f[3]) & (b[:, 3] > f[1]))
 
 def fetch(t):
     path, cols, extra = TYPES[t]
     d = connect().sql(f"""select id,{cols},sources[1].dataset as src,st_aswkb(geometry) wkb
         from read_parquet('{BASE}{path}/*') where {where(extra)} order by id""").to_arrow_table().to_pylist()
     d = pd.DataFrame(d)
-    g = gpd.GeoSeries.from_wkb(d.pop('wkb').map(bytes), crs=4326).to_crs(CRS)
-    g = shapely.transform(g.values, lambda xy: xy + SHIFT['osm'])
+    ll = gpd.GeoSeries.from_wkb(d.pop('wkb').map(bytes), crs=4326)
+    g = shapely.transform(ll.to_crs(CRS).values, lambda xy: xy + SHIFT['osm'])
+    k = near(g, ll.values); d, g = d[k].reset_index(drop=True), g[k]
     d['name'] = d.pop('names').map(lambda n: n and n['primary']) if 'names' in d else None
     for col in ('source_tags',):
         if col in d: d[col] = d[col].map(lambda v: None if v is None else json.dumps(dict(v)))
@@ -57,10 +67,13 @@ def fetch(t):
         g = np.concatenate([g, parts])
     return d, g
 
+@functools.cache
 def extent():
-    box = shapely.segmentize(shapely.box(W, S, E, N), 0.005)
-    g = gpd.GeoSeries([box], crs=4326).to_crs(CRS).values
-    return shapely.transform(g, lambda xy: xy + SHIFT['osm'])[0]
+    """The region's tiles with 1.5 km around them, and the first extract's box; no holes."""
+    box = gpd.GeoSeries([shapely.segmentize(shapely.box(*FIRST), 0.005)], crs=4326).to_crs(CRS).values
+    t = np.array([parse(t) for t in region()])
+    g = shapely.union_all([*shapely.transform(box, lambda xy: xy + SHIFT['osm']), *shapely.box(*(t-MARGIN).T, *(t+SRC+MARGIN).T)])
+    return shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(g)])
 
 def span(r):
     a, b = r['between'] or (None, None)
@@ -82,8 +95,9 @@ def split(t):
     path, cols, extra = TYPES[t]
     raw = connect().sql(f"""select id,{cols},sources[1].dataset as src,st_aswkb(geometry) wkb
         from read_parquet('{BASE}{path}/*') where {where(extra)} order by id""").to_arrow_table().to_pylist()
-    g = gpd.GeoSeries.from_wkb([bytes(r.pop('wkb')) for r in raw], crs=4326).to_crs(CRS)
-    g = shapely.transform(g.values, lambda xy: xy + SHIFT['osm'])
+    ll = gpd.GeoSeries.from_wkb([bytes(r.pop('wkb')) for r in raw], crs=4326)
+    g = shapely.transform(ll.to_crs(CRS).values, lambda xy: xy + SHIFT['osm'])
+    k = near(g, ll.values); raw, g = [r for r, i in zip(raw, k) if i], g[k]
     road = t == 'roads'
     flagkey = 'road_flags' if road else 'rail_flags'
     flags = ['is_bridge', 'is_tunnel'] + (['is_link', 'is_covered', 'is_indoor', 'is_under_construction', 'is_abandoned'] if road
@@ -116,12 +130,13 @@ def split(t):
 
 def run(t):
     d, g = split(t) if t in ('roads', 'rail') else fetch(t)
-    out = VEC/f'osm_{t}.parquet'
+    if t == 'roads': d['oneway'] = d.oneway.astype('int8')
+    out = NEW/f'osm_{t}.parquet'
     gpd.GeoDataFrame(d, geometry=np.asarray(g), crs=CRS).to_parquet(out, write_covering_bbox=True)
     print(t, len(d), 'rows,', d['id'].nunique(), 'features', flush=True)
 
 if __name__ == '__main__':
-    VEC.mkdir(parents=True, exist_ok=True)
+    NEW.mkdir(parents=True, exist_ok=True)
     if sys.argv[1] == 'all':
-        with ProcessPoolExecutor(3) as p: list(p.map(run, TYPES))
+        with ProcessPoolExecutor(2) as p: list(p.map(run, TYPES))
     else: run(sys.argv[1])

@@ -1,7 +1,8 @@
 """Ground paint + vectors -> where grass blades grow: one byte per 0.5 m, north up, lossless WebP.
 usage: python -m pipeline.grass.pack 490500_5458500   (after pipeline.ground.paint)
-byte 0 = bare, else 1 + colour*5 + level-1. Levels: 1 mown lawn, 2 rough grass, 3 planting bed, 4 longer lawn (round trunks and walls),
-5 lawn under a tree (fallen leaves). The .json holds the colours: what the ground picture shows there, so blades match it."""
+byte 0 = bare, else 1 + colour*LEVELS + level-1. Levels: 1 mown lawn, 2 rough grass, 3 planting bed, 4 longer lawn (round trunks and walls),
+5 lawn under a tree (fallen leaves), 6 forest floor (fern, salal, logs), 7 lawn of a boulevard: as high as the sidewalk. The .json holds the colours: what the
+ground picture shows there, so blades match it; and `levels` (files without it have 5). Where data/work/yards/SRC_ground.parquet exists, gardens have blades on its lawns alone."""
 import sys, json, time, numpy as np, geopandas as gpd, shapely
 from PIL import Image
 from rasterio.features import rasterize
@@ -9,24 +10,22 @@ from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter, maximum_filter
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, parse, lock
-from pipeline.streets.pack import vectors, surfaces, U
+from pipeline.streets.ways import of
+from pipeline.trees.build import woods
+from pipeline.trees.detect import vec
 from pipeline.trees.read import standing
 Image.MAX_IMAGE_PIXELS = None
-RES, MARGIN = .5, .25
+RES, MARGIN, LEVELS = .5, .25, 7
 N = int(SRC/RES)
 
 def raster(geoms, e0, n0, touched=False):
     g = [x for x in np.atleast_1d(np.asarray(geoms, object)) if x is not None and not x.is_empty]
     return rasterize(g, (N, N), transform=from_origin(e0, n0+SRC, RES, RES), all_touched=touched, dtype='uint8').astype(bool) if g else np.zeros((N, N), bool)
 
-def forbidden(src):
+def forbidden(src, fp):
     """Everything drawn that no blade may stand on (map geometry, before the margin)."""
-    load, r = vectors(src); road, closed, walk = surfaces(load, r)
-    foot = r[r['class'].isin(['footway', 'path', 'steps', 'pedestrian', 'cycleway', 'service'])]
-    half = np.where(foot['class'].eq('service'), 2.4, np.where(foot['class'].eq('cycleway'), 1.6, 1.3))
-    water = load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
-    e0, n0 = parse(src); fp = outlines(src)
-    return [road, closed, walk, *shapely.buffer(foot.geometry.values, half), *water.geometry, *fp.geometry.make_valid()]
+    W = of(src); e0, n0 = parse(src); water = vec('osm_water', shapely.box(e0, n0, e0+SRC, n0+SRC)); water = water[water.geom_type.str.contains('Polygon')]
+    return [W.closed, W.lanes, W.service, W.apron, W.path, W.bike, W.gravel, W.board, W.trail, W.side, W.paved, W.track, W.plaza, W.shoulder, *[l.buffer(w) for l, w in W.steps], *water.geometry, *fp], W.boulevard
 
 def pack(src):
     e0, n0 = parse(src)
@@ -34,15 +33,21 @@ def pack(src):
     # the ground shader's own test (layers/terrain.ts): green, not too pale, not water
     R, G, B = (rgb[..., i].astype('i2') for i in range(3))
     green = (2*G-R-B)/np.maximum(R+G+B, 1).astype('f4'); veg = (green > .067) & (B < R+4) & (G < 138)
-    bare = maximum_filter(~veg, 2*int(MARGIN/.25)+1)
-    free = ~bare.reshape(N, 2, N, 2).any((1, 3))
-    bad = shapely.buffer(np.asarray(forbidden(src), object), MARGIN, quad_segs=4)
-    free &= ~raster(bad, e0, n0, touched=True)
+    bare = maximum_filter(~veg, 2*int(MARGIN/.25)+1); fp = outlines(src).geometry.make_valid().values
+    bad, boulevard = forbidden(src, fp); yards = WORK/'yards'/f'{src}_ground.parquet'; lawn = None
+    if yards.exists():
+        g = gpd.read_parquet(yards); lawn = raster(g.geometry[g.kind.eq('lawn')].values, e0, n0); bad += list(g.geometry[~g.kind.eq('lawn')])
+    verge, wood = raster(boulevard, e0, n0), raster(woods(src), e0, n0)
+    free = ~bare.reshape(N, 2, N, 2).any((1, 3)) | verge | wood
+    if lawn is not None: free |= lawn
+    free &= ~raster(shapely.buffer(np.asarray([g for g in bad if g is not None and not g.is_empty], object), MARGIN, quad_segs=4), e0, n0, touched=True)
 
     # colour of the ground, grain smoothed away, 7 of them
-    w = gaussian_filter(veg.astype("f4"), 10)
-    col = np.stack([gaussian_filter(rgb[..., i].astype('f4')*veg, 10)/np.maximum(w, 1e-3) for i in range(3)], -1)
-    col = col.reshape(N, 2, N, 2, 3).mean((1, 3))
+    half = lambda a: a.reshape(N, 2, N, 2).mean((1, 3))
+    w = gaussian_filter(half(veg.astype("f4")), 5, truncate=3)
+    col = np.stack([gaussian_filter(half(rgb[..., i]*veg.astype('f4')), 5, truncate=3)/np.maximum(w, 1e-3) for i in range(3)], -1)
+    usual = col[free & (w > .2)]; usual = np.median(usual, 0) if len(usual) else np.array([88, 104, 52])
+    col = np.where(w[..., None] > .02, col, usual)        # a lawn the picture does not show green
     sample = col[free][::max(1, int(free.sum())//100000)].astype('u1')
     if not len(sample): sample = np.zeros((1, 3), 'u1')
     pal = Image.fromarray(sample[None]).quantize(7, Image.MEDIANCUT)
@@ -57,22 +62,23 @@ def pack(src):
     level[areas('osm_land_use', ['meadow'])] = 2
     level[areas('osm_land_use', ['garden', 'flowerbed']) | areas('osm_land', ['shrub', 'scrub'])] = 3
     # longer along walls and fences of buildings, and round trunks; under crowns the fallen leaves
-    fp = outlines(src)
-    edge = raster(shapely.buffer(fp.geometry.make_valid().values, .9), e0, n0)
+    edge = raster(shapely.buffer(fp, .9), e0, n0)
     T = standing(src); pts = shapely.points(T[:, :2])
     under = raster(shapely.buffer(pts, np.maximum(T[:, 2]*.9, 1), quad_segs=4), e0, n0)
     trunk = raster(shapely.buffer(pts, .8, quad_segs=4), e0, n0, touched=True)
     level[under & (level == 1)] = 5
     level[(edge | trunk) & ((level == 1) | (level == 5))] = 4
+    if lawn is not None: level[lawn & (level == 3)] = 1
+    level[wood] = 6; level[verge] = 7
 
-    out = np.where(free, 1+idx*5+level-1, 0).astype('u1')
+    out = np.where(free, 1+idx*LEVELS+level-1, 0).astype('u1')
     d = OUT/'grass'; d.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(d/f'{src}.webp', lossless=True, quality=100, method=6, exact=True)
-    (d/f'{src}.json').write_text(json.dumps({'res': RES, 'n': N, 'colours': colours.tolist()}))
+    Image.fromarray(out).save(d/f'{src}.webp', lossless=True, quality=50, method=3, exact=True)
+    (d/f'{src}.json').write_text(json.dumps({'res': RES, 'n': N, 'levels': LEVELS, 'colours': colours.tolist()}))
     if not free.any(): (d/f'{src}.webp').unlink()
     with lock('grass'): (d/'index.json').write_text(json.dumps(sorted(p.stem for p in d.glob('*.webp'))))
     np.save(WORK/'S12'/f'{src}.npy', out)
-    share = {n: int((free & (level == i)).sum()*RES*RES) for i, n in enumerate(['lawn', 'rough', 'bed', 'long', 'under_tree'], 1)}
+    share = {n: int((free & (level == i)).sum()*RES*RES) for i, n in enumerate(['lawn', 'rough', 'bed', 'long', 'under_tree', 'forest', 'boulevard'], 1)}
     return share, len(out[out > 0])
 
 if __name__ == '__main__':

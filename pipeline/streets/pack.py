@@ -1,73 +1,21 @@
-"""Vectors + terrain heights -> raised sidewalks, kerbs and road paint, one mesh per 500 m leaf.
-usage: python -m pipeline.streets.pack 490500_5458500"""
+"""What streets/ways.py decides + terrain heights -> raised sidewalks, grass strips, kerbs, park drives, paths, steps and road paint, one mesh per 500 m leaf.
+usage: python -m pipeline.streets.pack 490500_5458500      (after buildings.build and trees.pack)
+COLOR_0: linear colour, and in its alpha the ground class (index into ground.paint.NAMES), which tells the shader what the surface is."""
 import sys, subprocess, time, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import map_coordinates, median_filter
 from shapely import LineString, Point
 from pipeline.common.grid import ROOT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
-from pipeline.ground.paint import HALF, SIDEWALK, LANE_HALF, verge          # same carriageway rule as the ground paint
+from pipeline.ground.paint import C, RGB
+from pipeline.streets.ways import HALF, KERB, SIDEWALK, LANE_HALF, Line, U, area, centre_lines, junctions, of, parts, polygons, vectors, verge          # others import these from here
 from pipeline.terrain.pack import dtm
+from pipeline.trees.read import standing
 STEP, N = 2.5, 600                                                   # terrain LOD0 spacing, cells per source tile
-CONCRETE, KERB, ASPHALT, WHITE, YELLOW, GREEN = (174, 171, 163), (190, 187, 179), (122, 121, 120), (226, 226, 220), (224, 176, 40), (62, 128, 82)
 MAIN = ['trunk', 'primary', 'secondary', 'tertiary']
-# one-way travel bearing (degrees). The city data only says THAT a street is one-way. GUESSES from local knowledge; unlisted: no stop bar.
-U = lambda a: shapely.union_all(np.asarray(a, object))
-parts = lambda g: [p for p in shapely.get_parts(shapely.get_parts(np.atleast_1d(np.asarray(g, object)))) if not p.is_empty]
-polygons = lambda g: [p for p in parts(g) if p.geom_type == 'Polygon']
 
-def vectors(src):
-    e0, n0 = parse(src); box = shapely.box(e0-60, n0-60, e0+SRC+60, n0+SRC+60)
-    def load(name):
-        g = gpd.read_parquet(WORK/'vec'/f'{name}.parquet'); g = g[g.intersects(box)].copy(); g.geometry = g.geometry.make_valid(); return g
-    flag = lambda g, c: g[c].astype(str).eq('True') if c in g else False
-    r = load('osm_roads'); r = r[(pd.to_numeric(r.level, errors='coerce').fillna(0) == 0) & ~flag(r, 'is_tunnel') & ~flag(r, 'is_bridge') & ~flag(r, 'is_indoor')].copy()
-    return load, r
-
-def surfaces(load, r):
-    """Carriageway, lanes and right-of-way exactly as pipeline/ground/paint.py makes them; then round the corners (5 m)."""
-    par = load('city_property_parcel_polygons'); parcels = U(par[par.geom_type.str.contains('Polygon')].geometry)
-    drive = r['class'].isin(list(HALF)); streets = load('city_public_streets'); w = pd.to_numeric(r.width, errors='coerce')
-    row = U([U(shapely.buffer(streets.geometry.values, 17)), U(shapely.buffer(r.geometry[drive].values, 13))]).difference(parcels)
-    half = np.where(w[drive].notna(), w[drive]/2, np.minimum(r['class'][drive].map(HALF), np.where(r.is_link[drive].astype(str).eq('True'), 4.5, 99)))
-    road = U(shapely.buffer(r.geometry[drive].values, np.asarray(half, float))).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
-    alley = r.subclass.astype(str).eq('alley')
-    lanes = U([U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.asarray(np.where(w[alley].notna(), w[alley]/2, LANE_HALF), float)))]).difference(parcels)
-    shut = lambda g: g.buffer(5, quad_segs=4).buffer(-5, quad_segs=4)
-    fast = r['class'][drive].eq('motorway').to_numpy(); L = r.geometry[drive].values
-    if fast.any():                                                   # never pave the bank between the motorway and a street beside it; only the corners where a ramp meets one
-        near = shapely.buffer(L, np.asarray(half, float)); own = [U(near[k]).intersection(road) for k in (fast, ~fast)]
-        meet = U(L[fast]).intersection(U(L[~fast]).buffer(.5)); closed = U([shut(own[0]), shut(own[1]), shut(road).intersection(meet.buffer(20))])
-    else: closed = shut(road)
-    closed = closed.intersection(row).union(road)
-    parks = load('city_parks_polygon_representation')
-    walk = closed.buffer(5.5, quad_segs=4).intersection(row).difference(U([closed, lanes, U(parks.geometry), verge(r)]))
-    walk = walk.buffer(-.5, join_style='mitre').buffer(.5, join_style='mitre').simplify(.08)   # drop slivers
-    return road, closed, walk
-
-class Line:
-    def __init__(s, g, name, cls): s.g, s.name, s.cls, s.hw, s.L = g, name, cls, HALF.get(cls, 5.5), g.length
-    def at(s, d):
-        d = np.clip(d, 0, s.L); xy = lambda d: shapely.get_coordinates(shapely.line_interpolate_point(s.g, d))
-        t = xy(np.minimum(d+3, s.L))-xy(np.maximum(d-3, 0)); t /= np.maximum(np.linalg.norm(t, axis=1), 1e-9)[:, None]
-        return xy(d), t, np.c_[-t[:, 1], t[:, 0]]                    # point, tangent, left normal
-
-def centre_lines(r):
-    d = r[r['class'].isin(list(HALF))]; out = []
-    for (name, cls), g in d.groupby([d.name.fillna(d.id), 'class']):
-        m = U(g.geometry)
-        out += [Line(p, name, cls) for p in parts(shapely.line_merge(m) if m.geom_type != 'LineString' else m) if p.length > 3]
-    return out
-
-def junctions(lines):
-    """Where lines of different streets meet at more than 35 degrees: (point, i, j)."""
-    geoms = np.array([l.g for l in lines], object); tree = shapely.STRtree(geoms); out = []
-    for i, j in zip(*tree.query(geoms, predicate='dwithin', distance=1.5)):
-        if i >= j or lines[i].name == lines[j].name: continue
-        x = lines[i].g.intersection(lines[j].g.buffer(1.5))
-        for p in parts(x):
-            c = p.centroid; ta = lines[i].at([lines[i].g.project(c)])[1][0]; tb = lines[j].at([lines[j].g.project(c)])[1][0]
-            if abs(ta@tb) < .82: out.append((c, i, j))
-    return out
+def surfaces(load, r=None):
+    """-> carriageway, the same with rounded corners, raised ground behind the kerb (concrete, grass strip and cycle track together)."""
+    W = of(load.src); return W.road, W.closed, W.walk
 
 def zones(lines, J):
     disc = lambda l, c: l.g.intersection(c.buffer(30)).buffer(l.hw, quad_segs=4)
@@ -85,7 +33,7 @@ def cross_sections(lines, road, zone):
             for q in parts(c):
                 v = (shapely.get_coordinates(q)-p[k])@n[k]
                 if v.min() <= 2 and v.max() >= -2: lo[k], hi[k] = v.min(), v.max()
-        W = hi-lo; ok = (W > 4) & (W < 2*HALF.get(l.cls, 5.5)+7) & ~shapely.contains_xy(zone, p[:, 0], p[:, 1])
+        W = hi-lo; ok = (W > 4) & (W < 2*HALF.get(l.cls, 5.5)+9) & ~shapely.contains_xy(zone, p[:, 0], p[:, 1])
         l.s, l.ok = s, ok
         if ok.sum() < 2: l.W, l.c = np.full(len(s), 2*l.hw), np.zeros(len(s)); continue
         smooth = lambda a: median_filter(np.interp(s, s[ok], a[ok]), 7, mode='nearest')
@@ -149,8 +97,13 @@ def paint(load, r, road, closed):
                 if abs(v@u) > .8*np.hypot(*v): f[k] = np.sign(v@u); break
         return f
     bikes = load('city_bikeways'); bikes = bikes[bikes.status.eq('Active') & bikes.bikeway_type.isin(['Protected Bike Lanes', 'Painted Lanes'])]
-    cyc = U(r.geometry[r['class'].eq('cycleway')]); shapely.prepare(arterial)
+    cyc = U(r.geometry[r['class'].eq('cycleway')]); shapely.prepare(arterial); own = of(load.src); apart = U([own.bike, own.track]); shapely.prepare(apart)
     inner = closed.buffer(-.25, quad_segs=2); shapely.prepare(inner)
+    def bar(l, d, way):
+        """Stop bar across the lanes of the traffic that drives along l in the direction way (1 with the line, -1 against it)."""
+        p, t, n = (x[0] for x in l.at([d])); p = p+n*np.interp(d, l.s, l.c); f = flow(l, [d])[0]
+        if f and f != way: return                                    # traffic leaves the junction here
+        lo, hi = (-l.hw+.3, l.hw-.3) if f else sorted((0, -way*(l.hw-.3))); stops.append(across(p, t, n, lo, hi, 0, .4).intersection(inner))
     infra = load('osm_infrastructure'); sig = list(load('city_traffic_signals').geometry); white, yellow, green, cross, stops, walkmarks = [], [], [], [], [], []
 
     # --- crosswalks
@@ -158,21 +111,30 @@ def paint(load, r, road, closed):
     zebra_pts = list(inf.geometry[tags.str.contains('"crossing:markings": "(?:zebra|ladder)') | tags.str.contains('"crossing": "zebra"')].centroid)
     done = []
     def crosswalk(c, t, n, hw, zebra):
+        """Draws one, unless there is one within 9 m; -> where it is, or None if it can't be."""
         c = np.asarray(c)
-        if any(np.hypot(*(c-d)) < 9 for d in done): return False
-        area = across(c, t, n, -hw-3, hw+3, 0, 3).intersection(inner)
-        area = [a for a in polygons(area) if a.distance(Point(c)) < 2.5]
-        if not area: return False
-        area = U(area)
-        if area.area > 3*2*(hw+2.5) or area.area < 9: return False
-        done.append(c); cross.append(area)
-        v = (shapely.get_coordinates(area)-c)@n
-        if zebra: walkmarks.extend(across(c, t, n, k, k+.6, 0, 3).intersection(area) for k in np.arange(v.min()+.3, v.max()-.5, 1.2))
-        else: walkmarks.extend(across(c, t, n, v.min()-1, v.max()+1, a, .2).intersection(area) for a in (-1.4, 1.4))
-        return True
+        for d in done:
+            if np.hypot(*(c-d)) < 9: return d
+        near = across(c, t, n, -hw-3, hw+3, 0, 3).intersection(inner)
+        near = [a for a in polygons(near) if a.distance(Point(c)) < 2.5]
+        if not near: return None
+        near = U(near)
+        if near.area > 3*2*(hw+2.5) or near.area < 9: return None
+        done.append(c); cross.append(near)
+        v = (shapely.get_coordinates(near)-c)@n
+        if zebra: walkmarks.extend(across(c, t, n, k, k+.6, 0, 3).intersection(near) for k in np.arange(v.min()+.3, v.max()-.5, 1.2))
+        else: walkmarks.extend(across(c, t, n, v.min()-1, v.max()+1, a, .2).intersection(near) for a in (-1.4, 1.4))
+        return c
     is_zebra = lambda c: any(Point(c).distance(z) < 9 for z in zebra_pts)
 
-    signals = shapely.STRtree(sig)
+    signals = shapely.STRtree(sig); marked = tags.str.contains('"crossing:markings": "(?:yes|zebra|lines|ladder)') | tags.str.contains('"crossing": "(?:marked|zebra|traffic_signals|uncontrolled)"') & ~tags.str.contains('"crossing:markings": "no"')
+    # the map draws many crossings as lines from sidewalk to sidewalk: those marked, or at a signal, exactly where they are
+    at_kerb = r.geometry[r.kind.eq('crossing')].values; mk = shapely.STRtree(inf.geometry[marked].values)
+    for g in at_kerb:
+        if g.length > 40 or not (len(mk.query(g, predicate='dwithin', distance=1.5)) or len(signals.query(g, predicate='dwithin', distance=16))): continue
+        for q in parts(g.intersection(closed)):
+            if q.geom_type != 'LineString' or q.length < 4: continue
+            p = shapely.get_coordinates(q)[[0, -1]]; n = (p[1]-p[0])/max(np.hypot(*(p[1]-p[0])), .1); c = p.mean(0); crosswalk(c, np.array([n[1], -n[0]]), n, q.length/2, is_zebra(c))
     for c, i, j in J:
         if not len(signals.query(c, predicate='dwithin', distance=24)): continue
         for a, b in ((i, j), (j, i)):
@@ -180,15 +142,20 @@ def paint(load, r, road, closed):
             for sgn in (-1, 1):
                 d = s0+sgn*(o.hw+2.2)
                 if not 1 < d < l.L-1: continue
-                p, t, n = l.at([d]); p, t, n = p[0], t[0], n[0]; W = 2*l.hw
-                p = p+n*np.interp(d, l.s, l.c)
-                if not crosswalk(p, t, n, l.hw, is_zebra(p)) or not (l.cls in MAIN or o.cls in MAIN): continue
-                u = t*sgn; right = np.array([-u[1], u[0]]); side = np.sign(right@n)       # traffic arrives heading -u
-                lo, hi = sorted((0, side*(l.hw-.3)))
-                if f := flow(l, [d+sgn*4])[0]:
-                    if f != -sgn: continue                          # traffic leaves the junction here
-                    lo, hi = -l.hw+.3, l.hw-.3
-                stops.append(across(p, u, n, lo, hi, 2.9, .4).intersection(inner))
+                p, t, n = l.at([d]); p, t, n = p[0], t[0], n[0]
+                p = p+n*np.interp(d, l.s, l.c); at = crosswalk(p, t, n, l.hw, is_zebra(p))
+                if at is None or not (l.cls in MAIN or o.cls in MAIN): continue
+                bar(l, d+(at-p)@t+sgn*2.9, -sgn)
+    # stop signs where a side street meets a bigger one
+    st = infra[infra['class'].eq('stop')]; way = r[r['class'].isin(list(HALF))]; wt = shapely.STRtree(way.geometry.values); lt = shapely.STRtree([l.g for l in lines])
+    for q, tag in zip(st.geometry, st.source_tags.fillna('')):
+        k = wt.query_nearest(q, max_distance=1.5); m = lt.query(q, predicate='dwithin', distance=1.5) if len(k) else []
+        if not len(m): continue
+        g = way.geometry.values[k[0]]; a = g.project(q); v = shapely.get_coordinates(shapely.line_interpolate_point(g, [max(a-3, 0), min(a+3, g.length)])); v = (v[1]-v[0])*(-1 if '"backward"' in tag else 1); l = lines[m[0]]; d = l.g.project(q); t = l.at([d])[1][0]
+        ahead = [o for o in lt.query(q, predicate='dwithin', distance=17) if o != m[0] and lines[o].cls in MAIN]
+        if not ahead or not 6 < d < l.L-.5: continue
+        s0 = l.g.project(l.g.interpolate(d)); side = 1 if v@t > 0 else -1; o = lines[ahead[0]]; x = shapely.shortest_line(l.g, o.g); at = l.g.project(shapely.get_point(x, 0)); stop_at = at-side*(o.hw+2.6)
+        if 1 < stop_at < l.L-1 and not any(np.hypot(*(l.at([stop_at])[0][0]-c)) < 6 for c in done): bar(l, stop_at, side)
     drive = [l.g for l in lines]; dt = shapely.STRtree(drive)
     pts = [(g.centroid, False) for g in inf.geometry[tags.str.contains('"crossing:markings": "(?:yes|zebra|lines|ladder)') | tags.str.contains('"crossing": "(?:marked|zebra|traffic_signals|uncontrolled)"')] if g.geom_type == 'Point']
     for q, _ in pts+[(g, True) for g in sig]:
@@ -221,6 +188,8 @@ def paint(load, r, road, closed):
                     v = [x for x in v if abs(x) > 2]; side = np.sign(np.median(v)) if len(v) > 3 else 0
                 if not side and two: side = np.sign(n[:, 1].sum()-n[:, 0].sum()) or 1
                 sides = [side] if side else ([-1] if is_one else [-1, 1])
+                # a side with a cycle path of its own behind the kerb has none on the road
+                k = np.flatnonzero(on); q, _, m = l.at(l.s[k]); sides = [sd for sd in sides if apart.is_empty or np.mean(shapely.dwithin(shapely.points(q+m*(l.c[k]+sd*(np.broadcast_to(W, l.s.shape)[k]/2+3))[:, None]), apart, 4)) < .5]
                 for sd in sides:
                     green += [g.intersection(reach) for g in ribbon(l, sd*(W/2-bw/2-.2), bw)]
                     white += [g.intersection(reach) for g in ribbon(l, sd*(W/2-bw-.26), .12)]
@@ -231,6 +200,9 @@ def paint(load, r, road, closed):
         lanes = int(np.clip(round(drive_w/3.2), 2, 6))
         if is_one:
             for k in range(1, lanes): white += ribbon(l, lo+(hi-lo)*k/lanes, .12, dash=True)
+        elif l.cls == 'trunk' and lanes == 3:                       # one lane each way and one in the middle that changes direction
+            for k in (1, 2): yellow += ribbon(l, lo+(hi-lo)*k/3, .12, dash=True)
+            for e in (lo+.35, hi-.35): white += ribbon(l, e, .12)
         else:
             half = max(lanes//2, 1); mid_off = (lo+hi)/2
             if arts or l.cls in ('trunk', 'primary', 'secondary'):
@@ -288,27 +260,82 @@ def drape(G, geom, tol):
     a, b = T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]; area = a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0]; T[area < 0] = T[area < 0][:, ::-1]
     return T[np.abs(area) > 2e-3]
 
-def flat_layer(G, geom, lift, colour, tol):
-    T = drape(G, geom, tol); xy = T.reshape(-1, 2)
-    return np.c_[xy, G(xy)+lift], np.tile([0, 0, 1.], (len(xy), 1)), np.tile(colour, (len(xy), 1)), np.arange(len(xy)).reshape(-1, 3)
+class Lift:
+    """How far the walk stands above the road: 0.15 m, sloping down over the last metre to where people, bikes and cars cross the kerb (W.low)."""
+    RAMP = 1.1
+    def __init__(s, low):
+        s.near = low.buffer(s.RAMP, quad_segs=3); s.low = low; e = [c for p in polygons(low) for ring in [p.exterior, *p.interiors] for c in [shapely.get_coordinates(ring)]]
+        s.tree = shapely.STRtree(shapely.linestrings(np.concatenate([np.stack([c[:-1], c[1:]], 1) for c in e]))) if e else None; shapely.prepare(s.low)
+    def __call__(s, xy):
+        out = np.full(len(xy), KERB)
+        if s.tree is None or not len(xy): return out
+        u, inv = np.unique(np.round(xy, 3), axis=0, return_inverse=True); q = shapely.points(u); i, d = s.tree.query_nearest(q, max_distance=s.RAMP, return_distance=True, all_matches=False); h = np.full(len(u), KERB)
+        h[i[0]] = KERB*d/s.RAMP; h[shapely.intersects_xy(s.low, u[:, 0], u[:, 1])] = 0; return np.maximum(h, .015)[inv.ravel()]
 
-def kerbs(G, walk, high=.15, colour=KERB):
-    a, b = [], []
-    for p in polygons(shapely.orient_polygons(walk)):
-        for ring in [p.exterior, *p.interiors]:
-            c = shapely.get_coordinates(shapely.segmentize(ring, 4.)); a.append(c[:-1]); b.append(c[1:])
-    a, b = np.concatenate(a or [np.zeros((0, 2))]), np.concatenate(b or [np.zeros((0, 2))]); d = b-a; L = np.linalg.norm(d, axis=1); a, b, d, L = a[L > .05], b[L > .05], d[L > .05], L[L > .05]
-    inside = lambda q: (q[:, 0] > G.e0) & (q[:, 0] < G.e0+SRC) & (q[:, 1] > G.n0) & (q[:, 1] < G.n0+SRC)
-    k = inside((a+b)/2); a, b, d, L = a[k], b[k], d[k], L[k]; za, zb = G(a), G(b)
-    P = np.stack([np.c_[a, za-.02], np.c_[b, zb-.02], np.c_[b, zb+high], np.c_[a, za+high]], 1).reshape(-1, 3)
-    Nn = np.repeat(np.c_[d[:, 1]/L, -d[:, 0]/L, np.zeros(len(L))], 4, 0); I = (np.arange(len(L))[:, None]*4+[0, 1, 2, 0, 2, 3]).reshape(-1, 3)
-    return P, Nn, np.tile(colour, (len(P), 1)), I
+def colour(cls, n):
+    """Linear colour bytes and the class."""
+    v = np.round(((RGB[C[cls]]/255+.055)/1.055)**2.4*255); return np.tile([*v, C[cls]], (n, 1))
+def flat_layer(G, geom, lift, cls, tol):
+    T = drape(G, geom, tol); xy = T.reshape(-1, 2)
+    return np.c_[xy, G(xy)+(lift(xy) if callable(lift) else lift)], np.tile([0, 0, 1.], (len(xy), 1)), colour(cls, len(xy)), np.arange(len(xy)).reshape(-1, 3)
+
+def kerbs(G, walk, high=KERB, cls='kerb', gutter=None):
+    """Upright faces round the polygons. gutter: the carriageway; a concrete strip 0.3 m wide is laid on it along the kerb."""
+    lift = high if callable(high) else None; L = [shapely.segmentize(ring, 4.) for p in polygons(shapely.orient_polygons(walk)) for ring in [p.exterior, *p.interiors]]
+    if lift is not None and lift.tree is not None and L:              # corners where the ramps begin and end
+        L = np.array(L, object); near = shapely.intersects(L, lift.near); cut = L[near]; flat = lift.low.buffer(.02, quad_segs=1)
+        one = lambda g: [p for q in shapely.get_parts(g) for p in shapely.get_parts(shapely.line_merge(q)) if p.geom_type == 'LineString']
+        L = [*L[~near], *one(shapely.difference(cut, lift.near)), *one(shapely.difference(shapely.intersection(cut, lift.near), flat)), *one(shapely.intersection(cut, flat))]
+    c, i = shapely.get_coordinates(np.array(L, object), return_index=True) if len(L) else (np.zeros((0, 2)), np.zeros(0)); same = i[1:] == i[:-1]; a, b = c[:-1][same], c[1:][same]
+    d = b-a; n = np.linalg.norm(d, axis=1); k = n > .05; a, b, d, n = a[k], b[k], d[k], n[k]; m = (a+b)/2
+    k = (m[:, 0] > G.e0) & (m[:, 0] < G.e0+SRC) & (m[:, 1] > G.n0) & (m[:, 1] < G.n0+SRC); a, b, d, n = a[k], b[k], d[k], n[k]; za, zb = G(a), G(b); ha, hb = (lift(a), lift(b)) if lift is not None else (high, high)
+    out = np.c_[d[:, 1], -d[:, 0]]/np.maximum(n, 1e-9)[:, None]
+    if gutter is not None:                                             # at the back, where the ground outside is as high as the slab, there is no face to see
+        q = (a+b)/2+out*.3; shapely.prepare(gutter); k = shapely.contains_xy(gutter, q[:, 0], q[:, 1]) | (G(q) < np.minimum(za+ha, zb+hb)-.02); a, b, za, zb, out = a[k], b[k], za[k], zb[k], out[k]
+        if lift is not None: ha, hb = ha[k], hb[k]
+    P = np.stack([np.c_[a, za-.3], np.c_[b, zb-.3], np.c_[b, zb+hb], np.c_[a, za+ha]], 1).reshape(-1, 3); Nn = np.repeat(np.c_[out, np.zeros(len(a))], 4, 0); I = (np.arange(len(a))[:, None]*4+[0, 1, 2, 0, 2, 3]).reshape(-1, 3)
+    if gutter is not None and len(a):
+        shapely.prepare(gutter); q = (a+b)/2+out*.25; k = shapely.contains_xy(gutter, q[:, 0], q[:, 1]); a2, b2 = a[k]+out[k]*.3, b[k]+out[k]*.3
+        Q = np.stack([np.c_[a[k], za[k]+.018], np.c_[a2, G(a2)+.014], np.c_[b2, G(b2)+.014], np.c_[b[k], zb[k]+.018]], 1).reshape(-1, 3); I = np.r_[I, (np.arange(k.sum())[:, None]*4+[0, 1, 2, 0, 2, 3]).reshape(-1, 3)+len(P)]; P = np.r_[P, Q]; Nn = np.r_[Nn, np.tile([0, 0, 1.], (len(Q), 1))]
+    return P, Nn, colour(cls, len(P)), I
+
+def stairs(G, flights):
+    """Real treads: the ground's own profile cut into risers of about 16 cm, with cheeks at the sides."""
+    P, Nn = [], []
+    for g, w in flights:
+        l = Line(g, None, 'steps'); d = np.linspace(0, l.L, max(int(l.L/.25), 4)+1); p, t, n = l.at(d); z = np.maximum.accumulate(G(p)); rise = z[-1]-z[0]; k = int(round(rise/.16))
+        if k < 2 or rise/l.L > 1.2 or not (G.e0 <= p[0, 0] < G.e0+SRC and G.n0 <= p[0, 1] < G.n0+SRC): continue
+        cut = np.interp(np.arange(k+1)*rise/k, z-z[0]+np.arange(len(z))*1e-6, d); cut[-1] = l.L; q, t, n = l.at(cut); top = z[0]+(np.arange(k)+1)*rise/k+.02; low = top-rise/k; a, b, na, nb = q[:-1], q[1:], n[:-1]*w, n[1:]*w; at = lambda xy, h: np.c_[xy, h]
+        P += [np.stack(f, 1) for f in ((at(a-na, low-.1), at(a-na, top), at(a+na, top), at(a+na, low-.1)), (at(a-na, top), at(b-nb, top), at(b+nb, top), at(a+na, top)),
+                                       (at(a-na, low-.5), at(b-nb, low-.5), at(b-nb, top), at(a-na, top)), (at(b+nb, low-.5), at(a+na, low-.5), at(a+na, top), at(b+nb, top)))]
+        up = np.zeros((k, 3)); up[:, 2] = 1; f = -np.c_[t[:-1], np.zeros(k)]; side = np.c_[n[:-1], np.zeros(k)]; Nn += [f, up, -side, side]
+    if not P: return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 4)), np.zeros((0, 3), int)
+    P, Nn = np.concatenate(P), np.concatenate(Nn); m = len(P); return P.reshape(-1, 3), np.repeat(Nn, 4, 0), colour('steps', 4*m), (np.arange(m)[:, None]*4+[0, 1, 2, 0, 2, 3]).reshape(-1, 3)
+
+def pits(src, W):
+    """Street trees in paving stand in a square of earth, 1.2 m, square with the kerb."""
+    T = standing(src); road = polygons(W.closed)
+    if not len(T) or W.paved.is_empty or not road: return shapely.Polygon()
+    shapely.prepare(W.paved); T = T[shapely.contains_xy(W.paved, T[:, 0], T[:, 1])]; q = shapely.points(T[:, :2]); edge = np.array([p.boundary for p in road], object)
+    if not len(q): return shapely.Polygon()
+    i, j = shapely.STRtree(edge).query_nearest(q, max_distance=6, all_matches=False); c = shapely.get_coordinates(q[i]); v = shapely.get_coordinates(shapely.shortest_line(q[i], edge[j])).reshape(-1, 2, 2); v = v[:, 1]-v[:, 0]; v /= np.maximum(np.linalg.norm(v, axis=1), 1e-6)[:, None]; u = np.c_[-v[:, 1], v[:, 0]]
+    return U(shapely.polygons(np.stack([c+(v*a+u*b)*.6 for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], 1))).intersection(W.paved)
+
+def marks_on_paths(r, W):
+    """Between a walking and a cycling path side by side: a white line. Down a wide two-way cycling path: a dashed yellow one."""
+    foot, ride = U([W.path, W.side, W.plaza]), U([W.bike, W.path]); white = shapely.Polygon()
+    if not W.bike.is_empty: near = W.bike.boundary.intersection(foot.buffer(.45)); white = U([p.buffer(.06, cap_style='flat') for p in parts(shapely.line_merge(near)) if p.geom_type == 'LineString' and p.length > 12])
+    m = r[r.kind.eq('bike') & r.name.notna() & (r.oneway == 0) & ~r.wood]; yellow = []
+    for _, g in m.groupby('name'):
+        for p in parts(shapely.line_merge(U(g.geometry.values))):
+            if p.length > 60: l = Line(p, None, 'cycleway'); l.s = np.array([0., l.L]); l.c = np.zeros(2); yellow += ribbon(l, 0, .1, dash=True)
+    return white.difference(W.closed), U(yellow).intersection(W.bike.buffer(-.4)).difference(white.buffer(.3)) if yellow else shapely.Polygon()
 
 def pack(src, chunks):
-    """chunks: (map xyz, map normal, sRGB, triangles). One merged, welded mesh per leaf."""
-    k = 0; P, Nn, C, I = [], [], [], []
-    for p, n, c, i in chunks: P.append(p); Nn.append(n); C.append(c); I.append(i+k); k += len(p)
-    P, Nn, C, I = map(np.concatenate, (P, Nn, C, I)); lin = np.round(((C/255+.055)/1.055)**2.4*255)    # glTF colours are linear
+    """chunks: (map xyz, map normal, linear colour + class, triangles). One merged, welded mesh per leaf."""
+    k = 0; P, Nn, K, I = [], [], [], []
+    for p, n, c, i in chunks: P.append(p); Nn.append(n); K.append(c); I.append(i+k); k += len(p)
+    P, Nn, lin, I = map(np.concatenate, (P, Nn, K, I))
     mid = P[I].mean(1)[:, :2]; count = 0
     def write(out):
         nonlocal count; names = []; (out/'0').mkdir()
@@ -317,7 +344,7 @@ def pack(src, chunks):
             if not m.any(): continue
             v = I[m].ravel().astype(int); local = np.c_[P[v, 0]-e, P[v, 2], -(P[v, 1]-n)]; nrm = np.c_[Nn[v, 0], Nn[v, 2], -Nn[v, 1]]
             key = np.c_[np.round(local*1000), np.round(nrm*127), lin[v]].astype('i8'); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-            mesh = {'POSITION': local[first].astype('f4'), 'NORMAL': np.round(nrm[first]*127).astype('i1'), 'COLOR_0': np.c_[lin[v][first], np.full(len(first), 255)].astype('u1'), 'indices': inv.ravel().astype('u4')}
+            mesh = {'POSITION': local[first].astype('f4'), 'NORMAL': np.round(nrm[first]*127).astype('i1'), 'COLOR_0': lin[v][first].astype('u1'), 'indices': inv.ravel().astype('u4')}
             tiles.glb(out/'0'/f'{name}.glb', [mesh], name); count += int(m.sum()); names.append((name, mesh['POSITION'].min(0)+corner(name), mesh['POSITION'].max(0)+corner(name)))
         if not names: return None
         subprocess.run(['node', str(ROOT/'pipeline/streets/compress.mjs'), str(out/'0')], check=True)
@@ -327,14 +354,19 @@ def pack(src, chunks):
     size = tiles.publish('streets', src, write); return count, size
 
 def run(src):
-    t = time.time(); load, r = vectors(src); G = Ground(src); road, closed, walk = surfaces(load, r); marks, stats = paint(load, r, road, closed)
-    edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC)
-    walk_in = walk.intersection(edge); fill = closed.difference(road.buffer(.02)).intersection(edge)
-    C = dict(sidewalk=flat_layer(G, walk_in, .15, CONCRETE, .03), kerb=kerbs(G, walk), fill=flat_layer(G, fill, .012, ASPHALT, .008))
-    for name, lift, colour in (('green', .02, GREEN), ('white', .03, WHITE), ('yellow', .03, YELLOW)):
-        C[name] = flat_layer(G, marks[name].intersection(edge), lift, colour, .008)
-    if not marks['wall'].is_empty: w = marks['wall'].intersection(edge); C['wall'] = flat_layer(G, w, .85, CONCRETE, .05); C['wall_sides'] = kerbs(G, w, .85, CONCRETE)
-    count, size = pack(src, C.values())
-    print(stats, {k: len(v[3]) for k, v in C.items()}, f'tris {count}, {size/1e6:.2f} MB, {time.time()-t:.0f} s')
+    t = time.time(); load, r = vectors(src); G = Ground(src); W = of(src); marks, stats = paint(load, r, W.road, W.closed); lift = Lift(W.low)
+    edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); own = lambda g: area(g.intersection(edge)); M = {}
+    hole = pits(src, W)
+    for k, cls, g in (('paved', 'sidewalk', W.paved.difference(hole)), ('boulevard', 'boulevard', W.boulevard), ('track', 'bike', W.track)):
+        g = own(g); M[k] = flat_layer(G, g.difference(lift.near), KERB, cls, .05); M[k+' ramps'] = flat_layer(G, g.intersection(lift.near), lift, cls, .03)
+    M['pits'] = flat_layer(G, own(hole), KERB-.02, 'pit', .05); M['kerb'] = kerbs(G, W.walk, lift, gutter=W.closed)
+    M['apron'] = flat_layer(G, own(W.apron), .015, 'apron', .03); M['curb'] = flat_layer(G, own(W.curb), .11, 'kerb', .05); M['curb sides'] = kerbs(G, W.curb, .11)
+    # asphalt without a kerb gets a crisp edge of its own; earth and gravel are left to the ground picture
+    for k, cls, g in (('drive', 'drive', W.drive), ('path', 'path', W.path), ('bike', 'bike', W.bike), ('side', 'sidewalk', W.side)): M[k] = flat_layer(G, own(g.simplify(.04)), .02 if k == 'side' else .012, cls, .02)
+    M['steps'] = stairs(G, W.steps); divide, dash = marks_on_paths(r, W)
+    for name, level, g in (('green', .02, marks['green']), ('white', .03, U([marks['white'], divide])), ('yellow', .03, U([marks['yellow'], dash]))): M[name] = flat_layer(G, own(g), level, name, .008)
+    if not marks['wall'].is_empty: w = own(marks['wall']); M['wall'] = flat_layer(G, w, .85, 'kerb', .05); M['wall sides'] = kerbs(G, w, .85)
+    count, size = pack(src, M.values())
+    print(stats, {k: len(v[3]) for k, v in M.items() if len(v[3])}, f'tris {count}, {size/1e6:.2f} MB, {time.time()-t:.0f} s')
 
 if __name__ == '__main__': run(sys.argv[1])

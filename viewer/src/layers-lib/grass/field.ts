@@ -6,7 +6,7 @@ import type { Roof } from './roof'
 export const PATCH = 5, TERRAIN = 2.5
 /** slots along one side of a patch: tufts 12.5 cm apart, plants 31 cm */
 export const TUFTS = 40, PLANTS = 16
-export type Mask = { e0: number; n0: number; n: number; res: number; colours: number[][]; data: Uint8Array }
+export type Mask = { e0: number; n0: number; n: number; res: number; colours: number[][]; levels: number; data: Uint8Array }
 export type List = { pos: Float32Array; col: Uint8Array; count: number; built: number }
 export type Patch = { px: number; pz: number; y: number; heights: Float32Array; roof: boolean; tufts: List; plants: List }
 
@@ -61,7 +61,8 @@ export function grow(p: Patch, plants: boolean, to: number, masks: (Mask | null)
     if (top) ({ y, r, g, b } = top), level = 2
     else {
       const m = maskAt(masks, x, z); if (!m || !m[0]) continue
-      const v = m[0] - 1; level = v % 5 + 1; [r, g, b] = m[1].colours[v / 5 | 0]; y = height(p.heights, dx, dz)
+      const v = m[0] - 1, L = m[1].levels; level = v % L + 1; if (level === 6) continue // forest floor: floor.ts
+      [r, g, b] = m[1].colours[v / L | 0]; y = height(p.heights, dx, dz); if (level === 7) y += .15, level = 1 // a boulevard lies as high as its sidewalk
     }
     if (!plants && level === 2 && hash(gx, gz, 7) > .85) continue // long blades cover more ground: fewer tufts
     if (plants) {

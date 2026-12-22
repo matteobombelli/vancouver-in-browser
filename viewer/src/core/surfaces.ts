@@ -1,15 +1,111 @@
-import { DataArrayTexture, DataTexture, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RawShaderMaterial, RepeatWrapping, type Texture, WebGLArrayRenderTarget, type WebGLRenderer, WebGLRenderTarget } from 'three'
-/** Close-up surface textures, drawn once at start-up: nothing to download. Layer number -> metres one tile covers. */
-export const SURFACES = { asphalt: 4, concrete: 3, brick: 1.8, stone: 2.4, stucco: 2, gravel: 2, membrane: 6, grass: 3, paver: 1.2, metal: 2.4, wood: 1.2, soil: 2 } as const
-export const LAYER = Object.fromEntries(Object.keys(SURFACES).map((k, i) => [k, i])) as Record<keyof typeof SURFACES, number>
-const n = Object.keys(SURFACES).length, plain = new DataArrayTexture(new Uint8Array(4 * n).map((_, i) => i % 4 === 3 ? 230 : 128), 1, 1, n); plain.needsUpdate = true
-export const surfaceUniforms = { uSurf: { value: plain as Texture } }
-/** surf(LAYER, metres): x = brightness (average 1), yz = slope of the surface along the two axes, w = roughness. Mipmapped, so it fades to plain far away. */
+import { CompressedArrayTexture, DataArrayTexture, DataTexture, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RawShaderMaterial, RepeatWrapping, type Texture, WebGLArrayRenderTarget, type WebGLRenderer, WebGLRenderTarget } from 'three'
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
+/** Close-up materials: real pictures (CC0, baked by pipeline/materials/bake.py into tiles/materials), fetched after the first view. Until then
+ *  twelve surfaces drawn on the graphics card stand in, and the two cross over in a second. Brightness averages 1 in both, so nothing changes far away.
+ *
+ *  In a shader (share() in core/day.ts brings all this), m = metres along the surface, second axis up the wall or slope:
+ *    vec4 surf(SURF_X, m)             x brightness (average 1), yz slope along the two axes, w roughness
+ *    vec4 surf(SURF_X, m, tint)       the same, and `out vec3 tint`: colour variation WITH the brightness in it (average 1): colour *= tint, instead of colour *= x
+ *    vec3 surfTint(SURF_X, m)         tint alone: one texture read instead of two
+ *    vec4 surfGrad(SURF_X, m, dx, dy, tint)   for use inside an if, or with a jump in m: pass dFdx(m), dFdy(m) worked out outside
+ *    vec4 surfFree(SURF_X, m, dx, dy, tint)   for things without joints (roads, lawns, gravel, stucco): two copies turned against each other, so no repeat shows
+ *    vec2 wear(m)   x = soft blotches, spread evenly over 0..1: smoothstep(.7, .8, x) is the dirtiest quarter; y = small spots. Repeats every 8 m; scale m at will
+ *    vec2 runs(m)   x = streaks of dirt running down, spread evenly; y = cracks, 0..1
+ *  Name of a kind in GLSL: SURF_ and the key below in capitals.
+ *  Each line: metres one tile covers, steepest slope stored, computed stand-in, what it is for. The table is written by bake.py: change it there. */
+// <table> python -m pipeline.materials.bake
+export const SURFACES = {
+  asphalt:         [2.1, 0.426, 'asphalt', "road laid in the last ten years: fine, even"],
+  concrete:        [2.5, 0.137, 'concrete', "plain cast concrete without joints: kerbs, steps, planters, plazas"],
+  brick:           [2.93, 1.164, 'brick', "common red brick, 75 mm courses, old"],
+  stone:           [3.0, 0.144, 'stone', "smooth sandstone or terracotta blocks, 600 mm courses"],
+  stucco:          [1.8, 0.707, 'stucco', "smooth or sand-finished stucco"],
+  gravel:          [1.5, 0.756, 'gravel', "gravel path or drive"],
+  membrane:        [2.0, 0.166, 'membrane', "torch-on roofing with mineral grit"],
+  grass:           [1.4, 0.733, 'grass', "rough, longer grass"],
+  paver:           [2.0, 0.459, 'paver', "herringbone pavers, 200 x 100 mm"],
+  metal:           [2.0, 1.200, 'metal', "profiled metal sheet, ribs upright: sheds, plant screens, roofs"],
+  wood:            [1.57, 1.040, 'wood', "bare weathered boards lying flat, 112 mm: boardwalks, decks, old barns"],
+  soil:            [2.6, 0.968, 'soil', "stony bare soil"],
+  asphalt_old:     [1.8, 0.902, 'asphalt', "road worn down to its stones: most of the city"],
+  asphalt_cracked: [3.0, 0.422, 'asphalt', "the same with long cracks; blend in here and there"],
+  sidewalk:        [2.0, 0.424, 'concrete', "broomed concrete, strokes along u; draw the joints yourself"],
+  cast:            [1.8, 0.140, 'concrete', "clean cast wall with form lines every 600 mm"],
+  weathered:       [2.7, 0.405, 'concrete', "old cast wall: pits, tie holes, rust"],
+  brick_brown:     [1.2, 1.200, 'brick', "even brown or buff brick, 75 mm courses"],
+  brick_dark:      [1.05, 1.200, 'brick', "clinker brick, every one different"],
+  brick_painted:   [1.65, 1.200, 'brick', "brick under old paint"],
+  granite:         [2.3, 0.220, 'stone', "cut granite slabs, 460 mm: bases, plazas"],
+  rockface:        [3.4, 1.200, 'stone', "rock-faced blocks: bases of old buildings"],
+  dash:            [1.1, 0.953, 'gravel', "pebble-dash (rock-dash) stucco of houses 1930-70; pale roof gravel at any size"],
+  siding:          [1.5, 0.900, 'wood', "painted lap siding, 125 mm shows"],
+  shingle_wall:    [3.0, 1.106, 'wood', "cedar shingles: walls, gables, old roofs; 115 mm courses"],
+  board:           [1.25, 1.200, 'wood', "upright bare boards, 140 mm: fences, sheds"],
+  cedar:           [1.1, 1.078, 'wood', "stained cedar cladding lying flat, 100 mm: new houses"],
+  shingle:         [2.24, 0.800, 'asphalt', "asphalt roof shingles, 140 mm courses, up the slope = +v"],
+  tar:             [2.2, 0.358, 'asphalt', "tar with loose gravel; new patches in a road"],
+  lawn:            [1.6, 0.732, 'grass', "mown lawn"],
+  earth:           [3.0, 0.337, 'soil', "trodden earth of trails, with bits of leaf"],
+  mulch:           [1.6, 0.558, 'soil', "bark mulch, chip paths, planting beds"],
+  leaves:          [3.0, 1.200, 'soil', "forest floor: leaves, twigs, moss"],
+  sand:            [2.0, 0.110, 'concrete', "beach sand"],
+  rock:            [3.0, 1.200, 'stone', "bare rock, riprap, cliffs"],
+  rubble:          [2.0, 1.200, 'stone', "fieldstone wall: gardens, old foundations"],
+  floor:           [1.7, 0.080, 'wood', "indoor: oak floor, boards along v, 190 mm"],
+  oak:             [1.2, 0.080, 'wood', "indoor: clear wood, grain along u: doors, tables, counters"],
+  tile:            [1.27, 0.420, 'paver', "indoor: small wall tiles"],
+  floor_tile:      [1.9, 0.246, 'paver', "indoor: 475 mm floor tiles laid across"],
+  plaster:         [2.0, 0.136, 'stucco', "indoor: painted wall"],
+  carpet:          [0.8, 1.200, 'grass', "indoor: carpet"],
+  ceiling:         [3.66, 0.226, 'stucco', "indoor: 610 mm ceiling tiles"],
+  setts:           [2.0, 0.744, 'paver', "rows of setts, 118 mm: Gastown, lanes, gutters"],
+  bark_fir:        [1.8, 0.744, 'wood', "Douglas fir and pine, up = +v"],
+  bark_cedar:      [1.2, 0.731, 'wood', "red cedar and other stringy bark"],
+  bark_smooth:     [1.6, 0.900, 'wood', "maple, cherry and other street trees"],
+  wear:            [8.0, 1.000, 'concrete', "not a material: read it with wear() and runs()"],
+} as const
+// </table>
+/** the computed ones: metres one tile covers */
+const COMPUTED = { asphalt: 4, concrete: 3, brick: 1.8, stone: 2.4, stucco: 2, gravel: 2, membrane: 6, grass: 3, paver: 1.2, metal: 2.4, wood: 1.2, soil: 2 } as const
+const kinds = Object.entries(SURFACES), old = Object.keys(COMPUTED), n = old.length, SLICES = kinds.length * 2, GROUP = 8
+const plain = new DataArrayTexture(new Uint8Array(4 * n).map((_, i) => i % 4 === 3 ? 230 : 128), 1, 1, n); plain.needsUpdate = true
+export const surfaceUniforms = { uSurf: { value: plain as Texture }, uSurfPic: { value: plain as Texture }, uSurfMix: { value: 0 } }
+const f = (v: number) => v.toFixed(4)
 export const SURF = /* glsl */`
-uniform sampler2DArray uSurf;
-${Object.keys(SURFACES).map((k, i) => `#define SURF_${k.toUpperCase()} ${i}`).join('\n')}
-const float SURF_SIZE[${n}] = float[${n}](${Object.values(SURFACES).map(v => v.toFixed(2)).join(', ')});
-vec4 surf(int k, vec2 m) { vec4 t = texture(uSurf, vec3(m / SURF_SIZE[k], float(k))); return vec4(t.r * 2., (t.gb - .5) * 2., t.a); }
+uniform sampler2DArray uSurf, uSurfPic; // stand-ins: brightness / 2, slopes, roughness. Pictures: slice 2k = tint / 2 and roughness, 2k + 1 = slope along x (rgb) and y (alpha)
+uniform float uSurfMix; // 0 = stand-ins, 1 = pictures
+${kinds.map(([k], i) => `#define SURF_${k.toUpperCase()} ${i}`).join('\n')}
+const float SURF_SIZE[${n}] = float[${n}](${Object.values(COMPUTED).map(f).join(', ')}); // of the stand-ins only
+const vec4 SURF_INFO[${kinds.length}] = vec4[${kinds.length}](${kinds.map(([, [size, top, by]]) => `vec4(${f(1 / size)}, ${f(top * 2)}, ${old.indexOf(by)}., ${f(1 / COMPUTED[by])})`).join(', ')});
+vec4 surfMade(vec4 t) { return vec4(t.r * 2., (t.gb - .5) * 2., t.a); }
+vec4 surfSeen(vec4 c, vec4 s, float top, out vec3 tint) { tint = c.rgb * 2.; return vec4(dot(tint, vec3(.2126, .7152, .0722)), (vec2(s.g, s.a) - .5) * top, c.a); }
+vec4 surf(int k, vec2 m, out vec3 tint) {
+  vec4 i = SURF_INFO[k], v = vec4(0); tint = vec3(0);
+  if (uSurfMix > 0.) v = surfSeen(texture(uSurfPic, vec3(m * i.x, float(2 * k))), texture(uSurfPic, vec3(m * i.x, float(2 * k + 1))), i.y, tint);
+  if (uSurfMix < 1.) { vec4 o = surfMade(texture(uSurf, vec3(m * i.w, i.z))); v = mix(o, v, uSurfMix); tint = mix(vec3(o.x), tint, uSurfMix); }
+  return v;
+}
+vec4 surf(int k, vec2 m) { vec3 tint; return surf(k, m, tint); }
+vec3 surfTint(int k, vec2 m) {
+  vec4 i = SURF_INFO[k]; vec3 t = vec3(0);
+  if (uSurfMix > 0.) t = texture(uSurfPic, vec3(m * i.x, float(2 * k))).rgb * 2.;
+  return uSurfMix < 1. ? mix(vec3(texture(uSurf, vec3(m * i.w, i.z)).r * 2.), t, uSurfMix) : t;
+}
+vec4 surfGrad(int k, vec2 m, vec2 dx, vec2 dy, out vec3 tint) {
+  vec4 i = SURF_INFO[k], v = vec4(0); tint = vec3(0);
+  if (uSurfMix > 0.) { vec2 a = dx * i.x, b = dy * i.x; v = surfSeen(textureGrad(uSurfPic, vec3(m * i.x, float(2 * k)), a, b), textureGrad(uSurfPic, vec3(m * i.x, float(2 * k + 1)), a, b), i.y, tint); }
+  if (uSurfMix < 1.) { vec4 o = surfMade(textureGrad(uSurf, vec3(m * i.w, i.z), dx * i.w, dy * i.w)); v = mix(o, v, uSurfMix); tint = mix(vec3(o.x), tint, uSurfMix); }
+  return v;
+}
+vec4 surfFree(int k, vec2 m, vec2 dx, vec2 dy, out vec3 tint) {
+  const mat2 R = mat2(.6, .8, -.8, .6); // most pixels need only one of the two
+  float t = smoothstep(-.16, .16, sin(m.x * .71 + 1.3 * sin(m.y * .53)) + sin(m.y * .83 + 1.7 * sin(m.x * .37 + 2.))); vec4 v = vec4(0), w; vec3 c; tint = vec3(0);
+  if (t < 1.) { v = surfGrad(k, m, dx, dy, c) * (1. - t); tint = c * (1. - t); }
+  if (t > 0.) { w = surfGrad(k, R * m + vec2(17.3, 5.1), R * dx, R * dy, c); w.yz = w.yz * R; v += w * t; tint += c * t; }
+  return v;
+}
+vec2 wear(vec2 m) { return uSurfMix > 0. ? mix(vec2(.5), texture(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR))).ga, uSurfMix) : vec2(.5); }
+vec2 runs(vec2 m) { return uSurfMix > 0. ? mix(vec2(.5, 0), texture(uSurfPic, vec3(m * .125, float(2 * SURF_WEAR + 1))).ga, uSurfMix) : vec2(.5, 0); }
 `
 // Pass 1 writes brightness, height (millimetres) and roughness of one material; pass 2 turns height into slope. All noise wraps at the tile edge.
 const PAINT = /* glsl */`
@@ -156,8 +252,39 @@ void main() {
 const paintOne = (name: string, size: number) => `${PAINT}void main() { S = ${size.toFixed(2)}; px = 1. / 512.; uv = gl_FragCoord.xy * px; ${name}(); o = vec4(b, h, a, 1); }`
 /** what brings each layer's mean brightness to 1, measured with data/work/S1/sheet.mjs (the random numbers are seeded, so it is the same everywhere) */
 const GAIN = [1.029, 1.010, 1.040, 0.970, 1.043, 1.157, 1.003, 1.111, 1.003, 1.006, 1.021, 0.959]
-/** Draw the textures. Called once by main.ts. The shaders build off the main thread and one layer is drawn a frame, so for the first moments every surface is plain. */
+let ready = false
+/** true once the pictures are in and faded up (or could not be had) */
+export const surfacesReady = () => ready
+/** Called once by main.ts: the stand-ins first, then the pictures. */
 export async function buildSurfaces(renderer: WebGLRenderer) {
+  await drawComputed(renderer)
+  try { await fetchPictures(renderer) } catch (e) { console.error('materials failed', e) }
+  ready = true
+}
+async function fetchPictures(renderer: WebGLRenderer) {
+  await new Promise(r => setTimeout(r, 300)) // the first tiles go first
+  const loader = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
+  const load = async (name: string) => { const r = await fetch(`/tiles/materials/${name}.ktx2`, { priority: 'low' }); if (!r.ok) throw new Error(`${name}: ${r.status}`); const b = await r.arrayBuffer(); return new Promise<CompressedArrayTexture>((yes, no) => loader.parse(b, t => yes(t as CompressedArrayTexture), no)) }
+  const groups = Math.ceil(kinds.length / GROUP), parts = await Promise.all(Array.from({ length: groups * 2 }, (_, i) => load('cs'[i % 2] + (i >> 1))))
+  loader.dispose()
+  // one array out of the parts: tint and slope slices take turns
+  const all = parts[0].mipmaps!.map((mip, l) => {
+    const step = (mip.data as Uint8Array).length / parts[0].image.depth, data = new Uint8Array(step * SLICES)
+    parts.forEach((p, i) => { const d = p.mipmaps![l].data as Uint8Array; for (let k = 0; k * step < d.length; k++) data.set(d.subarray(k * step, (k + 1) * step), ((i >> 1) * GROUP + k) * 2 * step + i % 2 * step) })
+    return { data, width: mip.width, height: mip.height }
+  })
+  const tex = new CompressedArrayTexture(all as never, all[0].width, all[0].height, SLICES, parts[0].format as never, parts[0].type)
+  Object.assign(tex, { wrapS: RepeatWrapping, wrapT: RepeatWrapping, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, anisotropy: 8 })
+  for (let i = 0; i < SLICES; i += 4) { // 35 MB in one go would hold a frame up
+    for (let k = i; k < Math.min(i + 4, SLICES); k++) tex.addLayerUpdate(k)
+    tex.needsUpdate = true; renderer.initTexture(tex); await new Promise(requestAnimationFrame)
+  }
+  tex.mipmaps = []; surfaceUniforms.uSurfPic.value = tex
+  const t0 = performance.now(); let t = 0
+  while (t < 1) { t = Math.min((performance.now() - t0) / 1200, 1); surfaceUniforms.uSurfMix.value = t * t * (3 - 2 * t); await new Promise(requestAnimationFrame) }
+}
+/** The shaders build off the main thread and one layer is drawn a frame, so for the first moments every surface is plain. */
+async function drawComputed(renderer: WebGLRenderer) {
   const out = new WebGLArrayRenderTarget(512, 512, n, { depthBuffer: false }), tmp = new WebGLRenderTarget(512, 512, { depthBuffer: false, type: HalfFloatType })
   Object.assign(out.texture, { wrapS: RepeatWrapping, wrapT: RepeatWrapping, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, generateMipmaps: true, anisotropy: 8 })
   let seed = 0; const random = new Uint8Array(512 * 512 * 4)
@@ -165,7 +292,7 @@ export async function buildSurfaces(renderer: WebGLRenderer) {
   const dice = new DataTexture(random, 512, 512); dice.needsUpdate = true
   const make = (fragmentShader: string, uniforms: Record<string, { value: any }>) => new RawShaderMaterial({ glslVersion: GLSL3, uniforms, fragmentShader, depthTest: false, depthWrite: false,
     vertexShader: 'in vec3 position; void main() { gl_Position = vec4(position.xy, 0, 1); }' })
-  const paints = Object.entries(SURFACES).map(([name, size]) => make(paintOne(name, size), { dice: { value: dice } }))
+  const paints = Object.entries(COMPUTED).map(([name, size]) => make(paintOne(name, size), { dice: { value: dice } }))
   const slope = make(SLOPE, { map: { value: tmp.texture }, gain: { value: 1 }, step: { value: 1 } })
   const plane = new PlaneGeometry(2, 2), quad = new Mesh(plane, slope), camera = new OrthographicCamera(), all = new Group()
   for (const m of [...paints, slope]) all.add(new Mesh(plane, m))
@@ -173,7 +300,7 @@ export async function buildSurfaces(renderer: WebGLRenderer) {
   let before = bound(); renderer.setRenderTarget(tmp) // the program depends on what it draws into
   const ready = renderer.compileAsync(all, camera); renderer.setRenderTarget(...before)
   await ready
-  for (const [i, size] of Object.values(SURFACES).entries()) {
+  for (const [i, size] of Object.values(COMPUTED).entries()) {
     await new Promise(requestAnimationFrame)
     before = bound()
     const check = renderer.debug.checkShaderErrors; renderer.debug.checkShaderErrors = false // asking for the log waits for the graphics process

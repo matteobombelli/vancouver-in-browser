@@ -1,7 +1,8 @@
 """Shop signs, building names, doors and entrances: python -m pipeline.shops.pack 490500_5458500
 Who is where and where the doors are: pipeline.names (data/work/names). Sign styles, colours, fonts and door designs are INVENTED, seeded by name and place.
--> tiles/shops/SRC.bin (16 bytes a part, see REC), SRC.png (lettering), index.json; data/work/C6/SRC.npz says who owns which part (for check.py)."""
-import sys, os, re, time, zlib, pickle, numpy as np, pandas as pd, shapely
+-> tiles/shops/SRC.bin (16 bytes a part, see REC), SRC.png (lettering), index.json; data/work/C6/SRC.npz says who owns which part (for check.py),
+SRC_fronts.pkl which wall each shop and door ended up on (for pipeline.interiors.pack, which comes after this step)."""
+import sys, os, re, time, zlib, pickle, types, numpy as np, pandas as pd, shapely
 from pipeline.common.grid import WORK, OUT, SRC, parse, world
 from pipeline.common import parts
 from pipeline.common.ground import height as bare
@@ -86,7 +87,7 @@ class World:
         fp = gpd.read_parquet(WORK/'G5'/f'{src}_around.parquet'); s.polys = fp.geometry.values; s.ptree = shapely.STRtree(s.polys)
         s.cuts = [(shapely.LineString(s.o+np.multiply.outer([f['a']+.02, f['b']-.02], f['u'])+f['off']*f['n']), f['base']-3, f['top']) for f in faces if f['b']-f['a'] > .1]
         s.ctree = shapely.STRtree([c[0] for c in s.cuts])
-        s.runs = s.join(); s.rtree = shapely.STRtree([r.seg for r in s.runs])
+        s.runs = s.join(); s.let = []; s.numbers = {}; s.rtree = shapely.STRtree([r.seg for r in s.runs])
 
     def buried(s, t):
         """Does another drawn wall (a turret, a bay, a pier) stand through or in front of part of this?"""
@@ -132,8 +133,8 @@ class World:
             r.seg = shapely.LineString(r.xy(np.array([r.a, r.b]), 0))
         return [r for r in runs if r.open]
 
-    def snap(s, p, n, half):
-        """The drawn wall meant by a point on a footprint: -> (run, q, open stretch) or None."""
+    def snap(s, p, n, half, least=0.):
+        """The drawn wall meant by a point on a footprint: -> (run, q, open stretch) or None. least: how wide a wall it should be, else a wider one near by wins: a shop is not a pillar."""
         best = None
         for i in s.rtree.query(shapely.Point(p), predicate='dwithin', distance=7):
             r = s.runs[i]; dot = float(r.n@n)
@@ -142,7 +143,19 @@ class World:
             for a, b in r.open:
                 c = min(max(q, a+min(half, (b-a)/2)), b-min(half, (b-a)/2))
                 cost = perp+abs(c-q)*1.2+(1-dot)*10+(0 if b-a >= 2*half else 1)
-                if cost < 7 and (best is None or cost < best[0]): best = (cost, r, c, (a, b))
+                if cost < 7 and (best is None or cost+max(0, least-b+a)*1.6 < best[0]): best = (cost+max(0, least-b+a)*1.6, r, c, (a, b))
+        if least and (best is None or best[3][1]-best[3][0] < 2.6):   # a corner unit pinned to a sliver of wall: round the corner
+            turn = None
+            for i in s.rtree.query(shapely.Point(p), predicate='dwithin', distance=9):
+                r = s.runs[i]; dot = float(r.n@n)
+                if dot < -.2: continue
+                q = float(r.u@(p-s.o))
+                for a, b in r.open:
+                    if b-a < 3.6: continue
+                    c = min(max(q, a+min(half, (b-a)/2)), b-min(half, (b-a)/2)); taken = sum(max(0, min(y, c+half)-max(x, c-half)) for k, x, y in s.let if k is r)
+                    cost = float(np.hypot(*(r.xy(min(max(q, a), b))-p)))+(1-dot)*2+taken*1.5+(2 if best and r.bid != best[1].bid else 0)
+                    if cost < 9 and (turn is None or cost < turn[0]): turn = (cost, r, c, (a, b))
+            best = turn or best
         return best and best[1:]
 
 class Run:
@@ -264,7 +277,7 @@ def sign(W, x, r, a, b, style, rng):
         if h < .13 or h*atlas.aspect(text, font) > w-.3: return None
         y = min(head, min(x_ for x_ in heads))-.32
         if y-h/2 < hi+1.9: return None
-        t.text(text, font, q, y, .03, h, WHITE if rng.random() < .75 else GOLD, lit, 'letters')
+        t.text(text, font, q, y, .06, h, WHITE if rng.random() < .75 else GOLD, lit, 'letters')
     elif style == 'plate':                             # a small name plate, for the narrowest places
         wide = min(w-.1, 1.3)
         if wide < .5: return None
@@ -292,10 +305,11 @@ PREFER = dict(bank=(.6, .4, 0), clothing=(.25, .65, .1), restaurant=(.42, .13, .
 def shop(W, x, placed, out):
     s = x['row']; rng = rng_of(s['name'], round(s.x), round(s.y))
     n = np.array([s.nx, s.ny]); p = np.array([s.x, s.y]); half = min(max(s.width, 1.6), 10)/2
-    hit = W.snap(p, n, half)
+    hit = W.snap(p, n, half, 3.4)
     if not hit: return 'no wall'
     r, c, (oa, ob) = hit; a, b = max(c-half, oa)+.08, min(c+half, ob)-.08
     if b-a < .7: return 'no room'
+    x['span'] = r, a, b; W.let.append((r, a, b))
     if s.kind == 'vacant':
         for w, q in [(w_, q_) for w_ in (min(b-a-.3, 3.2), 1.7, 1.0) for q_ in ((a+b)/2, a+w_/2+.05, b-w_/2-.05)]:
             if w < .9 or w > b-a: continue
@@ -340,6 +354,7 @@ def cafe(W, x, r, a, b, rng, out):
     if t.p: out.append((t, 'cafe'))
 
 # ---- doors
+ANY = .99                                               # width of a door asked for by its shop: goes on any wall
 DOORCOL = [0x6b2320, 0x1f3f5a, 0x2f4a35, 0x222326, 0xe8e4da, 0x7a5232, 0x9a2b23, 0x3b2a1f, 0x56616b, 0xc08a2e, 0x2b5f66, 0x4a2a45]
 def door(W, d, i, placed, out):
     kind = d.kind; rng = rng_of('door', round(d.x*10), round(d.y*10)); n = np.array([d.nx, d.ny]); p = np.array([d.x, d.y])
@@ -350,6 +365,7 @@ def door(W, d, i, placed, out):
     hit = W.snap(p, n, w/2+.05)
     if not hit: return 'no wall'
     r, c, (oa, ob) = hit
+    if kind == 'shop' and ob-oa < 2.6 and d.width != ANY: return 'pillar'      # its shop moves to a wider wall and gets a door there
     if ob-oa < w+.05:
         w = ob-oa-.05
         if w < dict(main=1.3, shop=.9, garage=1.9, home=.95, service=.95)[kind]: return 'narrow'
@@ -371,7 +387,8 @@ def build(W, d, r, q, w, i, rng):
     if kind == 'shop':
         h = min(2.55, room-.04); double = w > 1.5
         t.add(SHOPDOOR, 'door', q, g, 0, w, h, 0, [DARK, BRONZE, STEEL, 0x23382c, 0xd8d3c8][rng.integers(5)], u=(1 if double else 0) | 2, v=int(rng.integers(20, 60)))
-        if h > 2.3: t.number(num, q, g+h-.16, .082, .2, WHITE)
+        at = r.xy(q); same = W.numbers.setdefault(num, [])
+        if h > 2.3 and not any(np.hypot(*(at-o)) < 30 for o in same): t.number(num, q, g+h-.16, .082, .2, WHITE); same.append(at)   # one door of a building carries the number
     elif kind == 'main':
         h = min(3.0, room-.05); side = w > 3.1; canopy = room > 3.0
         frame = [DARK, BRONZE, SILVER, 0x2d3a42][rng.integers(4)]
@@ -453,10 +470,10 @@ def title(W, s, placed, out, mains, who):
     return 'no room'
 
 def run(src):
-    start = time.time(); W = World(src); e0, n0 = parse(src)
+    (WORK/'C6').mkdir(parents=True, exist_ok=True); start = time.time(); W = World(src); e0, n0 = parse(src)
     names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); doors = pd.read_parquet(WORK/'names'/f'{src}_doors.parquet')
     PALETTE_START = len(PALETTE)
-    placed = Placed(); things = []; stats = {}
+    placed = Placed(); things = []; stats = {}; spans = []
     count = lambda k: stats.__setitem__(k, stats.get(k, 0)+1)
     # entrances first: signs keep clear of them
     order = doors.kind.map(dict(main=0, shop=1, home=2, service=3, garage=4)).to_numpy()
@@ -466,9 +483,21 @@ def run(src):
         if res == 'main': t = things[-1][0]; mains[d.bid] = (t.r, t.p[0]['q'], t.p[0]['w'])
     shops = names[names.role == 'shop']
     for i in shops.assign(v=shops.kind == 'vacant').sort_values(['v', 'score', 'name', 'x'], ascending=[True, False, True, True]).index:
-        s = names.loc[i]; res = shop(W, dict(row=s, who=int(i)), placed, things); count(('shop:' if s.kind != 'vacant' else 'vacant:')+res)
+        s = names.loc[i]; x = dict(row=s, who=int(i)); res = shop(W, x, placed, things); count(('shop:' if s.kind != 'vacant' else 'vacant:')+res)
+        if 'span' in x: spans.append((int(i), *x['span']))
+    # a shop whose recorded door found no place gets one where its wall allows it
+    entry = lambda t: t.p[0]['kind'] in (SHOPDOOR, MAIN, DOOR)
+    for i, r, a, b in spans:
+        if any(t.r is r and entry(t) and a-.4 < t.p[0]['q'] < b+.4 for t, _ in things): continue
+        p = r.xy((a+b)/2); d = types.SimpleNamespace(kind='shop', x=p[0], y=p[1], nx=r.n[0], ny=r.n[1], width=ANY, number=0); count('added door:'+door(W, d, len(doors)+i, placed, things))
     for i in names.index[names.role == 'building']:
         count('building:'+title(W, names.loc[i], placed, things, mains, int(i)))
+
+    runs = {id(r): k for k, r in enumerate(W.runs)}
+    pickle.dump(dict(runs=[dict(n=r.n, u=r.u, o=r.o+r.off*r.n, a=r.a, b=r.b, bid=r.bid, open=r.open, faces=[{k: v for k, v in f.items() if k not in ('p', 'low', 'n', 'u')} for f in r.faces]) for r in W.runs],
+                     shops=[(i, runs[id(r)], a, b) for i, r, a, b in spans],
+                     doors=[(k, runs[id(t.r)], t.p[0]['q'], t.p[0]['z'], t.p[0]['w'], t.p[0]['h'], PALETTE[t.p[0]['c']], t.p[0]['u'], next((p['u'] for p in t.p if p['kind'] == NUMBER), 0)) for t, k in things if entry(t) and k != 'service']),
+                open(WORK/'C6'/f'{src}_fronts.pkl', 'wb'))
 
     keys = [p['text'] for t, _ in things for p in t.p if p['text']]
     tiles = OUT/'shops'; tiles.mkdir(parents=True, exist_ok=True)

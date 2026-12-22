@@ -1,11 +1,13 @@
 // Real blades round the camera: 5 m patches of tufts (layers-lib/grass/field.ts) built a few at a time, and each time the view changes
-// their nearest-first prefixes are copied into two instanced meshes. Nothing is drawn where there is no grass.
+// their nearest-first prefixes are copied into two instanced meshes. Nothing is drawn where there is no grass. In a wood: ferns, salal and logs (floor.ts).
 import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, Matrix4, Mesh, Sphere, Vector3, type PerspectiveCamera } from 'three'
 import type { LayerFactory } from '../core/types'
 import { ORIGIN } from '../core/types'
 import { empty, grow, newPatch, nodes, prefix, PATCH, PLANTS, TUFTS, type Mask, type Patch } from '../layers-lib/grass/field'
 import { D0, FALL, FAR, leafMaterial, P0, plantGeometry, tuftGeometry } from '../layers-lib/grass/material'
 import { loadRoof, type Roof } from '../layers-lib/grass/roof'
+import { floor } from '../layers-lib/grass/floor'
+import { art } from '../layers-lib/trees/art'
 
 const ROOF = { x: 569, z: -3598, slug: 'convention-centre-west' }
 const BUDGET = 6000 // tuft slots built in one frame (about 2 ms)
@@ -14,7 +16,7 @@ const make: LayerFactory = async ctx => {
   const have = new Set<string>(await json('/tiles/grass/index.json') ?? [])
   const worker = new Worker(new URL('../layers-lib/grass/mask.worker.ts', import.meta.url), { type: 'module' })
   const masks = new Map<string, Mask | null>(), meta = new Map<string, any>()
-  worker.onmessage = ({ data }) => { const key = data.url.match(/(\d+_\d+)\.webp/)[1], m = meta.get(key), [e0, n0] = key.split('_').map(Number); masks.set(key, { ...m, e0, n0, data: data.out }); dirty = true }
+  worker.onmessage = ({ data }) => { const key = data.url.match(/(\d+_\d+)\.webp/)[1], m = meta.get(key), [e0, n0] = key.split('_').map(Number); masks.set(key, { levels: 5, ...m, e0, n0, data: data.out }); dirty = true }
   function want(x: number, z: number) {
     for (const [key, m] of masks) if (m && Math.hypot(m.e0 + 750 - ORIGIN.e - x, ORIGIN.n - m.n0 - 750 - z) > 2500) { masks.delete(key); meta.delete(key) } // 9 MB each
     for (const dx of [-FAR, FAR]) for (const dz of [-FAR, FAR]) {
@@ -41,6 +43,7 @@ const make: LayerFactory = async ctx => {
   }
   const tufts = draw(false, 24000), plants = draw(true, 3000)
 
+  const woods = floor(ctx.scene, await art())
   const patches = new Map<string, Patch | null>() // null: nothing grows there
   const frustum = new Frustum(), matrix = new Matrix4(), last = new Matrix4(), ball = new Sphere(), at = new Vector3(1e9, 0, 0), scratch = new Float32Array(9)
   let dirty = true, pending = 1, check = 0, wait = 0
@@ -83,6 +86,7 @@ const make: LayerFactory = async ctx => {
       plants.add(patch.plants, prefix(patch.plants, Math.min(1, (P0 / Math.max(d, .1)) ** FALL)))
     }
     tufts.send(); plants.send()
+    if (woods.fill(p, [...masks.values()], ctx.groundAt, (x, y, z, r) => { ball.center.set(x, y, z); ball.radius = r; return frustum.intersectsSphere(ball) })) pending++
     if (patches.size > 1500) for (const key of patches.keys()) { const [px, pz] = key.split(',').map(Number); if (Math.hypot((px + .5) * PATCH - p.x, (pz + .5) * PATCH - p.z) > 2 * FAR) patches.delete(key) }
   }
 
@@ -96,7 +100,7 @@ const make: LayerFactory = async ctx => {
       }
       // more than 60 m above what is below: none of it
       const ground = roof?.at(p.x, p.z)?.y ?? ctx.groundAt(p.x, p.z) ?? 0
-      if (p.y - ground > 60) { tufts.mesh.visible = plants.mesh.visible = false; dirty = true; pending = 0; return }
+      if (p.y - ground > 60) { tufts.mesh.visible = plants.mesh.visible = false; woods.hide(); dirty = true; pending = 0; return }
       want(p.x, p.z)
       // the terrain may arrive finer, or change: look at a few patches' heights again each frame
       if ((wait -= 1) <= 0 && patches.size) {

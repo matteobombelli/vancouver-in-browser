@@ -1,28 +1,96 @@
-"""Bare ground of a source tile from the scan's ground points, on nodes 1 m apart (row 0 = south, node [i, j] = SW corner + (j, i) metres).
-Worked out with 64 m of the neighbours around it, so two tiles agree along their shared edge. Streets at the wrong level are put right (cuts.py). The rest is kept in data/work/dtm (delete it if this file changes)."""
-import os, numpy as np
+"""The ground of a source tile.
+bare(src)      f(x, y): what the laser scan says, smoothed over 1 m; streets at the wrong level put right (cuts.py). For steps that come before level.py.
+height(src)    f(x, y): the ground as drawn, up to 64 m outside the tile (there without walls)
+Ground(src)    the same for points (n, 2), and under the sidewalk slab the level it is lifted from: things on the sidewalk stand at Ground + 0.15
+drape(G, geom) polygons laid on it, cut along its triangles
+raw() is kept in data/work/dtm, the drawn ground in data/work/ground (made by pipeline.retaining.level; without that file the drawn ground is the bare one)."""
+import os, numpy as np, shapely
 from functools import lru_cache
 from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
 from .grid import SRC, WORK, parse
 from .scan import read
 from .cuts import cut
-PAD = 64
+DIR = WORK/'ground'
+PAD, STEP, N = 64, 2.5, 600            # margin in metres; spacing and number of the near mesh's cells
 def raw(src):
     f = WORK/'dtm'/f'{src}.npy'
     if f.exists(): return np.load(f)
-    e0, n0 = parse(src); N = SRC+1+2*PAD; p = read(src, PAD+1, only=(2,)); i = (p.y-n0).round().astype(int)+PAD; j = (p.x-e0).round().astype(int)+PAD
-    k = (i >= 0) & (j >= 0) & (i < N) & (j < N); c = i[k]*N+j[k]; n = np.bincount(c, minlength=N*N); hole = (n == 0).reshape(N, N)
-    g = (np.bincount(c, p.z[k], N*N)/np.maximum(n, 1)).reshape(N, N)
+    e0, n0 = parse(src); M = SRC+1+2*PAD; p = read(src, PAD+1, only=(2,)); i = (p.y-n0).round().astype(int)+PAD; j = (p.x-e0).round().astype(int)+PAD
+    k = (i >= 0) & (j >= 0) & (i < M) & (j < M); c = i[k]*M+j[k]; n = np.bincount(c, minlength=M*M); hole = (n == 0).reshape(M, M)
+    g = (np.bincount(c, p.z[k], M*M)/np.maximum(n, 1)).reshape(M, M)
     if hole.all(): g[:] = 0.
     else: g = g[tuple(distance_transform_edt(hole, return_distances=False, return_indices=True))]
     g = np.where(hole, gaussian_filter(g, 4), g).astype('f4'); f.parent.mkdir(exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npy'); np.save(t, g); os.replace(t, f); return g
 @lru_cache(4)
 def fixed(src): return cut(src, raw(src), PAD)
-def padded(src): return fixed(src)[0]
 def lids(src):
     """-> (old ground, True where it was a deck over a street), without the margin."""
     return raw(src)[PAD:-PAD, PAD:-PAD], fixed(src)[1][PAD:-PAD, PAD:-PAD]
+@lru_cache(3)
+def level(src): f = DIR/f'{src}.npz'; return dict(np.load(f)) if f.exists() else None
+def padded(src): L = level(src); return fixed(src)[0] if L is None else L['metre']
 def dtm(src): return padded(src)[PAD:-PAD, PAD:-PAD].astype('f8')
+def bare(src): g = fixed(src)[0]; e0, n0 = parse(src); return lambda x, y: map_coordinates(g, [np.asarray(y)-n0+PAD, np.asarray(x)-e0+PAD], order=1, mode='nearest')
 def height(src):
-    """-> f(x, y): ground height at map points up to 64 m outside the tile."""
-    g = padded(src); e0, n0 = parse(src); return lambda x, y: map_coordinates(g, [np.asarray(y)-n0+PAD, np.asarray(x)-e0+PAD], order=1, mode='nearest')
+    if level(src) is None: return bare(src)
+    G = ground(src); g = padded(src); e0, n0 = parse(src)
+    def f(x, y):
+        x, y = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float)); z = np.array(map_coordinates(g, [y-n0+PAD, x-e0+PAD], order=1, mode='nearest'), float); k = (x >= e0) & (x <= e0+SRC) & (y >= n0) & (y <= n0+SRC)
+        if k.any(): q = G.land(np.c_[x[k], y[k]]); z[k] = np.where(q > .4501, q, np.minimum(z[k], q))          # the mesh is never below 0.45, the shore is
+        return z
+    return f
+class Ground:
+    """The near mesh's own surface: 2.5 m cells split SW-NE where row + column is even, NW-SE where odd, never below 0.45; in cells a wall runs through, their own triangles."""
+    def __init__(s, src):
+        s.e0, s.n0 = parse(src); L = level(src); s.tree = s.paved = None
+        if L is None: x = np.arange(N+1)*STEP; X, Y = np.meshgrid(x, x); s.H = s.P = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45); s.cut = np.zeros((N, N), bool); return
+        s.H, s.P, s.cut, s.tri = L['seen'], L['slab'], L['cut'], L['tri']
+        if len(s.tri): s.tree = shapely.STRtree(shapely.polygons(s.tri[:, :, :2]))
+        p = [q for q in shapely.get_parts(shapely.from_wkb(L['walk'].tobytes())) if not q.is_empty]
+        if p: s.paved = shapely.STRtree(shapely.buffer(shapely.transform(np.array(p, object), lambda c: c-[s.e0, s.n0]), .03, quad_segs=1))
+    def at(s, xy): q = np.asarray(xy, float)-[s.e0, s.n0]; w = np.clip(q/STEP, 0, N-1e-9); j, i = w.astype(int).T; return q, w[:, 0]-j, w[:, 1]-i, i, j
+    def land(s, xy):
+        """The terrain itself, also under a sidewalk."""
+        from pipeline.retaining.mesh import plane
+        q, u, v, i, j = s.at(xy); z = plane(s.H, u, v, i, j); k = np.flatnonzero(s.cut[i, j])
+        if len(k): p, t = s.tree.query_nearest(shapely.points(np.clip(q[k], 0, SRC)), all_matches=False); a, b, c = np.moveaxis(s.tri[t], 1, 0); d = q[k[p]]-a[:, :2]; b, c = b-a, c-a; w = b[:, 0]*c[:, 1]-b[:, 1]*c[:, 0]; z[k[p]] = a[:, 2]+(d[:, 0]*c[:, 1]-d[:, 1]*c[:, 0])/w*b[:, 2]+(b[:, 0]*d[:, 1]-b[:, 1]*d[:, 0])/w*c[:, 2]
+        return z
+    def __call__(s, xy):
+        from pipeline.retaining.mesh import plane
+        xy = np.asarray(xy, float).reshape(-1, 2); z = s.land(xy)
+        if s.paved is not None and len(xy): q, u, v, i, j = s.at(xy); k = np.unique(s.paved.query(shapely.points(q), predicate='intersects')[0]); z[k] = plane(s.P, u[k], v[k], i[k], j[k])
+        return z
+    def flat(s, k, tol):
+        """Which k x k blocks of cells are matched by two big triangles (split like a cell) to within tol, sidewalk level included."""
+        from pipeline.retaining.mesh import blocks, plane
+        m = N//k; f = np.arange(k+1)/k; u, v = np.meshgrid(f, f); I, J = np.indices((m, m)); ok = ~s.cut.reshape(m, k, m, k).any((1, 3))
+        for A in (s.H, s.P): ok &= np.abs(blocks(A, k)-plane(A[::k, ::k], u, v, I[..., None, None], J[..., None, None])).max((2, 3)) <= tol
+        return ok
+@lru_cache(3)
+def ground(src): return Ground(src)
+def drape(G, geom, tol):
+    """Cut polygons along the terrain's triangle edges (coarser where it is flat) -> (n, 3, 2) counter-clockwise triangles."""
+    polygons = lambda g: [p for p in shapely.get_parts(shapely.get_parts(np.atleast_1d(np.asarray(g, object)))) if p.geom_type == 'Polygon' and not p.is_empty]
+    def cut(P, size):
+        if not len(P): return np.zeros(0, object), np.zeros((0, 2), int)
+        b = shapely.bounds(P); o = np.array([G.e0, G.n0]); lo = np.floor((b[:, :2]-o)/size).astype(int).clip(0); hi = np.ceil((b[:, 2:]-o)/size).astype(int).clip(max=int(SRC/size))
+        n = (hi-lo).clip(0); c = n.prod(1); i = np.repeat(np.arange(len(P)), c); k = np.arange(c.sum())-np.repeat(np.cumsum(c)-c, c)
+        cell = lo[i]+np.c_[k % n[i, 0], k//np.maximum(n[i, 0], 1)]; x, y = (o+cell*size).T
+        boxes = shapely.box(x, y, x+size, y+size); A = np.asarray(P, object); shapely.prepare(A)
+        hit = shapely.intersects(A[i], boxes); i, cell, boxes = i[hit], cell[hit], boxes[hit]; whole = shapely.contains(A[i], boxes)
+        out = boxes.copy(); out[~whole] = shapely.intersection(A[i[~whole]], boxes[~whole]); return out, cell
+    P = polygons(cut(polygons(geom), 100)[0]); tris = []
+    for k in (4, 2, 1):
+        size = STEP*k; C, cell = cut(P, size); C, idx = shapely.get_parts(C, return_index=True); cell = cell[idx]
+        keep = shapely.get_type_id(C) == 3; C, cell = C[keep], cell[keep]
+        flat = G.flat(k, tol)[cell[:, 1], cell[:, 0]] if k > 1 else np.ones(len(C), bool)
+        if flat.any():
+            xy = np.array([G.e0, G.n0])+cell[flat]*size; even = cell[flat].sum(1) % 2 == 0
+            for a, b in ((((0, 0), (1, 0), (1, 1)), ((0, 0), (1, 0), (0, 1))), (((0, 0), (1, 1), (0, 1)), ((1, 0), (1, 1), (0, 1)))):
+                T = shapely.polygons(xy[:, None]+np.where(even[:, None, None], a, b)*size); q = shapely.get_parts(shapely.intersection(C[flat], T)); q = q[(shapely.get_type_id(q) == 3) & (shapely.area(q) > 1e-3)]
+                tris.append(shapely.get_parts(shapely.constrained_delaunay_triangles(q)))
+        P = list(C[~flat])
+    if not tris: return np.zeros((0, 3, 2))
+    T = shapely.get_coordinates(np.concatenate(tris)).reshape(-1, 4, 2)[:, :3]
+    a, b = T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]; area = a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0]; T[area < 0] = T[area < 0][:, ::-1]
+    return T[np.abs(area) > 2e-3]

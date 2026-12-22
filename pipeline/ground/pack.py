@@ -1,13 +1,17 @@
-"""ANY north-up RGB images, one per source tile and named E_N.<ext> -> ground textures the viewer loads.
+"""ANY north-up RGB images, one per source tile and named E_N.<ext> -> what the viewer loads, in tiles/ground/:
+0/ (500 m leaf), 1/, 2/ (source tile; 2 with trees and small roofs painted in), 3/ (6 km block): colour pictures. PIXELS has their size.
+class/ and weather/ (leaf, WebP): which material, 0.25 m, and how light or dark it is there, 1 m, both from pipeline.ground.paint. dir/: bearing of the street grid.
 usage: python -m pipeline.ground.pack E_N ... [IMAGE_DIR]   (default folder: data/work/G3/paint, painted first by pipeline.ground.paint)"""
 import sys, os, subprocess, shutil, pathlib, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np, pandas as pd, geopandas as gpd, shapely
 from PIL import Image, ImageDraw
 from scipy.ndimage import distance_transform_edt, gaussian_filter
-from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, parse, leaves
+from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, lock, parse, leaves
+from pipeline.common.tiles import BLOCK
 from pipeline.trees.read import REC, SCALE, RAD
 Image.MAX_IMAGE_PIXELS = None
+PIXELS = {0: 1024, 1: 1024, 2: 512, 3: 1024}               # near the camera the class picture gives the edges, so the colour picture can be small
 def bearings(src):
     """The street grid's local bearing, degrees mod 90 x 2, one byte per 50 m cell (row 0 = south): the viewer's sidewalk joints and road repairs follow it."""
     e0, n0 = parse(src); r = gpd.read_parquet(WORK/'vec/osm_roads.parquet')
@@ -43,18 +47,40 @@ def crowns(src, img):
     for x, z, d, k in zip(r['x']*SCALE*s, r['z']*SCALE*s, r['radius']*RAD*s*1.4, np.isin(r['kind'], [1, 6])): A.ellipse((x-d, z-d, x+d, z+d), fill=255); k and B.ellipse((x-d, z-d, x+d, z+d), fill=255)
     a, b = (np.asarray(i.resize(img.size, Image.BOX), float)[..., None]/255 for i in (big, fir)); b = np.minimum(b, a)
     p = np.asarray(img, float); return Image.fromarray((p*(1-a)+np.array(CROWN[False])*(a-b)+np.array(CROWN[True])*b).round().astype('u1'))
+def put(img, path, **kw):
+    path.parent.mkdir(parents=True, exist_ok=True); t = path.with_name(f'.{os.getpid()}_{path.name}'); img.save(t, 'webp', **kw); os.replace(t, path)
+def classes(src):
+    e0, n0 = parse(src)
+    for sub, metre, kw in (('class', 4, dict(lossless=True, exact=True, method=4)), ('weather', 1, dict(quality=60))):
+        f = WORK/'G3'/sub/f'{src}.png'
+        if not f.exists(): continue
+        img = Image.open(f)
+        for n in leaves(src): e, m = parse(n); x, y = (e-e0)*metre, (n0+SRC-m-LEAF)*metre; put(img.crop((x, y, x+LEAF*metre, y+LEAF*metre)).convert('RGB'), OUT/'ground'/sub/f'{n}.webp', **kw)
+def encode(p, lod):
+    """PNG -> KTX2, moved into place in one step."""
+    subprocess.run(['node', str(ROOT/'viewer/tools/ktx.mjs'), str(p)], check=True, stdout=subprocess.DEVNULL)
+    dst = OUT/'ground'/str(lod); dst.mkdir(parents=True, exist_ok=True); k = p.with_suffix('.ktx2'); t = dst/f'.{os.getpid()}_{k.name}'; shutil.move(k, t); os.replace(t, dst/k.name); p.unlink(); return (dst/k.name).stat().st_size
+def block(src, tmp):
+    """The 6 km block's one picture, from the small copies of the source tiles that exist; sea where there is none."""
+    e, n = (v//BLOCK*BLOCK for v in parse(src)); held = lock(f'ground_{e}_{n}'); m = BLOCK//SRC; px = PIXELS[3]//m; img = Image.new('RGB', (PIXELS[3],)*2, (62, 70, 68))      # noqa: held until return
+    for i in range(m):
+        for j in range(m):
+            f = WORK/'G3/far'/f'{e+j*SRC}_{n+i*SRC}.png'
+            if f.exists(): img.paste(Image.open(f).resize((px, px), Image.BOX), (j*px, (m-1-i)*px))
+    f = tmp/f'{e}_{n}.png'; img.save(f, compress_level=1); return encode(f, 3)
 def main(folder, names):
-    t = time.time(); tmp = WORK/'G3/pack'/str(os.getpid()); jobs = []
+    t = time.time(); tmp = WORK/'G3/pack'/str(os.getpid()); jobs = []; done = []
     far = '--far' in names; names = [n for n in names if n != '--far']         # --far: only the distant pictures
     for f in sorted(p for p in folder.iterdir() if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.tif', '.tiff') and (not names or p.stem in names)):
-        bearings(f.stem); img = Image.open(f).convert('RGB'); e0, n0 = parse(f.stem); sx, sy = img.width/SRC, img.height/SRC
+        bearings(f.stem); done.append(f.stem); img = Image.open(f).convert('RGB'); e0, n0 = parse(f.stem); sx, sy = img.width/SRC, img.height/SRC
+        if not far: classes(f.stem)
         for lod, name, size in [(0, n, LEAF) for n in leaves(f.stem)] + [(1, f.stem, SRC), (2, f.stem, SRC)]:
             if far and lod != 2: continue
             e, n = parse(name); x, y = (e-e0)*sx, (n0+SRC-n-size)*sy; d = tmp/str(lod); d.mkdir(parents=True, exist_ok=True)
-            small = img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)); (crowns(f.stem, roofs(f.stem, small)) if lod == 2 else small).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
-    def encode(p):
-        subprocess.run(['node', str(ROOT/'viewer/tools/ktx.mjs'), str(p)], check=True, stdout=subprocess.DEVNULL)
-        k = p.with_suffix('.ktx2'); dst = OUT/'ground'/p.parent.name; dst.mkdir(parents=True, exist_ok=True); shutil.move(k, dst/k.name); p.unlink()
-    with ThreadPoolExecutor(3) as pool: list(pool.map(encode, jobs))
-    print(f'{len(jobs)} textures, {sum((OUT/"ground"/j.parent.name/(j.stem+".ktx2")).stat().st_size for j in jobs)//1024} KB, {time.time()-t:.0f} s'); shutil.rmtree(tmp)
+            small = img.resize((PIXELS[lod],)*2, Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy))
+            if lod == 2: small = crowns(f.stem, roofs(f.stem, small)); (WORK/'G3/far').mkdir(exist_ok=True); small.resize((256, 256), Image.BOX).save(WORK/'G3/far'/f'{f.stem}.png')
+            small.save(d/f'{name}.png', compress_level=1); jobs.append((d/f'{name}.png', lod))
+    with ThreadPoolExecutor(2) as pool: size = sum(pool.map(lambda j: encode(*j), jobs))
+    size += sum(block(f'{e}_{n}', tmp) for e, n in {tuple(v//BLOCK*BLOCK for v in parse(s)) for s in done})
+    print(f'{len(jobs)} textures, {size//1024} KB, {time.time()-t:.0f} s'); shutil.rmtree(tmp)
 if __name__ == '__main__': a = sys.argv[1:]; main(next((pathlib.Path(x) for x in a if '/' in x), WORK/'G3/paint'), [x for x in a if '/' not in x])

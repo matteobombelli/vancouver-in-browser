@@ -1,11 +1,11 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, CircleGeometry, ConeGeometry, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Points, PointsMaterial, Vector3 } from 'three'
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, CircleGeometry, ConeGeometry, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Points, PointsMaterial, Sphere, Vector3 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { LayerFactory } from '../core/types'
 import { streamTiles } from '../core/tileset'
 import { day, share } from '../core/day'
-// Roof units and parapets from pipeline/rooftops/pack.py. Each 500 m leaf is one mesh: its parapet tile with the leaf's units baked in,
-// ordered parapets, big things, units, small things, so that a far leaf draws only a prefix.
-const BIG = 1800, MID = 900, SMALL = 250, LEAF = 500
+// Roof units and parapets from pipeline/rooftops/pack.py. Each 500 m leaf is one mesh: its parapet tile with the leaf's units baked in, ordered
+// plain units, plain big things, parapets, big things, units, small things, so that every distance draws one stretch of it.
+const BIG = 1300, MID = 650, SMALL = 250, PLAIN = 350, RIM = 650, LEAF = 500 // PLAIN: from here a unit is only a box; RIM: parapets, thinner than a pixel from 400 m
 
 const paint = (g: BufferGeometry, hex: number) => {
   const c = new Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3)
@@ -35,6 +35,12 @@ const MODELS: Record<string, () => BufferGeometry> = {
   hatch: () => join(box(WHITE, 1, .85, 1), box(DARK, .3, .15, .06, 0, .925, .25)),
 }
 
+/** The same things from afar: five faces with the average colour of what is on them. Those missing here are simple enough. */
+const boxy = (side: number, top: number) => { const g = box(side, 1, 1, 1), c = new Color(top); g.setIndex([...g.index!.array].filter((_, i) => i < 18 || i > 23)); for (let i = 8; i < 12; i++) c.toArray(g.attributes.color.array, i * 3); return g }
+const PLAINLY: Record<string, () => BufferGeometry> = {
+  duct: () => boxy(0xd8d8d8, WHITE), ahu: () => boxy(0xd0d0d0, 0xc0c0c0), tower: () => boxy(0xc8c8c8, 0x9a9a9a), hut: () => boxy(0xf6f6f6, 0xdddddd),
+  tank: () => join(tube(WHITE, .5, .5, 0, .93, 6), disc(SHADE, .5, .5, .93, 6)), mast: () => tube(WHITE, .06, .06, 0, 1, 3),
+}
 interface Unit { x: number; y: number; z: number; w: number; d: number; h: number; a: number; kind: string; rgb: Color; fade: number }
 const make: LayerFactory = async ctx => {
   const head = await (await fetch('/tiles/rooftops/index.json')).json()
@@ -49,7 +55,7 @@ const make: LayerFactory = async ctx => {
     }
     return list.sort((a, b) => b.fade - a.fade)
   }
-  const models = Object.fromEntries(Object.entries(MODELS).map(([k, f]) => [k, f()]))
+  const models = Object.fromEntries(Object.entries(MODELS).map(([k, f]) => [k, f()])), plain = Object.fromEntries(Object.keys(MODELS).map(k => [k, PLAINLY[k]?.() ?? models[k]]))
 
   const mat = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: .68, metalness: .12 })
   mat.onBeforeCompile = s => {   // each unit shrinks into its own foot toward its draw distance
@@ -64,18 +70,16 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
     mesh.updateWorldMatrix(true, false)
     const rim = mesh.geometry, list = read(mesh.userData.units ? mesh.userData as any : mesh.parent!.userData as any), rimV = rim.attributes.position.count
     let verts = rimV, tris = rim.index!.count
-    for (const u of list) { verts += models[u.kind].attributes.position.count; tris += models[u.kind].index!.count }
+    for (const u of list) for (const g of u.fade === SMALL ? [models[u.kind]] : [models[u.kind], plain[u.kind]]) { verts += g.attributes.position.count; tris += g.index!.count }
     const pos = new Float32Array(verts * 3), col = new Float32Array(verts * 3), fade = new Float32Array(verts * 4), index = new Uint32Array(tris)
     const rp = rim.attributes.position, rc = rim.attributes.color, linear = (s: number) => Math.pow(s, 2.2)
     for (let i = 0; i < rimV; i++) {
       v.fromBufferAttribute(rp, i).applyMatrix4(mesh.matrixWorld)
-      pos.set([v.x - ox, v.y, v.z - oz], i * 3); col.set([linear(rc.getX(i)), linear(rc.getY(i)), linear(rc.getZ(i))], i * 3)
+      pos.set([v.x - ox, v.y, v.z - oz], i * 3); fade.set([v.x - ox, v.y - 1.2, v.z - oz, RIM], i * 4); col.set([linear(rc.getX(i)), linear(rc.getY(i)), linear(rc.getZ(i))], i * 3)
     }
-    for (let i = 0; i < rim.index!.count; i++) index[i] = rim.index!.getX(i)
-    let k = rimV, t = rim.index!.count
-    const end = [t, t, t]   // index count after the parapets + big things, + units, + small things
-    for (const u of list) {
-      const g = models[u.kind], p = g.attributes.position.array, c = g.attributes.color.array, ix = g.index!.array
+    let k = rimV, t = 0; const end: number[] = [] // where each stretch ends: plain units, plain big things, parapets, big things, units, small things
+    const put = (u: Unit, g: BufferGeometry) => {
+      const p = g.attributes.position.array, c = g.attributes.color.array, ix = g.index!.array
       const cos = Math.cos(u.a), sin = Math.sin(u.a), x = u.x - ox, z = u.z - oz
       for (let i = 0; i < ix.length; i++) index[t++] = ix[i] + k
       for (let i = 0; i < p.length; i += 3, k++) {
@@ -84,11 +88,15 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
         col[k * 3] = c[i] * u.rgb.r; col[k * 3 + 1] = c[i + 1] * u.rgb.g; col[k * 3 + 2] = c[i + 2] * u.rgb.b
         fade[k * 4] = x; fade[k * 4 + 1] = u.y; fade[k * 4 + 2] = z; fade[k * 4 + 3] = u.fade
       }
-      for (let j = u.fade === BIG ? 0 : u.fade === MID ? 1 : 2; j < 3; j++) end[j] = t
     }
+    for (const f of [MID, BIG]) { for (const u of list) if (u.fade === f) put(u, plain[u.kind]); end.push(t) }
+    for (let i = 0; i < rim.index!.count; i++) index[t++] = rim.index!.getX(i)
+    end.push(t)
+    for (const f of [BIG, MID, SMALL]) { for (const u of list) if (u.fade === f) put(u, models[u.kind]); end.push(t) }
     const out = new BufferGeometry().setIndex(new BufferAttribute(index, 1))
     out.setAttribute('position', new BufferAttribute(pos, 3)); out.setAttribute('color', new BufferAttribute(col, 3)); out.setAttribute('aFade', new BufferAttribute(fade, 4))
-    out.computeBoundingBox(); out.computeBoundingSphere()
+    if (!rim.boundingBox) rim.computeBoundingBox(); out.boundingBox = rim.boundingBox!.clone().applyMatrix4(mesh.matrixWorld).translate(v.set(-ox, 0, -oz)); for (const u of list) for (const s of [-4, 4]) out.boundingBox.expandByPoint(v.set(u.x - ox + s, u.y + (s > 0 ? u.h : 0), u.z - oz + s))
+    out.boundingSphere = out.boundingBox.getBoundingSphere(new Sphere())
     // the mesh now holds world axes about the leaf's corner
     mesh.parent!.updateWorldMatrix(true, false)
     m.copy(mesh.parent!.matrixWorld).invert().multiply(new Matrix4().makeTranslation(ox, 0, oz)).decompose(mesh.position, mesh.quaternion, mesh.scale)
@@ -111,8 +119,8 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
       s.update()
       for (const mesh of leaves) {
         const { end, offset } = mesh.userData, dist = mesh.geometry.boundingBox!.distanceToPoint(eye.copy(camera.position).sub(offset))
-        mesh.visible = dist < BIG + 200
-        mesh.geometry.setDrawRange(0, dist > MID ? end[0] : dist > SMALL ? end[1] : end[2])
+        mesh.visible = dist < BIG
+const [from, to] = dist > MID ? [end[0], end[1]] : dist > PLAIN ? [0, end[2]] : [end[1], dist > SMALL ? end[4] : end[5]]; mesh.geometry.setDrawRange(from, to - from)
       }
       lights.visible = day.u.uDayNight.value > .2; red.opacity = day.u.uDayNight.value
     },

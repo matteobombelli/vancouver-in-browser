@@ -1,12 +1,14 @@
-"""Ground points -> terrain GLBs (LOD0: 500 m leaves at 2.5 m spacing, LOD1: source tile at 12.5 m, LOD2: at 25 m). usage: python -m pipeline.terrain.pack SRC"""
-import sys, numpy as np
+"""The ground of a tile as meshes: level 0 = nine 500 m leaves on the 2.5 m nodes of pipeline.retaining.level, walls included; levels 1 and 2 = the whole tile, coarser.
+Triangles are as large as the tolerance allows (pipeline/retaining/mesh.py). usage: python -m pipeline.terrain.pack SRC      after pipeline.retaining.level; pipeline.terrain.far makes level 3"""
+import os, subprocess, sys, numpy as np
 from shapely.affinity import translate
 from shapely.geometry import LineString
-from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, map_coordinates
 from scipy.spatial import cKDTree
 import shapely
-from pipeline.common.ground import dtm
-from pipeline.common.grid import SRC, LEAF, parse, leaves, corner
+from pipeline.common.ground import DIR, dtm, level
+from pipeline.retaining.mesh import active, triangles
+from pipeline.common.grid import ROOT, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.water.mask import masks
 from pipeline.water.ponds import ponds
@@ -23,36 +25,55 @@ def beds(src):
     for p, level, pool in ponds(src):
         if not pool: B[raster([translate(p, -e0, -n0)])] = level-.9
     return B
-def grid(G, S, name, src, step, size, skirt, Z, B):
-    """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it."""
-    e0, n0 = parse(name); o = np.array([n0-parse(src)[1], e0-parse(src)[0]]); n = int(round(size/step))+1; x = np.arange(n)*step; X, Y = np.meshgrid(x, x)
-    at = lambda A, X, Y: map_coordinates(A, [Y+o[0], X+o[1]], order=1, mode='nearest')
+def grid(G, S, step, Z, B, land=None):
+    """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it. land: known heights of the nodes. -> x, y, height, normals of the land, True where a node was slid."""
+    n = int(round(SRC/step))+1; x = np.arange(n)*step; X, Y = np.meshgrid(x, x)
+    at = lambda A, X, Y: map_coordinates(A, [Y, X], order=1, mode='nearest')
     sd, (gy, gx), off = S; s, dx, dy = at(sd, X, Y), at(gx, X, Y), at(gy, X, Y)
-    # leaves share these fields, so both sides of a leaf edge move alike; only the source tile's outer edge stays put
-    snap = np.abs(s) < .48*step; t = np.where(snap, s/np.maximum(dx*dx+dy*dy, .25), 0); mx, my = -t*dx, -t*dy
-    gX, gY = X+o[1], Y+o[0]; mx[(gX < .1) | (gX > SRC-.1)] = 0; my[(gY < .1) | (gY > SRC-.1)] = 0; k = np.minimum(1, .48*step/np.maximum(np.hypot(mx, my), 1e-9)); PX, PY = X+mx*k, Y+my*k  # tile edges stay straight
-    sea = (s > 0) & ~snap; u = np.clip(at(off, PX, PY)/15, 0, 1); L = np.maximum(at(G, PX, PY), .45); H = np.where(sea, -1-5*u*u*(3-2*u), L)
+    snap = np.abs(s) < .48*step; t = np.where(snap, s/np.maximum(dx*dx+dy*dy, .25), 0); mx, my = -t*dx, -t*dy; ex, ey = (X < .1) | (X > SRC-.1), (Y < .1) | (Y > SRC-.1)      # tile edges stay straight
+    mx[ex] = 0; my[ey] = 0; k = np.minimum(1, .48*step/np.maximum(np.hypot(mx, my), 1e-9)); PX, PY = X+mx*k, Y+my*k
+    sea = (s > 0) & ~snap; u = np.clip(at(off, PX, PY)/15, 0, 1); L = np.maximum(at(G, PX, PY), .45)
+    if land is not None: L = np.where(snap, L, land)
+    H = np.where(sea, -1-5*u*u*(3-2*u), L)
     # at a seawall: land beside it snaps just behind the wall at the top height, what is below it drops straight down there too
     Z, sw, (wy, wx), top, foot, ledge, deck, roof = Z; w, ux, uy = at(sw, X, Y), at(wx, X, Y), at(wy, X, Y); zone = at(Z, X, Y) > .2 if step < 5 else at(Z, X, Y) > .01
     high = zone & (np.abs(w) < .48*step); under = zone & (w >= .48*step) & (w < 1.5*step+2.5)
-    g2 = np.maximum(ux*ux+uy*uy, .25); t = np.where(high | under, (w+np.where(high, .5, .4))/g2, 0)
-    hx, hy = X-t*ux, Y-t*uy
-    hx = np.where((gX < .1) | (gX > SRC-.1), X, hx); hy = np.where((gY < .1) | (gY > SRC-.1), Y, hy)
+    g2 = np.maximum(ux*ux+uy*uy, .25); t = np.where(high | under, (w+np.where(high, .5, .4))/g2, 0); hx, hy = np.where(ex, X, X-t*ux), np.where(ey, Y, Y-t*uy)
     PX = np.where(high | under, hx, PX); PY = np.where(high | under, hy, PY); k = 1/np.sqrt(g2)
-    H = np.where(high, at(top, PX, PY), np.where(under, at(foot, PX+2*ux*k, PY+2*uy*k), H))
-    H = np.where((at(ledge, X, Y) > .2) & (w > -.1) & (H < 1.3), .17, H)      # the low shelf at a wall's foot dips just under the sea, or its edge shows as teeth
-    i, j = (np.clip(np.round(v), 0, SRC).astype(int) for v in (PY+o[0], PX+o[1])); H = np.minimum(H, B[i, j])
+    H = np.where(high, at(top, PX, PY), np.where(under, at(foot, PX+2*ux*k, PY+2*uy*k), H)); low = (at(ledge, X, Y) > .2) & (w > -.1) & (H < 1.3)
+    H = np.where(low, .17, H)      # the low shelf at a wall's foot dips just under the sea, or its edge shows as teeth
+    i, j = (np.clip(np.round(v), 0, SRC).astype(int) for v in (PY, PX)); H = np.minimum(H, B[i, j])
     if step < 5:        # under a deck nothing stands, and nothing pokes up through the landmark's terrace
         H = np.where((at(deck, PX, PY) > .99) & ~high, np.minimum(H, -1.), H); H = np.minimum(H, at(roof, PX, PY))
-    gy, gx = np.gradient(at(G, PX, PY), step); Nn = np.stack([-gx, np.ones_like(H), gy], -1).reshape(-1, 3); Nn /= np.linalg.norm(Nn, axis=1)[:, None]  # land slope, so a wall's top edge isn't saw-toothed
-    P = np.stack([PX, H, -PY], -1).reshape(-1, 3)
-    a = (np.arange(n-1)[:, None]*n+np.arange(n-1)).ravel(); h = H.ravel()
-    # quads split SW-NE, except on a steep step, where the split follows the step or its edge comes out as teeth
-    Q4 = np.stack([h[a], h[a+1], h[a+n], h[a+n+1]]); flip = (np.ptp(Q4, 0) > 2) & (np.abs(Q4[1]-Q4[2]) < np.abs(Q4[0]-Q4[3]))
-    I = np.where(flip[:, None], np.c_[a, a+1, a+n, a+1, a+n+1, a+n], np.c_[a, a+1, a+n+1, a, a+n+1, a+n])
-    ring = np.r_[np.arange(n), np.arange(1, n)*n+n-1, (n-1)*n+np.arange(n-2, -1, -1), np.arange(n-2, 0, -1)*n]; k = len(ring); base = len(P); Q = P[ring]-[0, skirt, 0]; q = np.roll(np.arange(k), -1)
-    J = np.r_[np.c_[ring, base+np.arange(k), ring[q]], np.c_[ring[q], base+np.arange(k), base+q]]
-    return {'POSITION': np.r_[P, Q].astype('f4'), 'NORMAL': (np.r_[Nn, Nn[ring]]*127).round().astype('i1'), 'indices': np.r_[I.reshape(-1, 3), J].astype('u4').ravel()}
+    gy, gx = np.gradient(at(G, PX, PY), step); Nn = np.stack([-gx, -gy, np.ones_like(H)], -1); return PX, PY, H, Nn/np.linalg.norm(Nn, axis=2)[..., None], snap | high | under | low, sea
+def mesh(g, tol, must, cut=None):
+    """-> node triangles of an error-bounded mesh over grid()'s result, without the cells in `cut`."""
+    X, Y, H, _, slid, sea = g; n = len(H)-1; t = np.where(sea, 6*tol.max(), tol); near = must | binary_dilation(slid, np.ones((3, 3)))
+    T, C = triangles(active(H, t, near)); h = H.ravel()
+    # a small square on a steep step is split along the step, or its edge comes out as teeth
+    o = np.argsort(C, kind='stable'); c = C[o]; k = np.flatnonzero((c[1:] == c[:-1]) & (c[1:] >= 0)); a = c[k]+c[k]//n; q = np.stack([a, a+1, a+n+2, a+n+1]); z = h[q]; even = (c[k]//n+c[k] % n) % 2 == 0; other = np.where(even, np.abs(z[1]-z[3]) < np.abs(z[0]-z[2]), np.abs(z[0]-z[2]) < np.abs(z[1]-z[3])); f = (np.ptp(z, 0) > 2) & other
+    e = even[f]; p = q[:, f]; T[o[k[f]]] = np.where(e[:, None], np.stack([p[0], p[1], p[3]], 1), np.stack([p[0], p[1], p[2]], 1)); T[o[k[f]+1]] = np.where(e[:, None], np.stack([p[1], p[2], p[3]], 1), np.stack([p[0], p[2], p[3]], 1))
+    return T if cut is None else T[(C < 0) | ~cut.ravel()[C]]
+THICK, PROUD = .26, .05          # of a wall, metres; how far it stands above the ground it holds
+def solids(S, V, kind):
+    """Walls as drawn: front, coping and back lip along every stretch -> corners (k, 4, 3), normals (k, 3), kind (k)."""
+    turn = V[:, 0]+V[:, 1] < V[:, 2]+V[:, 3]; S = np.where(turn[:, None, None], S[:, ::-1], S); hi = np.where(turn[:, None], V[:, [3, 2]], V[:, :2]); lo = np.where(turn[:, None], V[:, [1, 0]], V[:, 2:])        # the high side on the left
+    k = (hi-lo).max(1) > .15; S, hi, lo, kind = S[k], hi[k], lo[k], kind[k]; m = len(S)
+    if not m: return np.zeros((0, 4, 3)), np.zeros((0, 3)), kind
+    hi = np.maximum(hi, lo); d = S[:, 1]-S[:, 0]; d /= np.hypot(*d.T)[:, None]; n = np.c_[-d[:, 1], d[:, 0]]
+    key, I = np.unique(np.round(S.reshape(-1, 2)*1000).astype('i8'), axis=0, return_inverse=True); I = I.reshape(-1, 2); starts, stops = (np.bincount(I[:, e], minlength=len(key)) for e in (0, 1)); chain = (starts == 1) & (stops == 1); M = np.zeros((len(key), 2)); np.add.at(M, I[:, 0], n); np.add.at(M, I[:, 1], n)
+    ln = np.hypot(*M.T); chain &= ln > 1; M = M/np.maximum(ln, 1e-9)[:, None]; w = np.where(chain[I][..., None], M[I]/np.maximum((M[I]*n[:, None]).sum(-1), .5)[..., None], n[:, None])       # mitred where one stretch follows another
+    out = np.where(chain[I], 0, .12)*[-1, 1]; P = S+d[:, None]*out[..., None]; stone = np.isin(kind, (1, 2)); up = hi+PROUD; f, c, b = P-w*.03, P-w*.03-w*(.035*stone)[:, None, None], P+w*(THICK-.03)
+    Q = lambda a, za, b, zb: np.stack([np.c_[a[:, 0], za[:, 0]], np.c_[a[:, 1], za[:, 1]], np.c_[b[:, 1], zb[:, 1]], np.c_[b[:, 0], zb[:, 0]]], 1); N = np.c_[-n, np.zeros(m)]; flat = np.tile([0, 0, 1.], (m, 1)); s = stone
+    return (np.concatenate([Q(f, lo-.2, f, up), Q(c, up, b, hi+.02), Q(b, up*0+hi+.02, b, hi-.1)[:, [1, 0, 3, 2]], Q(c[s], up[s]-.07, c[s], up[s])]), np.concatenate([N, flat, -N, N[s]]), np.concatenate([kind+1, kind+17, kind+1, kind[s]+17]))
+def pack(X, Y, Z, N, W, T, box, skirt, name):
+    """One GLB's mesh from the triangles whose middle lies in the box (x0, y0, size), with a skirt round its rim."""
+    x0, y0, size = box; mid = np.c_[X[T].mean(1), Y[T].mean(1)]; T = T[(mid[:, 0] >= x0) & (mid[:, 0] < x0+size) & (mid[:, 1] >= y0) & (mid[:, 1] < y0+size)]; use, I = np.unique(T, return_inverse=True); I = I.reshape(-1, 3)
+    P = np.c_[X[use]-x0, Z[use], -(Y[use]-y0)]; Nn = np.c_[N[use][:, 0], N[use][:, 2], -N[use][:, 1]]; e = np.concatenate([I[:, :2], I[:, 1:], I[:, [2, 0]]]); q = lambda v: np.round(v, 3)
+    rim = [(q(P[e[:, 0], a]) == v) & (q(P[e[:, 1], a]) == v) for a, v in ((0, 0), (0, size), (2, 0), (2, -size))]; e = e[np.any(rim, 0) & (W[use, 0][e] == 0).all(1)]; r, J = np.unique(e, return_inverse=True); J = J.reshape(-1, 2)+len(P); a, b = e.T; c, d = J.T
+    return {'POSITION': np.r_[P, P[r]-[0, skirt, 0]].astype('f4'), 'NORMAL': (np.r_[Nn, Nn[r]]*127).round().astype('i1'), '_WALL': np.r_[np.c_[W[use], np.zeros(len(use))], np.zeros((len(r), 4))].astype('u1'), 'indices': np.r_[I, np.c_[a, c, b], np.c_[b, c, d]].astype('u4').ravel()}
+def normals(X, Y, Z, T):
+    P = np.c_[X, Y, Z]; f = np.cross(P[T[:, 1]]-P[T[:, 0]], P[T[:, 2]]-P[T[:, 0]]); N = np.stack([sum(np.bincount(T[:, k], f[:, a], len(P)) for k in range(3)) for a in range(3)], 1); return N/np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
 def wallzone(G, src):
     """What grid() needs near seawalls: where they are, distance to them, and the heights above and below."""
     water = openwater(src); level = masks(src)[3] or .3
@@ -65,13 +86,32 @@ def wallzone(G, src):
     i, j = np.nonzero(zone); top[i, j] = h[cKDTree(V).query(np.c_[j, i], workers=2)[1]]
     deck = raster([p.buffer(-.3) for p, _ in decks(src)]).astype('f4'); roof = np.where(raster([T[0]]), T[1]-.1, 1e4)
     return zone.astype('f4'), sd, np.gradient(sd), top, np.where(water, -1., np.maximum(G, .45)), raster(lines, 10).astype('f4'), deck, roof
+def near(src, G, S, Z, B):
+    """Level 0 of the whole tile -> flat arrays x, y, height, normal, (wall: 1-4 face, 17-20 coping | darkness of the corner, or height above the foot | 1 = ground, but no node of the grid), triangles."""
+    L = level(src) or dict(nodes=None, must=np.zeros((601, 601), bool), tol=np.full((601, 601), .05), cut=None, tri=np.zeros((0, 3, 3)))
+    g = grid(G, S, 2.5, Z, B, L['nodes']); T = mesh(g, L['tol'], L['must'], L['cut']); X, Y, H, Nn, slid, sea = (v.reshape(-1, 3) if v.ndim == 3 else v.ravel() for v in g); shore = binary_dilation((slid | sea).reshape(601, 601), iterations=2).ravel(); W = np.zeros(len(X), 'u1'); deep = np.zeros(len(X), 'u1')
+    c = L['tri'].reshape(-1, 3); node = np.isclose(c[:, 0] % 2.5, 0) & np.isclose(c[:, 1] % 2.5, 0); at = np.round(c[:, 1]/2.5).astype(int)*601+np.round(c[:, 0]/2.5).astype(int); node &= np.abs(H[at]-c[:, 2]) < .002          # the cells' own corners are the grid's
+    u, inv = np.unique(np.round(c[~node]*1000).astype('i8'), axis=0, return_inverse=True); i = np.zeros(len(c), int); i[node] = at[node]; i[~node] = len(X)+inv.ravel(); n = len(X); X, Y, H, W = np.r_[X, u[:, 0]/1000], np.r_[Y, u[:, 1]/1000], np.r_[H, u[:, 2]/1000], np.r_[W, np.zeros(len(u), 'u1')]
+    _, k = np.unique(u[:, :2], axis=0, return_inverse=True); k = k.ravel(); top = np.full(k.max()+1 if len(k) else 0, -1e9); np.maximum.at(top, k, u[:, 2]); own = np.r_[np.zeros(n, 'u1'), np.ones(len(u), 'u1')]; deep = np.r_[deep, (np.clip((top[k]-u[:, 2])/900, 0, 1)*255).astype('u1')]          # in the corner under a wall it is darker
+    T = np.r_[T, i.reshape(-1, 3)]; N = normals(X, Y, H, T); N[:n][shore] = Nn[shore]          # land slope there, so a seawall's top edge isn't saw-toothed
+    if 'wall' in L and len(L['wall']): Q, q, k = solids(L['wall'], L['side'], L['kind']); a = len(X)+np.arange(len(Q))[:, None]*4; foot = (np.clip(Q[:, :, 2]-Q[:, :, 2].min(1)[:, None]-.2, 0, 5)*50).ravel().astype('u1'); X, Y, H = (np.r_[v, Q[:, :, m].ravel()] for m, v in enumerate((X, Y, H))); N = np.r_[N, np.repeat(q, 4, 0)]; W = np.r_[W, np.repeat(k, 4)]; deep = np.r_[deep, foot]; own = np.r_[own, np.zeros(len(foot), 'u1')]; T = np.r_[T, a+[0, 1, 2], a+[0, 2, 3]]
+    return X, Y, H, N, np.c_[W, deep, own], T
+def far(src, H=None):
+    """Heights of level 2's 12.5 m nodes, kept for pipeline.terrain.far; worked out if the tile was not packed yet."""
+    f = DIR/'far'/f'{src}.npy'
+    if H is None:
+        if f.exists(): return np.load(f)
+        G = dtm(src); H = grid(G, shore(src), 12.5, wallzone(G, src), beds(src))[2]
+    f.parent.mkdir(parents=True, exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npy'); np.save(t, H.astype('f4')); os.replace(t, f); return H
 def run(src, out):
-    G = dtm(src); S = shore(src); kids = []; Z = wallzone(G, src); B = beds(src)
+    G = dtm(src); S = shore(src); kids = []; Z = wallzone(G, src); B = beds(src); e0, n0 = parse(src); A = near(src, G, S, Z, B); count = []
     for n in leaves(src):
-        m = grid(G, S, n, src, 2.5, LEAF, 5, Z, B); tiles.glb(out/'0'/f'{n}.glb', [m], n); o = np.array(corner(n)); kids.append(tiles.node(m['POSITION'].min(0)+o, m['POSITION'].max(0)+o, 0, f'0/{n}.glb'))
-    o = np.array(corner(src)); lo = np.min([np.subtract(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0); hi = np.max([np.add(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
-    for lod, step, skirt, error in ((1, 12.5, 20, 3), (2, 25, 40, 20)):      # LOD1 out to about 2.5 km, LOD2 beyond
-        m = grid(G, S, src, src, step, SRC, skirt, Z, B); tiles.glb(out/str(lod)/f'{src}.glb', [m], src); lo = np.minimum(lo, m['POSITION'].min(0)+o-[0, 5, 0]); hi = np.maximum(hi, m['POSITION'].max(0)+o)
-        kids = [tiles.node(lo, hi, error, f'{lod}/{src}.glb', kids)]
-    return kids[0]
+        m = pack(*A, (parse(n)[0]-e0, parse(n)[1]-n0, LEAF), 5, n); tiles.glb(out/'0'/f'{n}.glb', [m], n); o = np.array(corner(n)); count.append(len(m['indices'])//3); kids.append(tiles.node(m['POSITION'].min(0)+o, m['POSITION'].max(0)+o, 0, f'0/{n}.glb'))
+    subprocess.run(['node', str(ROOT/'pipeline/streets/compress.mjs'), str(out/'0')], check=True)          # 16-bit positions, as the streets that lie on them
+    o = np.array(corner(src)); b = np.array([k['boundingVolume']['box'] for k in kids]); lo, hi = (b[:, :3]-b[:, [3, 7, 11]]).min(0), (b[:, :3]+b[:, [3, 7, 11]]).max(0)
+    for lod, step, tol, skirt, error in ((1, 6.25, .45, 20, 3), (2, 12.5, 1.5, 40, 20)):      # level 1 from 390 m to 2.6 km, level 2 beyond: about a pixel off
+        g = grid(G, S, step, Z, B); M = len(g[0]); T = mesh(g, np.full((M, M), tol), np.zeros((M, M), bool)); X, Y, H, Nn = (v.reshape(-1, 3) if v.ndim == 3 else v.ravel() for v in g[:4])
+        m = pack(X, Y, H, Nn, np.zeros((M*M, 3), 'u1'), T, (0, 0, SRC), skirt, src); tiles.glb(out/str(lod)/f'{src}.glb', [m], src); count.append(len(m['indices'])//3); lo = np.minimum(lo, m['POSITION'].min(0)+o-[0, 5, 0]); hi = np.maximum(hi, m['POSITION'].max(0)+o); kids = [tiles.node(lo, hi, error, f'{lod}/{src}.glb', kids)]
+        if lod == 2: far(src, g[2])
+    print('triangles: leaves', count[:9], 'level 1', count[9], 'level 2', count[10]); return kids[0]
 if __name__ == '__main__': tiles.publish('terrain', sys.argv[1], lambda tmp: run(sys.argv[1], tmp))

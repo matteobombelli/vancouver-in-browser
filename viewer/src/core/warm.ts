@@ -1,5 +1,9 @@
 import { type BufferGeometry, type InstancedBufferGeometry, type InstancedMesh, type Material, type Mesh, type Object3D, PerspectiveCamera, Vector4 } from 'three'
 import type { Ctx } from './types'
+/** Builds the shaders of an object in the background, for what the scene is drawn into: a shader for the canvas is another one than for ctx.target. */
+export function build({ renderer, scene, camera, target = null }: Ctx, o: Object3D) {
+  const was = renderer.getRenderTarget(); renderer.setRenderTarget(target); const p = renderer.compileAsync(o, camera, scene).catch(() => {}); renderer.setRenderTarget(was); return p
+}
 const CORNER = 31 // a render layer of our own
 /** The first draw of each kind of object makes the graphics driver build its program, which holds one frame up for 30-60 ms.
  *  So draw one of every kind, hidden ones too, into a single corner pixel while the page is still loading; the real frame then paints over it.
@@ -11,7 +15,8 @@ export function warmer(ctx: Ctx) {
     const { scene, renderer } = ctx, start = performance.now(), next: Mesh[] = []; let did = 0
     scene.traverse(o => { if ((o as { isLight?: boolean }).isLight) o.layers.enable(CORNER); else if ((o as Mesh).geometry && (o as Mesh).material && !done.has(kind(o as Mesh))) next.push(o as Mesh) })
     const shadows = renderer.shadowMap.needsUpdate; renderer.shadowMap.needsUpdate = false // the shadow map must not be redrawn with one object in it
-    const end = (more: boolean) => { renderer.setViewport(port); renderer.shadowMap.needsUpdate = shadows; return more }
+    const into = renderer.getRenderTarget(); renderer.setRenderTarget(ctx.target ?? null)
+    const end = (more: boolean) => { renderer.setRenderTarget(into); renderer.setViewport(port); renderer.shadowMap.needsUpdate = shadows; return more }
     renderer.getViewport(port)
     for (const m of next) {
       const k = kind(m); if (done.has(k)) continue

@@ -1,8 +1,10 @@
-import { BatchedMesh, BufferAttribute, BufferGeometry, Mesh, MeshStandardMaterial, Vector3 } from 'three'
+import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
+import { hidden } from '../core/hidden'
+import { quality } from '../core/quality'
 /** One material for all landmarks. aSurf: roughness, metalness, 1 = glass with rooms behind it; aGlow: square root of a quarter of its own light. */
 function material() {
   const m = new MeshStandardMaterial({ vertexColors: true })
@@ -31,12 +33,12 @@ function join(parts: Mesh[]) {
   let nv = 0, ni = 0; for (const m of parts) { nv += m.geometry.attributes.position.count; ni += m.geometry.index!.count }
   const pos = new Float32Array(nv * 3), nor = new Int8Array(nv * 4), col = new Uint8Array(nv * 4), surf = new Uint8Array(nv * 4), glow = new Uint8Array(nv * 4), index = new Uint32Array(ni), v = new Vector3(); let k = 0, t = 0
   for (const m of parts) {
-    const g = m.geometry, p = g.attributes.position, n = g.attributes.normal, c = g.attributes.color, own = m.material as MeshStandardMaterial, e = own.emissive, bright = own.emissiveIntensity
+    const g = m.geometry, p = g.attributes.position, n = g.attributes.normal, c = g.attributes.color, S = g.attributes._surf, G = g.attributes._glow, own = m.material as MeshStandardMaterial, e = own.emissive, bright = own.emissiveIntensity
     const s = [own.roughness, own.metalness, own.roughness < .25 && own.metalness > .2 && !e.getHex() ? 1 : 0].map(x => x * 255), l = [e.r, e.g, e.b].map(x => Math.min(Math.sqrt(x * bright / 4), 1) * 255)
     for (let i = 0; i < g.index!.count; i++) index[t++] = g.index!.getX(i) + k
     for (let i = 0; i < p.count; i++, k++) {
       v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld).toArray(pos, k * 3); v.fromBufferAttribute(n, i)
-      nor.set([v.x * 127, v.y * 127, v.z * 127], k * 4); col.set([c.getX(i) * 255 + .5, c.getY(i) * 255 + .5, c.getZ(i) * 255 + .5, 255], k * 4); surf.set(s, k * 4); glow.set(l, k * 4)
+      nor.set([v.x * 127, v.y * 127, v.z * 127], k * 4); col.set([c.getX(i) * 255 + .5, c.getY(i) * 255 + .5, c.getZ(i) * 255 + .5, 255], k * 4); surf.set(S ? [S.getX(i) * 255 + .5, S.getY(i) * 255 + .5, S.getZ(i) * 255 + .5] : s, k * 4); glow.set(G ? [G.getX(i) * 255 + .5, G.getY(i) * 255 + .5, G.getZ(i) * 255 + .5] : l, k * 4)
     }
     g.dispose(); own.dispose()
   }
@@ -44,27 +46,50 @@ function join(parts: Mesh[]) {
   return out.setAttribute('color', new BufferAttribute(col, 4, true)).setAttribute('aSurf', new BufferAttribute(surf, 4, true)).setAttribute('aGlow', new BufferAttribute(glow, 4, true))
 }
 type Entry = { slug: string; x: number; z: number; size: number }
-/** Hand-modelled landmarks: /tiles/landmarks/index.json lists them, each GLB is in world space and loads when it would be bigger than a few pixels. All are drawn as one. */
+/** Metres from its box where a landmark's coarser copy takes over: true to 0.6 m, then to 2.2 m (0.7 pixels). Made by tools/far.mjs. */
+const NEAR = [700, 2500]
+/** Hand-modelled landmarks: /tiles/landmarks/index.json lists them, each GLB is in world space. far.glb holds them all, coarse, and comes first. All are drawn as one. */
 const make: LayerFactory = async ctx => {
   const list: Entry[] = await fetch('/tiles/landmarks/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : [])
-  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), state = new Map<string, number | 'loading'>(); let wait = 0, pending = 0
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); let wait = 0, pending = 1
   let room = { v: 300_000, i: 700_000 }, used = { v: 0, i: 0 }
-  const all = new BatchedMesh(list.length, room.v, room.i, material()); all.sortObjects = false; all.castShadow = all.receiveShadow = true; all.frustumCulled = false
+  const all = new BatchedMesh(list.length * 3, room.v, room.i, material()); all.sortObjects = false; all.castShadow = all.receiveShadow = true; all.frustumCulled = false; all.name = 'landmarks'
+  /** For walkers: the full shape of every landmark loaded so far, in world space, float positions and an index. */
+  const shapes = all.userData.near = new Map<string, BufferGeometry>()
   const put = (g: BufferGeometry) => {
     used.v += g.attributes.position.count; used.i += g.index!.count
     if (used.v > room.v || used.i > room.i) { room = { v: Math.max(room.v, used.v * 1.4 | 0), i: Math.max(room.i, used.i * 1.4 | 0) }; all.setGeometrySize(room.v, room.i) }
-    const id = all.addInstance(all.addGeometry(g)); day.shadows++; if (!all.parent) ctx.scene.add(all) // empty it has no normals, and its shader would not build
+    const id = all.addInstance(all.addGeometry(g)); all.setVisibleAt(id, false); if (!all.parent) ctx.scene.add(all) // empty it has no normals, and its shader would not build
     return id
   }
+  const items = list.map(l => ({ ...l, box: new Box3(new Vector3(l.x - l.size / 2, 0, l.z - l.size / 2), new Vector3(l.x + l.size / 2, l.size / 2, l.z + l.size / 2)), level: 2, shown: -1, behind: false, far: false, ids: [undefined, undefined, undefined] as (number | 'loading' | 'none' | undefined)[] }))
+  const meshes = (o: Object3D) => { const parts: Mesh[] = []; o.updateWorldMatrix(true, true); o.traverse(m => { if ((m as Mesh).isMesh) parts.push(m as Mesh) }); return parts }
+  loader.loadAsync('/tiles/landmarks/far.glb').then(({ scene }) => { for (const o of [...scene.children]) { const l = items.find(l => l.slug === o.name); if (!l) continue; const g = join(meshes(o)); g.computeBoundingBox(); l.box.copy(g.boundingBox!); l.ids[2] = put(g) } })
+    .catch(() => {}).finally(() => { pending--; for (const l of items) l.ids[2] ??= 'none' }) // without it the full shapes are used at any distance
   return { name: 'landmarks', busy: () => pending > 0, update(dt) {
-    if ((wait -= dt) > 0) return; wait = .25
-    for (const l of list) {
-      const d = Math.hypot(ctx.camera.position.x - l.x, ctx.camera.position.z - l.z), near = d < l.size * 70, s = state.get(l.slug)
-      if (s === undefined && near) {
-        state.set(l.slug, 'loading'); pending++
-        loader.loadAsync(`/tiles/landmarks/${l.slug}.glb`).then(({ scene }) => { const parts: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) parts.push(o as Mesh) }); state.set(l.slug, put(join(parts))) })
-          .catch(e => console.error('landmark failed', l.slug, e)).finally(() => pending--)
-      } else if (typeof s === 'number' && all.getVisibleAt(s) !== near) all.setVisibleAt(s, near)
+    const p = ctx.camera.position
+    for (const l of items) if (l.shown >= 0) { const b = l.box, behind = l.far && hidden(ctx, 'landmarks/' + l.slug, [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]); if (behind !== l.behind) { l.behind = behind; all.setVisibleAt(l.ids[l.shown] as number, !behind) } } // near ones may cast a shadow into view
+    if ((wait -= dt) > 0) return; wait = .1
+    const todo: [number, typeof items[0], number][] = []
+    for (const l of items) {
+      if (l.ids[2] === undefined) continue
+      const d = l.box.distanceToPoint(p), seen = Math.hypot(p.x - l.x, p.z - l.z) < l.size * 70, loaded = (k: number) => typeof l.ids[k] === 'number'
+      l.far = d > 1200
+      while (l.level > 0 && d < NEAR[l.level - 1] * quality.range) l.level--
+      while (l.level < 2 && d > NEAR[l.level] * quality.range * 1.08) l.level++
+      let want = l.level; while (want > 0 && l.ids[want] === 'none') want--
+      if (seen && l.ids[want] === undefined) todo.push([d, l, want])
+      let show = -1; if (seen) for (const k of [want, 2, 1, 0]) if (loaded(k)) { show = k; break }
+      if (show === l.shown) continue
+      if (l.shown >= 0) all.setVisibleAt(l.ids[l.shown] as number, false)
+      if (show >= 0) all.setVisibleAt(l.ids[show] as number, !l.behind)
+      l.shown = show; if (d < 1500) day.shadows++
+    }
+    for (const [, l, k] of todo.sort((a, b) => a[0] - b[0])) {
+      if (pending > 5) break
+      l.ids[k] = 'loading'; pending++; wait = 0
+      loader.loadAsync(`/tiles/landmarks/${k ? 'mid/' : ''}${l.slug}.glb`).then(({ scene }) => { const g = join(meshes(scene)); if (!k) shapes.set(l.slug, g); l.ids[k] = put(g) })
+        .catch(e => { l.ids[k] = 'none'; if (!k) console.error('landmark failed', l.slug, e) }).finally(() => pending--)
     }
   } }
 }

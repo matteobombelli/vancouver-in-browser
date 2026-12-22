@@ -45,6 +45,7 @@ def within(n, metres):
     c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, metres/130, None, [n], 'ADD')
 def tileset(path, root):
     path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': root}, separators=(',', ':')))
+BLOCK, FAR = 6000, {'terrain': 46}     # layers with one merged, coarser mesh per 6 km block, OUT/<layer>/3/<the block's SW corner>.glb, and the metres of detail lost by drawing it (46 = used beyond 6 km). After writing one, call join(layer).
 def publish(layer, src, build):
     """build(tmp) writes this source tile's GLBs under tmp (same sub-folders as before: 0/E_N.glb ...) and returns its node, or None if there is nothing.
     They are compressed aside, moved into place, files of this tile that no longer exist are removed, and the layer's tileset.json is joined again."""
@@ -53,7 +54,7 @@ def publish(layer, src, build):
     tmp = WORK/'tmp'/f'{layer}_{src}_{os.getpid()}'; shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True); out = OUT/layer; out.mkdir(parents=True, exist_ok=True)
     n = build(tmp); files = [f.relative_to(tmp) for f in tmp.rglob('*.*')]
     if any(f.suffix == '.glb' for f in files): compress(tmp)
-    for d in {f.parent for f in out.rglob('*.glb')}:
+    for d in {f.parent for f in out.rglob('*.glb')}-({out/'3'} if layer in FAR else set()):      # a block's file may bear the name of the source tile in its corner
         for f in d.glob('*.glb'):
             if (f.stem == src or f.stem in leaves(src)) and f.relative_to(out) not in files: f.unlink()
     for f in files: (out/f).parent.mkdir(parents=True, exist_ok=True); os.replace(tmp/f, out/f)
@@ -61,7 +62,7 @@ def publish(layer, src, build):
     if n is None: p.unlink(missing_ok=True)
     else: q = p.with_suffix(f'.{os.getpid()}'); q.write_text(json.dumps(n)); os.replace(q, p)
     join(layer); return sum((out/f).stat().st_size for f in files)
-def join(layer, group=6000):
+def join(layer, group=BLOCK):
     """All of a layer's nodes -> one tileset.json, grouped by 6 km squares so the viewer skips far ones quickly."""
     import os
     from .grid import OUT, WORK, parse, lock
@@ -70,5 +71,6 @@ def join(layer, group=6000):
     for p in sorted((WORK/'nodes'/layer).glob('*.json')): e, n = parse(p.stem); G.setdefault((e//group, n//group), []).append(json.loads(p.read_text()))
     if not G: return
     def over(ns): b = np.array([n['boundingVolume']['box'] for n in ns]); c, h = b[:, :3], b[:, [3, 7, 11]]; return (c-h).min(0), (c+h).max(0)
-    groups = [node(*over(ns), 1000, None, ns, 'ADD') for ns in G.values()]; root = node(*over(groups), 1000, None, groups, 'ADD'); t = OUT/layer/f'.tileset.{os.getpid()}'
+    def block(e, n, ns): f = f'3/{e*group}_{n*group}.glb'; return node(*over(ns), FAR[layer], f, ns) if layer in FAR and (OUT/layer/f).exists() else node(*over(ns), 1000, None, ns, 'ADD')
+    groups = [block(*k, ns) for k, ns in G.items()]; root = node(*over(groups), 1000, None, groups, 'ADD'); t = OUT/layer/f'.tileset.{os.getpid()}'
     tileset(t, root); os.replace(t, OUT/layer/'tileset.json')

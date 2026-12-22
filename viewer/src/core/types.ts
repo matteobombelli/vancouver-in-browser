@@ -1,7 +1,8 @@
-import type { Camera, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
+import type { Camera, PerspectiveCamera, Scene, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three'
 /** What every layer gets. World space: x east, y up, z SOUTH, metres. Map space (EPSG:26910) = world + ORIGIN. */
 export interface Ctx {
   scene: Scene; camera: PerspectiveCamera; renderer: WebGLRenderer; canvas: HTMLCanvasElement; ui: HTMLElement
+  /** What the scene is drawn into, if not straight into the canvas. Shaders must be built for it: core/warm.ts does. */ target?: WebGLRenderTarget | null
   /** Unit vector pointing AT the sun. */ sun: Vector3
   /** Ground height at a world position, or null while that tile is not loaded. Set by the terrain layer. */
   groundAt(x: number, z: number): number | null

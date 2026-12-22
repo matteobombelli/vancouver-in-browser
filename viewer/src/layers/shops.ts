@@ -4,13 +4,14 @@ import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
 import { parts, offsets, type Tile } from '../core/parts'
 import { models } from '../layers-lib/shops/models'
+import { openDoors, ROOMS, SPECKLE } from '../layers-lib/interiors/state'
 // Shop signs, doors and entrances from pipeline/shops/pack.py. One instanced mesh per shape for all tiles, refilled by 125 m cell;
 // lettering is one mesh per nearby tile, because each tile has its own atlas (loaded within 600 m, freed beyond 900 m).
 const CELL = 125, ATLAS = 600, STRIP = 256
 const [BOX, AWNING, TEXT, TEXTLIT, TEXTLAMP, NUMBER, SHOPDOOR, MAIN, DOOR, STEPS, GARAGE, CAFE] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 //             kind: shape, draw distance, most instances, casts a shadow
 const SHAPES = { [BOX]: ['box', 600, 9000], [AWNING]: ['awning', 600, 1500, true], [SHOPDOOR]: ['shopDoor', 250, 1800], [MAIN]: ['lobby', 250, 900], [DOOR]: ['door', 250, 2500],
-  [STEPS]: ['steps', 250, 2000], [GARAGE]: ['garage', 250, 1000], [CAFE]: ['cafe', 150, 600] } as Record<number, [keyof typeof models, number, number, boolean?]>
+  [STEPS]: ['steps', 120, 2000], [GARAGE]: ['garage', 250, 1000], [CAFE]: ['cafe', 150, 600] } as Record<number, [keyof typeof models, number, number, boolean?]>
 const TEXTS = 9000
 
 /** Instances of one cell, ready to copy: matrix, size, (mask or stripe, glow), colour; letters add (atlas x, y, w, h) and (number, digits). */
@@ -30,19 +31,23 @@ const stretch = (reach: number, kind: number) => `
 const PARS = 'attribute vec3 aFrac, iSize; attribute vec4 aInfo; attribute vec2 iExtra;\n'
 
 function shapeMaterial(kind: number, reach: number) {
+  const door = kind === SHOPDOOR || kind === MAIN || kind === DOOR // gives way to the real one where layers/interiors.ts has a room open
   const m = new MeshStandardMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
   if (kind === AWNING) m.side = DoubleSide
   m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    s.vertexShader = PARS + 'attribute vec3 iCol; varying float vGlow, vLit, vRough, vStripe;\n' + s.vertexShader
+    if (door) s.uniforms.uOpen = openDoors
+    s.vertexShader = PARS + (door ? `uniform vec4 uOpen[${ROOMS}]; varying float vGone;\n` : '') + 'attribute vec3 iCol; varying float vGlow, vLit, vRough, vStripe;\n' + s.vertexShader
       .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = normalize(vec3(objectNormal.x, objectNormal.y * max(iSize.z, .01), objectNormal.z * max(iSize.y, .01)));')
       .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb = mix(color.rgb, color.rgb * iCol, aInfo.x);')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 ${stretch(reach, kind)}
+${door ? `vGone = 0.; for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (e.x < .35 && e.z < .35 && e.y < .7) vGone = uOpen[i].w; } if (vGone > .999) transformed = vec3(0.);` : ''}
 vGlow = aInfo.y; vRough = aInfo.w;
 vLit = ${kind === AWNING ? '0.' : 'iExtra.y'} * aInfo.x;
 vStripe = ${kind === AWNING ? 'iExtra.y > 0. ? (position.x + aFrac.x * iSize.x) / .5 : -1.' : '-1.'};`)
-    s.fragmentShader = 'varying float vGlow, vLit, vRough, vStripe;\n' + s.fragmentShader
+    s.fragmentShader = (door ? `varying float vGone; ${SPECKLE}\n` : '') + 'varying float vGlow, vLit, vRough, vStripe;\n' + s.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
+${door ? 'if (speckle(gl_FragCoord.xy) < vGone) discard;' : ''}
 ${kind === AWNING ? 'if (vStripe > -.9) { float w = fwidth(vStripe); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.72, .68, .58), mix(smoothstep(.5 - w, .5 + w, abs(fract(vStripe) - .5) * 2.), .5, smoothstep(.3, .7, w))); }' : ''}`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRough;')
       // by night: lobbies and door lights give off warm light, box signs their own colour
@@ -92,11 +97,21 @@ function instanced(shape: BufferGeometry, material: Material, most: number, attr
   const m = new InstancedMesh(g, material, most); m.count = 0; m.visible = false; m.frustumCulled = false; m.receiveShadow = true
   return m
 }
-/** Nearest cells first, until the mesh is full. */
-function fill(mesh: InstancedMesh, bins: [number, Bin][], attrs: number) {
+/** Nearest cells first, until the mesh is full. With `eye` and `reach` only what stands within reach of it is sent, one by one in cells that straddle the edge. */
+function fill(mesh: InstancedMesh, bins: [number, Bin][], attrs: number, eye?: Vector3, reach = 0) {
   bins.sort((a, b) => a[0] - b[0])
   const max = mesh.instanceMatrix.count; let n = 0
-  for (const [, b] of bins) {
+  for (const [near, b] of bins) {
+    if (eye && Math.hypot(near + CELL * Math.SQRT2, eye.y - b.m[13]) > reach - 15) {
+      const to = mesh.instanceMatrix.array as Float32Array
+      for (let i = 0; i < b.n && n < max; i++) {
+        const o = i * 16; if (Math.hypot(b.m[o + 12] - eye.x, b.m[o + 13] - eye.y, b.m[o + 14] - eye.z) > reach) continue
+        for (let k = 0; k < 16; k++) to[n * 16 + k] = b.m[o + k]
+        for (const [name, key, k] of ATTR.slice(0, attrs)) { const a = mesh.geometry.attributes[name].array as Float32Array; for (let j = 0; j < k; j++) a[n * k + j] = b[key][i * k + j] }
+        n++
+      }
+      continue
+    }
     if (n + b.n > max) break
     ;(mesh.instanceMatrix.array as Float32Array).set(b.m, n * 16)
     for (const [name, key, k] of ATTR.slice(0, attrs)) (mesh.geometry.attributes[name].array as Float32Array).set(b[key], n * k)
@@ -209,11 +224,12 @@ const make: LayerFactory = async ctx => {
   const size = new Vector2(); let last = ''
   function refill(p: Vector3) {
     const near = (key: string) => { const [i, j] = key.split(',').map(Number); return Math.hypot(Math.max(i * CELL - p.x, 0, p.x - (i + 1) * CELL), Math.max(j * CELL - p.z, 0, p.z - (j + 1) * CELL)) }
-    // a cell's margin: the fill is only redone when the camera crosses into another quarter cell
+    // the fill is only redone when the camera crosses into another quarter cell, across or up: hence the margin of one such step
+    const margin = CELL / 4 * Math.SQRT2
     for (const s of shapes) {
       const list: [number, Bin][] = []
-      for (const t of tiles.values()) for (const [key, map] of t.shapes) { const b = map.get(s.kind); if (!b) continue; const d = near(key); if (d < s.reach + CELL / 2 && p.y < s.reach + 200) list.push([d, b]) }
-      fill(s.mesh, list, 3)
+      for (const t of tiles.values()) for (const [key, map] of t.shapes) { const b = map.get(s.kind); if (!b) continue; const d = near(key); if (Math.hypot(d, Math.max(0, p.y - b.m[13] - 20)) < s.reach + margin) list.push([d, b]) }
+      fill(s.mesh, list, 3, p, s.reach + margin)
     }
     for (const t of tiles.values()) if (t.mesh) {
       const list: [number, Bin][] = []
@@ -234,7 +250,7 @@ const make: LayerFactory = async ctx => {
         else if (t.state !== 'away' && d > ATLAS + 300) { free(t); dirty = true }
       }
       upload()
-      const key = `${Math.floor(p.x / (CELL / 4))},${Math.floor(p.z / (CELL / 4))},${p.y > 800 ? 2 : p.y > 450 ? 1 : 0}`
+      const key = `${Math.floor(p.x / (CELL / 4))},${Math.floor(p.z / (CELL / 4))},${Math.min(Math.floor(p.y / (CELL / 4)), 26)}`
       if (key !== last || dirty) { last = key; dirty = false; refill(p) }
     },
   }

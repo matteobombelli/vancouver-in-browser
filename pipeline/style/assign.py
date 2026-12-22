@@ -2,6 +2,7 @@
 import sys, json, colorsys, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.style.palettes import ERAS, ROOF, wall
@@ -66,6 +67,29 @@ def roofs_intensity(b, src):
     return np.where(med.reindex(range(1, len(b)+1)).isna(), .5, out)
 
 def era(y): return next(name for end, name in ERAS if y < end)
+
+EDGE = [1930, 1950, 1965, 1986, 2005]        # `look` counts house ages with these: 1 = before 1930 ... 6 = 2005 and later
+MIDDLE = np.array([1912, 1940, 1957, 1975, 1994, 2014])
+# what houses of each age measure in Vancouver, where the year is on record (medians): height, footprint m2, rise of the roof, length / width
+SHAPE = np.array([[9.7, 110, 4., 1.6], [7.3, 107, 2.8, 1.4], [6.6, 126, 2., 1.57], [7., 158, 1.3, 1.85], [8.8, 150, 2.6, 1.55], [9.3, 110, 2.2, 1.5]]); SPREAD = np.array([1.8, 45, 1.2, .35])
+
+def guess_years(b, year, house):
+    """A build year for houses without one: from the shape, from the houses round about, and a little chance (the same every run)."""
+    r = np.array([sorted(np.hypot(*np.diff(shapely.get_coordinates(g.minimum_rotated_rectangle)[:3], axis=0).T)) for g in b.geometry]) if len(b) else np.zeros((0, 2))
+    rise = (b.roof_max-b.roof_min).fillna(1.5) if 'roof_max' in b else 1.5; f = np.c_[b.h, b.area, np.broadcast_to(rise, len(b)), r[:, 1]/np.maximum(r[:, 0], 1)]
+    chance = np.array([[mix(i, 40+k)/100003 for k in range(6)] for i in b.bid]).reshape(-1, 6); score = -(((f[:, None]-SHAPE)/SPREAD)**2).clip(0, 6).sum(-1)*.5+chance*1.2
+    age = np.where(np.isfinite(year), np.searchsorted(EDGE, np.nan_to_num(year, nan=0), 'right'), score.argmax(1)); idx = np.nonzero(house)[0]; k = min(9, len(idx))
+    if k > 1:
+        c = np.c_[b.geometry.centroid.x, b.geometry.centroid.y]; dist, j = cKDTree(c[idx]).query(c[idx], k); w = (np.isfinite(year)[idx][j]*1.+.4)*(dist < 200); w[:, 0] = 0
+        near = (w[..., None]*(age[idx][j][..., None] == np.arange(6))).sum(1)/np.maximum(w.sum(1), 1e-6)[:, None]; age[idx] = np.where(np.isfinite(year[idx]), age[idx], (score[idx]+2.5*near).argmax(1))
+    return MIDDLE[age]
+
+def look(x, style):
+    """One byte for the wall shader (alpha of COLOR_0, viewer/src/layers-lib/facade.ts): 10 x type + age. type 1 = house, 2 = flats, 3 = church, 0 = anything else; age 1 to 6, see EDGE."""
+    cls, sub, zone = str(x.cls or ''), str(x.sub or ''), str(x.zone or '')
+    t = 1 if style == 5 and x.h < 14 and x.area < 330 and cls not in ('apartments', 'dormitory', 'hotel') and not zone.startswith('RM') or cls in ('house', 'detached', 'semidetached_house', 'bungalow') else \
+        3 if cls in ('church', 'cathedral', 'chapel') or sub == 'religious' else 2 if style in (2, 5) or cls in RES or sub in ('residential', 'lodging') or cls == 'hotel' else 0
+    return 10*t+int(np.searchsorted(EDGE, x.y, 'right'))+1
 
 def decide(x):
     """-> style, confidence, why"""
@@ -139,7 +163,8 @@ def main(src):
         facade_color=o.facade_color, facade_material=o.facade_material, roof_color=o.roof_color, roof_material=o.roof_material,
         year=par.year, rows=par.rows.fillna(0), zone=par.zone, herit=heritage(b), pct=roofs_intensity(b, src)))
     d[['cls', 'sub', 'zone']] = d[['cls', 'sub', 'zone']].astype(object).where(d[['cls', 'sub', 'zone']].notna(), None)
-    d['y'] = d.year.fillna(pd.Series(np.where(d.h > 60, 1995, 1972), d.index))     # no year: guess by height
+    house = (d.h < 14) & (d.area < 330) & (d.cls.isin(['house', 'detached', 'semidetached_house', 'bungalow']) | d.cls.isna() & d.zone.map(lambda z: z is None or str(z).startswith('R')))
+    d['y'] = d.year.fillna(pd.Series(np.where(d.h > 60, 1995, np.where(house, guess_years(b, d.year.to_numpy(float), house.to_numpy()), 1972)), d.index))     # no year: guess
     known = {}
     for key, v in KNOWN.items():
         hit = d.name == key if isinstance(key, str) else b.geometry.intersects(shapely.Point(key))
@@ -153,13 +178,13 @@ def main(src):
         else:
             style, conf, why = decide(x)
             if np.isnan(x.year): conf -= .2; why += ' (no year)'
-            pal = wall(style, era(x.y)); w = hexrgb(x.facade_color)
+            pal = wall(style, era(x.y), int(np.searchsorted(EDGE, x.y, 'right'))); w = hexrgb(x.facade_color)
             if w: why += ', osm colour'
             else: w = shade(pal[mix(x.bid, 1) % len(pal)], x.bid, 2, .05)
             r, rw = roof(x, style); why += f'; {rw}'; fh = floor_height(x, style)
-        out.append((x.bid, x.id, style, *w, *r, fh, conf, why))
-    t = pd.DataFrame(out, columns='bid id style wall_r wall_g wall_b roof_r roof_g roof_b floor_height confidence why'.split())
-    t = t.astype({c: 'u1' for c in t.columns[2:9]} | {'floor_height': 'f4', 'confidence': 'f4'})
+        out.append((x.bid, x.id, style, *w, *r, fh, look(x, style), conf, why))
+    t = pd.DataFrame(out, columns='bid id style wall_r wall_g wall_b roof_r roof_g roof_b floor_height look confidence why'.split())
+    t = t.astype({c: 'u1' for c in t.columns[2:9]} | {'floor_height': 'f4', 'look': 'u1', 'confidence': 'f4'})
     # one u1[3] column each, as the contract of this job asks
     # the viewer's film curve deepens strong colours, so vivid walls (brick) are muted here to look right on screen
     w = t[['wall_r', 'wall_g', 'wall_b']].to_numpy(float); hi, lo = w.max(1, keepdims=True), w.min(1, keepdims=True); vivid = np.clip(((hi-lo)/np.maximum(hi, 1)-.35)/.15, 0, 1)
