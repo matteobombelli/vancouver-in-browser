@@ -1,7 +1,12 @@
-import { DataTexture, HalfFloatType, LinearMipmapLinearFilter, Vector3, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
+import { DataTexture, HalfFloatType, LinearMipmapLinearFilter, ShaderChunk, Vector3, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
 import { SURF, surfaceUniforms } from './surfaces'
 /** Time of day and its light, shared by every layer. The HUD sets `hour` and `speed`; layers/sky.ts reads them and writes the uniforms;
  *  layers/lamps.ts fills the lamp map. Everyone else only reads. Exposure stays 1: night is made by dimming the lights. */
+// What a face looking down sees is light off the streets: grey, barely warm. The warm ground colour stays for walls (half ground), so shade on them is no colder.
+const mixed = 'vec3 irradiance = mix( hemiLight.groundColor, hemiLight.skyColor, hemiDiffuseWeight );'
+if (!ShaderChunk.lights_pars_begin.includes(mixed)) console.error('day.ts: hemisphere light chunk has changed')
+ShaderChunk.lights_pars_begin = ShaderChunk.lights_pars_begin.replace(mixed,
+  'vec3 street = mix( hemiLight.groundColor, dot( hemiLight.groundColor, vec3( .2126, .7152, .0722 ) ) * vec3( 1.02, .995, .97 ), smoothstep( 0., .7, -dotNL ) );\n\t\tvec3 irradiance = mix( street, hemiLight.skyColor, hemiDiffuseWeight );')
 export const cityCube = new WebGLCubeRenderTarget(128, { type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter })
 const black = new DataTexture(new Uint8Array(4)); black.needsUpdate = true
 export const day = {
@@ -15,6 +20,8 @@ export const day = {
     uDayTop: { value: new Vector3(.08, .22, .5) },   // sky colour straight up, linear
     uDayLow: { value: new Vector3(.5, .63, .75) },   // sky colour at the horizon, linear
     uDayCity: { value: cityCube.texture as Texture },// what glass mirrors, linear, blurrier in higher mips
+    uDayCityOld: { value: cityCube.texture as Texture }, // the cube before this one, while they cross over
+    uDayCityMix: { value: 1 },                       // 0 = old, 1 = uDayCity alone
     uDayLamp: { value: black as Texture },           // from above, north up: r = lamp light, g = warmth, b = ground height / 200 m
     uDayLampBox: { value: new Vector3(0, 0, 1) },    // world x of its west edge, world z of its north edge, size in metres
   },
@@ -22,7 +29,7 @@ export const day = {
 }
 /** GLSL for a shader of your own; also assign `day.u` to its uniforms. Standard materials get all this from share(). */
 export const DAY = /* glsl */`
-uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow, uDayLampBox; uniform samplerCube uDayCity; uniform sampler2D uDayLamp;
+uniform float uDayTime, uDayNight; uniform vec3 uDaySun, uDayTop, uDayLow, uDayLampBox; uniform samplerCube uDayCity, uDayCityOld; uniform float uDayCityMix; uniform sampler2D uDayLamp;
 /** Street-lamp light arriving at a world position (multiply by the surface colour). Black by day. */
 vec3 lampLight(vec3 p) {
   if (uDayNight < .01) return vec3(0.);
@@ -31,7 +38,10 @@ vec3 lampLight(vec3 p) {
   return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.));
 }
 /** What a mirror sees in a world direction; blur 0 = sharp. */
-vec3 mirror(vec3 dir, float blur) { return textureLod(uDayCity, dir, blur * 6.).rgb; }
+vec3 mirror(vec3 dir, float blur) {
+  vec3 c = textureLod(uDayCity, dir, blur * 6.).rgb;
+  return uDayCityMix < 1. ? mix(textureLod(uDayCityOld, dir, blur * 6.).rgb, c, uDayCityMix) : c;
+}
 `
 /** Give a standard material the world position `vDay`, lampLight(), mirror(), surf() and light from the street lamps. Call it last, after setting onBeforeCompile. */
 export function share<T extends Material>(m: T): T {
@@ -46,7 +56,7 @@ export function share<T extends Material>(m: T): T {
   p = instanceMatrix * p;
 #endif
   vDay = (modelMatrix * p).xyz; }`)
-    s.fragmentShader = 'varying vec3 vDay;\n' + DAY + SURF + s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * lampLight(vDay);')
+    s.fragmentShader = 'varying vec3 vDay;\n' + DAY + SURF + s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n// pale paving under a lamp glared next to the road: take a quarter off pale things\ntotalEmissiveRadiance += diffuseColor.rgb * lampLight(vDay) * (1. - .25 * smoothstep(.15, .35, dot(diffuseColor.rgb, vec3(.3, .6, .1))));')
   }
   return m
 }

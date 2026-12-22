@@ -3,8 +3,9 @@ import { ACESFilmicToneMapping, Color, CubeCamera, DirectionalLight, DoubleSide,
 import type { LayerFactory } from '../core/types'
 import { cityCube, day } from '../core/day'
 import { CITY, skyDome } from '../layers-lib/sky/dome'
+import { cityMirror } from '../layers-lib/sky/city'
 import { aim, linear, look, lookAt, moonAt, sunAt } from '../layers-lib/sky/light'
-const MAP = 4096, GROUND = new Vector3(0x77 / 255, 0x73 / 255, 0x6a / 255), MOON = 0x8fa8dc
+const MAP = 4096, GROUND = new Vector3(0x75 / 255, 0x73 / 255, 0x6f / 255), MOON = 0x8fa8dc
 const smooth = MathUtils.smoothstep
 
 const make: LayerFactory = ctx => {
@@ -22,20 +23,17 @@ const make: LayerFactory = ctx => {
 
   // what glass and water reflect: the same sky with a ground half, baked again when the light has changed
   const bakeDome = skyDome(), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome)
-  const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube), cityCamera = new CubeCamera(1, 100, cityCube)
+  const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube)
+  // what mirrors see (day.u.uDayCity): the sky alone at first, then the city around the camera (layers-lib/sky/city.ts)
+  const city = cityMirror(ctx, bake, light, hemi), cityCamera = new CubeCamera(1, 100, cityCube)
   const pmrem = new PMREMGenerator(renderer); let env: WebGLRenderTarget | undefined
-  /** What mirrors see (day.u.uDayCity). Only the sky for now. */
-  const drawCity = () => cityCamera.update(renderer, bake)
-  let mirrorsDue = false
   function rebake() {
     u.env.value = 1
     skyCamera.update(renderer, bake)
     env = pmrem.fromCubemap(skyCube.texture, env as WebGLCubeRenderTarget | undefined) // the types want a cube; any target of its size does
     scene.environment = env.texture; bakedLum = lum
     u.env.value = 0
-    mirrorsDue = true
   }
-  function redrawCity() { u.env.value = 1; drawCity(); u.env.value = 0; mirrorsDue = false }
 
   // the light follows the sun; `dir` is where it comes from now
   const dir = new Vector3(), moon = new Vector3(), baked = new Float32Array(11).fill(-9), now = new Float32Array(11)
@@ -75,7 +73,8 @@ const make: LayerFactory = ctx => {
     fog.color.setRGB(h.x + (g.x - h.x) * w + CITY.x * city, h.y + (g.y - h.y) * w + CITY.y * city, h.z + (g.z - h.z) * w + CITY.z * city, SRGBColorSpace)
     background.copy(fog.color)
   }
-  relight(); rebake(); redrawCity(); baked.set(now)
+  relight(); rebake(); baked.set(now)
+  u.env.value = 1; cityCamera.update(renderer, bake); u.env.value = 0
 
   // Tiles outside the view still have to be there to cast into it: give each tileset a second, coarse camera over the shadow area.
   const caster = new OrthographicCamera(), watched = new Set<any>()
@@ -84,14 +83,15 @@ const make: LayerFactory = ctx => {
   let width = 0, ground = 0, tiles = -1, timer = 1, sinceDraw = 1, drift = 0
 
   return {
-    name: 'sky',
+    name: 'sky', busy: city.busy,
     update(dt, camera) {
       if (day.hour !== hour) relight()
       haze(camera)
       drift = (drift + dt * .006) % 1000; u.drift.value.set(drift, drift * .3)
       u.px.value = 2 / (camera.projectionMatrix.elements[5] * renderer.getDrawingBufferSize(size).y)
-      // reflections: at most 5 times a second, only when the sky has visibly changed, and the two bakes on different frames
-      if (mirrorsDue) redrawCity()
+      // reflections. The city's cube draws the dome in its linear mode, so the switch is around it
+      u.env.value = 1; city.update(dt, camera.position); u.env.value = 0
+      // the sky's light: at most 5 times a second, and only when it has visibly changed
       if ((sinceBake += dt) >= .2 && now.some((x, i) => Math.abs(x - baked[i]) > .006)) { sinceBake = 0; baked.set(now); rebake() }
       // between bakes, the sky's light on things still dims and brightens smoothly
       scene.environmentIntensity = .65 * MathUtils.clamp(lum / bakedLum, .7, 1.4)
