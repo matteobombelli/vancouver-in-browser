@@ -78,6 +78,16 @@ export function walk(ctx: Ctx) {
     return null
   }
   const at = { x: 0, z: 0 }
+  /** Nobody aims at a door to the centimetre: walking at one, or at its frame, leads through the middle. */
+  const guide = (dx: number, dz: number) => {
+    const go = Math.hypot(dx, dz); if (go < 1e-5) return
+    for (const r of rooms) for (const d of r.doors) {
+      const ex = at.x - d.x, ez = at.z - d.z, out = ex * d.nx + ez * d.nz, side = ez * d.nx - ex * d.nz, toward = -(dx * d.nx + dz * d.nz) * Math.sign(out) / go
+      if (Math.abs(out) > 1.6 || Math.abs(side) > d.half + .6 || toward < .6 || Math.abs(d.y - feet) > 1.2) continue
+      const slack = Math.max(d.half - BODY - .05, 0), off = side - Math.min(Math.max(side, -slack), slack), move = Math.sign(off) * Math.min(Math.abs(off), go * .9)
+      at.x += move * d.nz; at.z -= move * d.nx; return
+    }
+  }
   /** Pushes the body out of one wall; true if it touched. */
   const push = (s: ArrayLike<number>, k: number, city: boolean) => {
     if (s[k + 4] > feet + EYE || s[k + 5] < feet + STEP) return false
@@ -139,7 +149,7 @@ export function walk(ctx: Ctx) {
       at.x = p.x; at.z = p.z
       for (let i = 0; i < parts; i++) {
         const x0 = at.x, z0 = at.z, here = support(x0, z0)
-        at.x += dx / parts; at.z += dz / parts
+        at.x += dx / parts; at.z += dz / parts; guide(dx / parts, dz / parts)
         const free = squeeze(), y = support(at.x, at.z)
         // too high a step, or water: stay. Unless one is already in it.
         if (!free || (y !== null && here !== null && ((y > feet + STEP && here <= feet + STEP) || (y < SEA && here >= SEA)))) { at.x = x0; at.z = z0; break }
