@@ -80,9 +80,15 @@ def station():
     for p, q in zip(E_[:-1], E_[1:]): e = (q-p)/max(np.hypot(*(q-p)), .01); np.hypot(*(q-p)) > 1 and curtain(m, p, e, np.array([e[1], -e[0]]), 0, np.hypot(*(q-p)), 9.4, 14.9, GREEN, FRAME, 2.8, (12.3,))
     bridge(m, P((374, 922), (808, 1000)), lambda p: 10.0+.5*min(max((p[0]-486865)/60, 0), 1), 5.2, 3.6)
     for c, rr in ((P((545, 958))[0], 3.2), (P((868, 1012))[0], 2.6)): boxy(m, shapely.affinity.rotate(box(c[0]-rr, c[1]-rr, c[0]+rr, c[1]+rr), -9), ground(*c)-.4, 14.6, PANEL, 'metal', ROOF, 'membrane')
+    for k, z in (('19497b04', 5.7), ('10d34498', 5.0)):                                                  # two open shelters where people are picked up: height from the scan, posts invented
+        q = B.byid(k).simplify(.5); boxy(m, q, z-.35, z, WHITE, 'metal', ROOF, 'membrane'); r = q.minimum_rotated_rectangle.exterior; c = np.array(r.coords[:3]); i = int(np.hypot(*(c[2]-c[1])) > np.hypot(*(c[1]-c[0]))); c = np.array(r.coords)[i:i+4] if i == 0 else np.array(r.coords[:4])[[1, 2, 3, 0]]
+        for t in shapely.get_parts(shapely.constrained_delaunay_triangles(q)): m.tri(*[(x, y, z-.35) for x, y in t.exterior.coords[:3]], SOFFIT, 'metal', (0, 0, -1))
+        a, b = (c[0]+c[3])/2, (c[1]+c[2])/2; L = np.hypot(*(b-a))
+        for t in np.arange(3, L, 7.):
+            p = a+(b-a)*t/L; p = p if q.contains(Point(p)) else np.array(q.intersection(LineString([p-(c[3]-c[0]), p+(c[3]-c[0])])).centroid.coords[0]); m.tube((*p, ground(*p)-.3), (*p, z-.35), .14, .14, FRAME, 'metal', 6)
     parkade(m, B.byid('ed305592'), [5.8, 9.5], True); parkade(m, B.byid('d98fb2b6'), [5.3, 8.7, 12.1, 15.5, 18.9])
     for poly, z, txt, k in ((B.byid('d98fb2b6'), 17.0, 'PARKING', 0),):
         q = shapely.geometry.polygon.orient(poly.simplify(1)); C = np.array(q.exterior.coords); i = max(range(len(C)-1), key=lambda i: np.hypot(*(C[i+1]-C[i]))*(-(C[i+1]-C[i])[1] > 0)); e = (C[i+1]-C[i])/np.hypot(*(C[i+1]-C[i])); words(m, txt, (C[i]+C[i+1])/2, e, np.array([e[1], -e[0]]), 18.55, 1.2)
-    names = {n_: len(t) for n_, t in zip(m.name, m.T)}; print(names); S = [B.byid(i) for i in ('57499db7', 'ed305592', 'd98fb2b6')]+[sail, ribbon]; U = shapely.union_all(S).buffer(1)
+    names = {n_: len(t) for n_, t in zip(m.name, m.T)}; print(names); S = [B.byid(i) for i in ('57499db7', 'ed305592', 'd98fb2b6', '19497b04', '10d34498')]+[sail, ribbon]; U = shapely.union_all(S).buffer(1)
     card('yvr-station', 'YVR–Airport station', 487000, 5449000, 420, [k for k, v in OSM.items() if v.intersection(U).area > .6*v.area and k not in __import__('json').loads((ROOT/'landmarks/yvr-terminal/landmark.json').read_text())['replaces']], covers=plan(m)); called(m, metal='steel', ribbed='metal').write('yvr-station', TILE)
 if __name__ == '__main__': station()

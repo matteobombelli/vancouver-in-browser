@@ -276,6 +276,7 @@ def stands():
                 elif not r.interiors: out.append([[round(x, 1), round(y, 1)] for x, y in r.exterior.coords[:-1]])
     cut(q, 160.); return out
 
+KERB = {'be1d813e': 18.7, 'f634bd00': 18.7, '82592a55': 22.7}
 def terminal():
     rng = np.random.default_rng(7); m = Mesh(*MATS); F = shapely.union_all([byid('c06dce74'), byid('81e52e20')]).buffer(.3); F = F.buffer(-2.9).buffer(3.1, join_style='mitre').intersection(F); F = shapely.union_all([p for p in shapely.get_parts(F) if p.area > 60])
     ring = lambda x, y, a, b, turn, k=40: shapely.affinity.rotate(shapely.affinity.scale(Point(x, y).buffer(1, quad_segs=k//4), a, b), turn)
@@ -287,7 +288,11 @@ def terminal():
         half = hall.buffer(1.0).intersection(shapely.affinity.rotate(box(486900, 5449450.5, 487060, 5449540), turn-14, (486975.5, 5449450.5))); sheet(m, half, 7, WHITE, 'metal', .8, 3)
     sheet(m, lens, 4, (208, 212, 212), 'metal', .7, 2)
     bridges(m); tower(m); hotel(m, H_.buffer(-.4), 19.4); departures(m, F, None)
+    for k, z in KERB.items():                                                                             # the roof reaches out over the kerb: heights from the scan
+        q = byid(k).minimum_rotated_rectangle; boxy(m, q, z-.9, z, ROOF, 'metal'); c = np.array(q.exterior.coords[:4]); m.quad(*[(*p, z-.9) for p in c], SOFFIT, 'metal', (0, 0, -1))
+        if np.hypot(*(c[1]-c[0])) > np.hypot(*(c[2]-c[1])): c = np.roll(c, -1, 0)                         # a line of light under it
+        i, j = (c[0]+c[1])/2, (c[2]+c[3])/2; w = (c[1]-c[0])*.03; m.quad(*[(*p, z-.93) for p in (i-w, i+w, j+w, j-w)], (255, 244, 224), 'lamp', (0, 0, -1))
     drawn = shapely.union_all([shapely.Polygon(c).buffer(.1) for c in plan(m)]+[F.buffer(1)])      # with the canopies and gangways that the map lists on their own
-    print({n: len(t) for n, t in zip(m.name, m.T)}); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(drawn).area > .5*v.area], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands()); called(m, metal='steel', ribbed='metal').write('yvr-terminal', TILE)
+    print({n: len(t) for n, t in zip(m.name, m.T)}); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(drawn).area > .5*v.area or k[:8] in (*KERB, '5678b035')], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands()); called(m, metal='steel', ribbed='metal').write('yvr-terminal', TILE)
 
 if __name__ == '__main__': terminal()

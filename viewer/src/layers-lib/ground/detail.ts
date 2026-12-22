@@ -21,10 +21,11 @@ export function loadBearings(e: number, n: number) {
 }
 /** pipeline/ground/paint.py NAMES and RGB, in the same order */
 export const KINDS: [string, number, number, number][] = [
-  ['lot', 134, 131, 125], ['asphalt', 110, 111, 112], ['lane', 117, 114, 109], ['sidewalk', 156, 153, 147], ['yard', 110, 117, 80], ['grass', 92, 116, 50], ['wood', 80, 89, 58],
+  ['lot', 126, 126, 124], ['asphalt', 103, 107, 112], ['lane', 107, 109, 110], ['sidewalk', 156, 153, 147], ['yard', 106, 118, 68], ['grass', 92, 116, 50], ['wood', 80, 89, 58],
   ['plaza', 160, 153, 143], ['sand', 183, 167, 133], ['ballast', 116, 105, 94], ['pier', 139, 127, 111], ['sea', 62, 70, 68], ['pond', 74, 94, 96], ['dirt', 137, 120, 99], ['deck', 152, 148, 141],
-  ['drive', 103, 103, 102], ['path', 113, 111, 107], ['bike', 106, 108, 109], ['gravel', 158, 146, 126], ['trail', 111, 93, 72], ['boulevard', 104, 122, 60], ['apron', 150, 147, 140], ['shoulder', 122, 112, 92],
+  ['drive', 98, 100, 103], ['path', 107, 109, 109], ['bike', 103, 106, 110], ['gravel', 158, 146, 126], ['trail', 111, 93, 72], ['boulevard', 104, 122, 60], ['apron', 150, 147, 140], ['shoulder', 122, 112, 92],
   ['court', 84, 112, 98], ['mulch', 124, 98, 72], ['board', 131, 113, 92], ['kerb', 176, 173, 165], ['white', 214, 214, 208], ['yellow', 212, 168, 44], ['green', 66, 124, 82], ['steps', 160, 157, 150], ['pit', 92, 76, 58], ['lawn', 100, 122, 56], ['rough', 117, 119, 74], ['bed', 78, 62, 48], ['patio', 148, 141, 132],
+  ['rock', 112, 109, 102], ['moss', 97, 101, 76], ['shingle', 128, 122, 111],
 ]
 const linear = (v: number) => (((v / 255 + .055) / 1.055) ** 2.4).toFixed(4)
 /** Goes after <common>. The caller runs gStart(world xz) and sets gNear (1 close up, 0 from 80 m), then calls gMaterial.
@@ -33,7 +34,9 @@ export const GROUND = /* glsl */`
 uniform sampler2D uStreet;
 ${KINDS.map(([k], i) => `#define K_${k.toUpperCase()} ${i}`).join('\n')}
 const vec3 gPalette[${KINDS.length}] = vec3[${KINDS.length}](${KINDS.map(([, r, g, b]) => `vec3(${linear(r)}, ${linear(g)}, ${linear(b)})`).join(', ')});
-vec2 gP, gDx, gDy, gWorn, gSlope = vec2(0); float gNear = 0., gRough = 1., gSky = 0.;
+vec2 gP, gDx, gDy, gWorn, gSlope = vec2(0); float gNear = 0., gRough = 1., gSky = 0., gDark = 1., gFar = 1.;
+/** gDark: how light or dark the ground is here (set by gTone). gFar: roughness where the photo has faded out; asphalt keeps a little gloss, so that a road glints far off */
+float gGloss(int k) { return k == K_ASPHALT || k == K_LANE || k == K_BIKE || k == K_PATH || k == K_DRIVE || k == K_LOT ? .8 : 1.; }
 /** call outside any if: it needs the neighbouring pixels */
 void gStart(vec2 p) { gP = p; gDx = dFdx(p); gDy = dFdy(p); gWorn = wear(p); }
 float gHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -48,7 +51,7 @@ vec3 gLay(int k, mat2 M, vec2 off, float z, float contrast, float bump, bool loo
   // seen at a grazing angle one side of a pixel is many times the other: a few taps a sample are enough
   float ax = dot(dx, dx), ay = dot(dy, dy); dx *= max(1., sqrt(ay / max(ax, 1e-12)) * .25); dy *= max(1., sqrt(ax / max(ay, 1e-12)) * .25);
   vec3 tint; vec2 m = (M * gP + off) / z; vec4 t = loose ? surfFree(k, m, dx, dy, tint) : surfGrad(k, m, dx, dy, tint);
-  gSlope = (t.yz * M) * bump * gNear; gRough = mix(1., t.w, gNear); return max(1. + (tint - 1.) * contrast, 0.);
+  gSlope = (t.yz * M) * bump * gNear; gRough = mix(gFar, t.w, gNear); return max(1. + (tint - 1.) * contrast, 0.);
 }
 const mat2 gPlain = mat2(1, 0, 0, 1);
 /** what lies there (its colour c, with the slope and roughness just set) under a share w of what is laid next: vec3 u = gUnder(); c = gOver(u, c, <new colour>, w) */
@@ -68,11 +71,12 @@ vec3 gTarmac(int k, float repairs, float cracks, float litter) {
     if (r < repairs) {
       vec2 h = vec2(.6, .35) + vec2(2.2, 1.4) * vec2(gHash(id + 7.), gHash(id + 13.)), mid = (id + .5) * vec2(7, 5) + (vec2(gHash(id + 3.), gHash(id + 5.)) - .5) * (vec2(6.8, 4.8) - 2. * h);
       vec2 q = abs(m - mid) - h; float px = max(max(fw.x, fw.y), 1e-4), e = max(q.x, q.y) + .03 * gNoise(gP * 5.), in_ = clamp(.5 - e / px, 0., 1.);
-      if (in_ > 0.) { vec3 u = gUnder(), k = gLay(SURF_TAR, G, vec2(2.7), 1., .8, .8, true) * (r < repairs * .7 ? .84 : 1.1); c = gOver(u, c, k, in_); }
+      if (in_ > 0.) { vec3 u = gUnder(), k = gLay(SURF_TAR, G, vec2(2.7), 1., .8, .8, true) * (r < repairs * .7 ? .74 : .9); c = gOver(u, c, k, in_); }
       c *= 1. - .35 * gLine(e, .035, px);
     }
   }
   if (litter > 0.) { float l = gLitter(litter); c = mix(c, gLeaf * (.9 + .9 * gNoise(gP * 23.)), l * .8); }
+  float polish = clamp((1. - gDark) * 4., 0., 1.); gRough *= 1. - .22 * polish; gSlope *= 1. - .5 * polish; // tyres and oil leave it dark and smooth
   gSky = gNear; return c;
 }
 /** broom-finished concrete scored in squares of S metres along the street, with a trowelled band round each */
@@ -110,14 +114,24 @@ vec3 gLoose(int k, float z, float contrast) { vec3 c = gLay(k, gPlain, vec2(0), 
 /** paint rolled onto rough asphalt, worn through on the high stones: 0 = gone, 1 = whole */
 float gWear() { float px = length(gDx) + length(gDy); return 1. - .75 * smoothstep(.04, .42, gNoise(gP * 1.9) + .45 * gNoise(gP * 7.) + gNoise(gP * 38.) * .6 * (1. - smoothstep(.01, .05, px))); }
 
+/** bare shore: rock or stones, with boulders lying on it (their share), wet where it is dark */
+vec3 gShore(int k, float boulders) {
+  vec3 c = k == SURF_GRAVEL ? gLoose(k, 3.2, 1.15) : gLay(k, gPlain, vec2(0), 1.6, 1.15, 1.2, true) * (1. + .3 * gNoise(gP * .45)); float px = length(gDx) + length(gDy);
+  for (float z = 1.7; z > .5; z *= .45) {                                   // two sizes of boulder
+    vec2 p = gP / z, i = floor(p), at = fract(p) - .5 - (vec2(gHash(i), gHash(i + 7.)) - .5) * .4; float r = .2 + .2 * gHash(i + 3.), d = length(at * vec2(1., 1. + .5 * gHash(i + 5.))) + .12 * gNoise(gP * 5. / z), e = max(px / z, .02), in_ = gHash(i + 11.) < boulders ? 1. - smoothstep(r - e, r, d) : 0.;
+    c *= 1. - .45 * (gHash(i + 11.) < boulders ? (1. - smoothstep(r, r * 1.35, d)) * (1. - in_) : 0.);
+    if (in_ > 0.) { c = mix(c, vec3(.75 + .5 * gHash(i + 17.)) * mix(vec3(1), c, .5), in_); gSlope -= in_ * at / r * .9 * gNear; }
+  }
+  gRough = mix(gRough, .45, smoothstep(.95, .75, gDark)); return c;
+}
 vec3 gMaterial(int k) {
-  gSlope = vec2(0); gRough = 1.; gSky = 0.;
+  gSlope = vec2(0); gFar = gRough = gGloss(k); gSky = 0.;
   switch (k) {
     case K_ASPHALT: return gTarmac(SURF_ASPHALT_OLD, .2, .32, 0.);
     case K_LOT: return gTarmac(SURF_ASPHALT_OLD, .12, .4, 0.);
     case K_LANE: return gTarmac(SURF_ASPHALT_OLD, .35, .5, 0.);
     case K_DRIVE: return gTarmac(SURF_ASPHALT_OLD, 0., .3, .06);
-    case K_PATH: return gTarmac(SURF_ASPHALT, 0., .22, .1);
+    case K_PATH: return gTarmac(SURF_ASPHALT, 0., .22, -.08);
     case K_BIKE: return gTarmac(SURF_ASPHALT, 0., .12, 0.);
     case K_COURT: return gLay(SURF_ASPHALT, gPlain, vec2(0), .8, .35, .3, true);
     case K_SIDEWALK: return gConcrete(1.2);
@@ -136,9 +150,12 @@ vec3 gMaterial(int k) {
     case K_SAND: return gLoose(SURF_SAND, 1., 1.);
     case K_DIRT: return gLoose(SURF_SOIL, 1., .9);
     case K_PATIO: return gConcrete(.6);
+    case K_ROCK: return gShore(SURF_ROCK, .3);
+    case K_MOSS: return gShore(SURF_ROCK_MOSSY, .15);
+    case K_SHINGLE: return gShore(SURF_GRAVEL, .2);
     case K_MULCH: case K_BED: case K_PIT: return gLoose(SURF_MULCH, 1., 1.);
     case K_PIER: case K_DECK: case K_BOARD: return gLay(SURF_WOOD, gGrid(), vec2(0), 1., .9, .8, false) * (1. + .12 * gNoise(gP * .6));
-    case K_WHITE: case K_YELLOW: case K_GREEN: gRough = mix(1., .7, gNear); gSky = .5 * gNear; return vec3(1);
+    case K_WHITE: case K_YELLOW: case K_GREEN: gRough = .86; gSky = .35 * gNear; return vec3(1);
   }
   return vec3(1);
 }

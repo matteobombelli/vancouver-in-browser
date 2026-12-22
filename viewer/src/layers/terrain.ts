@@ -15,6 +15,12 @@ vec3 gStand(int k, vec3 dx, vec3 dy, float z, float bump, vec2 off) {
   vec2 t = normalize(vec2(-vUp.z, vUp.x) + 1e-5); vec3 tint; vec4 s = surfGrad(k, (vec2(dot(vGround.xz, t), vGround.y) + off) / z, vec2(dot(dx.xz, t), dx.y) / z, vec2(dot(dy.xz, t), dy.y) / z, tint);
   gBump = vec3(t.x * s.y, s.z, t.y * s.y) * bump; gRough = s.w; return tint;
 }
+/** the same on a slope: seen along the axis it faces most, as a direction that turns with the slope would comb the photo into lines; the change of axis is broken up */
+vec3 gBank(int k, vec3 dx, vec3 dy, float z, float bump, vec2 off) {
+  vec3 f = abs(normalize(cross(dx, dy))) + vec3(.16, 0, -.16) * gNoise(vGround.xz * 1.9 + vGround.y), tint; bool top = f.y > max(f.x, f.z) * 1.15, side = f.x > f.z; vec3 p = vGround;
+  vec2 u = top ? p.xz : side ? p.zy : p.xy, ux = top ? dx.xz : side ? dx.zy : dx.xy, uy = top ? dy.xz : side ? dy.zy : dy.xy; vec4 s = surfGrad(k, (u + off) / z, ux / z, uy / z, tint);
+  gBump = (top ? vec3(s.y, 0, s.z) : side ? vec3(0, s.z, s.y) : vec3(s.yz, 0)) * bump; gRough = s.w; return tint;
+}
 vec3 gWall(int kind, float up, vec3 dx, vec3 dy) {
   bool top = kind > 16; int k = top ? kind - 17 : kind - 1; float old = gNoise(vGround.xz * .021 + 7.) + .5, px = max(length(dx), length(dy)); vec3 c = gWallColour[k] * (1. + .3 * gNoise(vGround.xz * .047));
   if (top) { gP = vGround.xz; vec3 d = gLay(k == 3 ? SURF_WOOD : k == 0 ? SURF_WEATHERED : SURF_CONCRETE, gGrid(), vec2(0), 1., .9, .6, k != 3); return c * d * (k == 3 ? 1. : 1.12); }
@@ -27,7 +33,7 @@ vec3 gWall(int kind, float up, vec3 dx, vec3 dy) {
 vec3 gSteep(vec3 c, vec3 dx, vec3 dy) {
   float loose = smoothstep(.0, .03, max(2. * c.g - c.r - c.b, (c.r - c.b) * .6)); if (loose <= 0.) return c;
   float n = gNoise(vGround.xz * .09) + .6 * gNoise(vGround.xy * .31), up = vUp.y + .1 * n, earth = (1. - smoothstep(.66, .78, up)) * loose, rock = (1. - smoothstep(.52, .64, up)) * loose; if (earth <= .01) return c;
-  vec2 keep = gSlope; float rough = gRough; vec3 a = gStand(rock > .5 ? SURF_ROCK : SURF_EARTH, dx, dy, 1., 1., vec2(0)), slant = gBump; vec3 b = gStand(SURF_ROCK, dx, dy, 4.7, .8, vec2(3.1, 1.7));
+  vec2 keep = gSlope; float rough = gRough; vec3 a = gBank(rock > .5 ? SURF_ROCK : SURF_EARTH, dx, dy, 1., 1., vec2(0)), slant = gBump; vec3 b = gBank(SURF_ROCK, dx, dy, 4.7, .8, vec2(3.1, 1.7));
   vec3 bare = mix(vec3(.235, .19, .135), vec3(.2, .19, .175), rock) * a * mix(vec3(1), b, .7) * (1. + .25 * n); float w = earth * mix(.75, 1., rock);      // moss and shrubs stay on the ledges
   gBump = (slant + gBump * .6) * w; gSlope = keep * (1. - w); gRough = mix(rough, 1., w); return mix(c, bare, w);
 }

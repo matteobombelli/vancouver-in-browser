@@ -165,7 +165,7 @@ def refine(t, L, s):
         for c in ('name', 'floors', 'height', 'cls', 'built'): v, w = t[c].values.astype(object), L[c].values.astype(object); q = m.i.values; new = w[m.j.values]; k = pd.isna(v[q]) & ~pd.isna(new); v[q[k]] = new[k]; t[c] = pd.to_numeric(v) if c in ('floors', 'height', 'built') else v
     far = pd.read_parquet(WORK/'vec/osm_moved.parquet').set_index('id') if (WORK/'vec/osm_moved.parquet').exists() else None          # outlines of the towns came moved onto the scan: long moves can be wrong
     if far is not None and len(G):
-        m = far.reindex(t.id.astype(str).str.split('#').str[0]); q = np.flatnonzero((np.hypot(m.dx, m.dy).values > 3) & (src == 'osm'))
+        m = far.reindex([str(i).split('#')[0] for i in t.id]); q = np.flatnonzero((np.hypot(m.dx, m.dy).values > 3) & (src == 'osm'))
         if len(q): back = np.array([shapely.affinity.translate(G[k], -m.dx.values[k], -m.dy.values[k]) for k in q], object); k = contrast(back, s).max(1) > contrast(G[q], s).max(1)+.08; G[q[k]] = back[k]; print('long moves undone:', int(k.sum()), 'of', len(q))
     c = contrast(G, s); fee = np.array([.035*np.hypot(i, j)*(1 if (i, j) != (0, 0) else 0)+(.05 if (i, j) != (0, 0) else 0) for i, j in SHIFTS]); k = (c-fee).argmax(1); k = np.where((shapely.area(G) < 1500) & (src != 'scan'), k, 24); d = np.array(SHIFTS)[k]*R
     G = shapely.transform(G, lambda x: x) if not len(G) else np.array([shapely.affinity.translate(g, x, -y) if x or y else g for g, (y, x) in zip(G, d)], object); print('outlines moved onto the scan:', int((d != 0).any(1).sum()), 'of', len(G), f'contrast {c[:, 24].mean():.3f} -> {c[np.arange(len(k)), k].mean():.3f}' if len(k) else '')

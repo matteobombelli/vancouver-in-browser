@@ -1,8 +1,9 @@
-// Test browsers share one graphics chip: at most three at a time, first come first served, or one alone for measuring.
+// Test browsers share one graphics chip: at most three (or what data/work/tmp/browsers says) at a time, first come first served, or one alone for measuring.
 // usage, before chromium.launch: import { turn } from './turn.mjs'; const done = await turn(); ... await b.close(); done()       timing: await turn(true)
 // A turn also ends when the process ends, however it ends.
 import { mkdirSync, openSync, writeSync, closeSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
-const DIR = new URL('../../data/work/tmp/', import.meta.url).pathname, N = 3
+const DIR = new URL('../../data/work/tmp/', import.meta.url).pathname
+let N = 3; try { N = +readFileSync(DIR + 'browsers', 'utf8') || 3 } catch { /* no other number wanted */ }          // data/work/tmp/browsers: e.g. 1 while tiles are being built
 const take = f => {
   try { const d = openSync(f, 'wx'); writeSync(d, String(process.pid)); closeSync(d); return true } catch { /* taken */ }
   let pid = 0; try { pid = +readFileSync(f, 'utf8') } catch { return false }

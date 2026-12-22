@@ -22,11 +22,11 @@ def load(src):
     return rec, C, y, D, kind, inv, place, pitch, roll*u['roll'], rec['length']*u['length']
 
 def clean(src, t):
-    """Take out the few vehicles that, once rounded for the file, still overlap another or stand in a junction (pack.py calls this last)."""
+    """Take out the few vehicles that, once rounded for the file, still overlap another, stand in a junction or, off the street, not wholly on paved ground (pack.py calls this last)."""
     rec, C, y, D, kind, inv, place, pitch, roll, L = load(src)
     if not len(rec): return 0
     W = np.array([SIZE[k][1] for k in kind]); boxes = np.array([footprint(c, d, l, w) for c, d, l, w in zip(C, D, L, W)]); deck = place == 'deck'
-    out = shapely.intersects(t.jbox, shapely.buffer(boxes, -.2, join_style='mitre')) & ~deck
+    out = shapely.intersects(t.jbox, shapely.buffer(boxes, -.2, join_style='mitre')) & ~deck | ~deck & (place != 'kerb') & ~np.array([t.paved(b) for b in boxes])
     i, j = shapely.STRtree(boxes).query(boxes, predicate='intersects'); k = (i < j) & (deck[i] == deck[j]); i, j = i[k], j[k]
     for a, b in zip(*(v[shapely.area(shapely.intersection(boxes[i], boxes[j])) > .01] for v in (i, j))):
         if not (out[a] or out[b]): out[a if inv[a] and not inv[b] else b] = True

@@ -5,7 +5,7 @@ import { ORIGIN } from '../core/types'
 import { walker } from '../core/solid'
 import { EYE, walk } from '../layers-lib/walk'
 
-const TOP = 6000, RADIUS = 14000, DAMP = 12, LIMIT = 89 * Math.PI / 180
+const TOP = 6000, RADIUS = 17000, DAMP = 12, LIMIT = 89 * Math.PI / 180
 // code -> [right, up, forward]
 const MOVE: Record<string, [number, number, number]> = {
   KeyW: [0, 0, 1], ArrowUp: [0, 0, 1], KeyS: [0, 0, -1], ArrowDown: [0, 0, -1],

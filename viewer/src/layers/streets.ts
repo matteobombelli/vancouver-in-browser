@@ -15,7 +15,7 @@ vec3 gStreetDetail(vec3 c, int k, vec3 dx, vec3 dy) {
   }
   if (k > 254) k = gGuess(c);                                        // a tile packed before the kinds were in it
   vec3 m = gMaterial(k);
-  if (k == K_WHITE || k == K_YELLOW || k == K_GREEN) return mix(c, mix(vec3(.17) * m, c, gWear()), gNear * (k == K_GREEN ? .5 : 1.));
+  if (k == K_WHITE || k == K_YELLOW || k == K_GREEN) return mix(c, mix(vec3(.17) * m, c * .93, gWear()), gNear * (k == K_GREEN ? .5 : 1.));
   return c * mix(vec3(1), m, gNear);
 }
 `
@@ -37,7 +37,7 @@ ${MATERIALS}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       diffuseColor.a = 1.; diffuseColor.rgb *= gTone(gP);
       gNear = 1. - smoothstep(35., 80., length(vViewPosition));
-      if (gNear > 0.) diffuseColor.rgb = gStreetDetail(diffuseColor.rgb, int(vColor.a * 255. + .5), streetDx, streetDy);`)
+      int kind = int(vColor.a * 255. + .5); gRough = gGloss(kind); if (gNear > 0.) diffuseColor.rgb = gStreetDetail(diffuseColor.rgb, kind, streetDx, streetDy);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= gRough;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal - mat3(viewMatrix) * vec3(gSlope.x, 0., gSlope.y));')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
