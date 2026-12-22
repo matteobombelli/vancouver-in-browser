@@ -1,10 +1,10 @@
-"""Everything for one source tile: footprints -> roofs -> tiles. usage: python -m pipeline.buildings.build 490500_5458500 [--pack]   (--pack: reuse the saved roofs, seconds instead of minutes)"""
+"""Everything for one source tile: footprints -> roofs -> tiles. usage: python -m pipeline.buildings.build 490500_5458500 [--pack | --refit]   (--pack: reuse the saved roofs, seconds instead of minutes; --refit: reuse them but redo honest())"""
 import os, sys, time, shutil, pickle, subprocess, numpy as np, pandas as pd, geopandas as gpd
 from pipeline.common.grid import ROOT, WORK, OUT
 from pipeline.common import tiles
 from pipeline.common.landmarks import replaced, outline
 from pipeline.buildings.footprints import load, footprints
-from pipeline.buildings.reconstruct import reconstruct
+from pipeline.buildings.reconstruct import reconstruct, label, honest
 from pipeline.buildings import pack
 
 def landmark_bids(fp):
@@ -12,10 +12,15 @@ def landmark_bids(fp):
     ids, area = replaced(), outline()
     return set(fp.bid[fp.id.astype(str).isin(ids) | (fp.geometry.intersection(area).area > .6*fp.area)])
 
-def main(src):
+def main(src, refit=False):
     t = time.time(); lap = lambda name: print(f'{name} {time.time()-t:.0f}s', flush=True)
     s = load(src); lap('scan'); fp, all_fp = footprints(s); lap(f'footprints {len(fp)}')
-    b = reconstruct(s, fp, all_fp); lap('roofs')
+    if refit:
+        label(s, fp, all_fp); b = {x['bid']: x for x in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb'))}; b = [b[k] for k in fp.bid]; honest(s, fp, all_fp, b)
+    else: b = reconstruct(s, fp, all_fp)
+    lap('roofs')
+    fp['geometry'] = [x.get('outline', g) for x, g in zip(b, fp.geometry)]                                       # what still stands, for every step after this one
+    print('nearer the scan as flat blocks:', sum('agree' in x for x in b), 'plazas given back:', round(all_fp.set_index('bid').geometry.area[fp.bid].sum()-fp.area.sum()), 'm2')
     roofs = [[f for f in x['lod']['2.2'] if not f[0]] for x in b]; z = [np.concatenate([f[1][:, 2] for f in r]) if r else np.array([np.nan]) for r in roofs]
     d = WORK/'G5'
     def whole(name, write):
@@ -48,4 +53,4 @@ def finish(src, lap):
 
 if __name__ == '__main__':
     if '--pack' in sys.argv: t0 = time.time(); finish(sys.argv[1], lambda n: print(f'{n} {time.time()-t0:.0f}s', flush=True))
-    else: main(sys.argv[1])
+    else: main(sys.argv[1], '--refit' in sys.argv)

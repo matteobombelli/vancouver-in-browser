@@ -190,6 +190,52 @@ def ground_of(s, g):
     i, j, n, tr = window(s, g.buffer(3)); m = raster([g.buffer(3)], n=n, tr=tr, dtype='uint8') > 0
     return float(np.percentile(s['g'][i:i+n, j:j+n][m], 5)) if m.any() else float(s['g'][i, j])
 
+def ramps(faces, s):
+    """Roof faces that run from the street up to a roof: a plane fitted across a plaza or a canopy, seldom a real roof."""
+    for wall, p, t, n in faces:
+        if wall or n[2] < .1 or np.hypot(*n[:2])/n[2] < .25 or np.ptp(p[:, 2]) < 2.5: continue
+        k = p[:, 2].argmin(); i, j = np.clip([int((s['y1']-p[k, 1])/R), int((p[k, 0]-s['x0'])/R)], 0, N-1)
+        if p[k, 2]-s['g'][i, j] < 3: return True
+    return False
+
+def agree(faces, s, g):
+    """Share of the footprint where model and scan are within 1.5 m, with open ground counted as ground (fit() looks at roof points only)."""
+    i, j, n, tr = window(s, g)
+    if n < 1: return np.nan
+    w = np.s_[i:i+n, j:j+n]; inside = raster([g.buffer(-.5)], n=n, tr=tr, dtype='uint8') > 0; Z = surface(faces, s, i, j, n, tr); G, top = s['g'][w], s['roof'][w]
+    T = np.where(np.isfinite(top), top, np.where(s['open'][w] & (s['hgt'][w] < 1.5), G, np.nan)); k = inside & np.isfinite(T)
+    return float((abs(np.where(np.isfinite(Z), Z, G)-T)[k] < 1.5).mean()) if k.any() else np.nan
+
+def trimmed(s, g):
+    """The footprint without its open plazas: 20 m2 or more where the scan sees the ground and nothing above it."""
+    i, j, n, tr = window(s, g); inside = raster([g], n=n, tr=tr, dtype='uint8') > 0
+    low = ndi.binary_opening(inside & s['open'][i:i+n, j:j+n] & (s['hgt'][i:i+n, j:j+n] < 1.5), iterations=2); low = ndi.binary_dilation(low, iterations=2) & inside
+    cut = [q for p in trace(low, s, i, j) for q in polys(shapely.make_valid(p)) if q.area >= 20]
+    if not cut: return g
+    left = g.difference(shapely.union_all(cut).buffer(.2)).buffer(-.6).buffer(.6, join_style='mitre').simplify(.3).intersection(g)
+    return shapely.union_all([q for q in polys(left) if q.area >= 20])
+
+def honest(s, fp, all_fp, out):
+    """Rebuild from flat blocks, without the open plazas, wherever that is nearer the scan than what we have. Sets x['outline'] where the footprint shrank."""
+    for x, row in zip(out, fp.itertuples()):
+        g = row.geometry
+        if x['method'] in ('bridge', 'post2022'): continue
+        tall = row.height if row.height > 0 else 3.2*row.floors if row.floors > 0 else 0; i, j, n, tr = window(s, g)
+        if tall > 12 and n > 0:                                                     # a building site in the scan, a tower on the map: built since
+            m = raster([g], n=n, tr=tr, dtype='uint8') > 0; w = np.s_[i:i+n, j:j+n]
+            if (s['open'][w] & (s['hgt'][w] < 1.5))[m].mean() > .3 and tall > np.percentile(s['hgt'][w][m], 90)+8:
+                b = prism(g, x['ground'], x['ground']+tall); x.update(method='post2022', lod={'1.2': b, '2.2': b}); continue
+        old = x['lod']['2.2']; a = agree(old, s, g); ramp = ramps(old, s)
+        if not (ramp or a < .85): continue
+        left = trimmed(s, g); beside = shapely.union_all(all_fp.geometry.values[[k for k in all_fp.sindex.query(g.buffer(3)) if all_fp.bid.iat[k] != x['bid']]])
+        new = [f for q in polys(left) for f in blocks(s, q, x['ground'], beside) or []]
+        if not new: continue
+        new += caps(s, g, new, x['ground']); b = agree(new, s, g)
+        # clearly nearer (or at all nearer, if there is a ramp to lose), and never at the price of the tower
+        if b > a+(0 if ramp else .05) and score(new, s, g)[1] < max(score(old, s, g)[1]+1, 2):
+            x.update(method=x['method']+'>open', lod={'1.2': new, '2.2': new}, agree=(a, b))
+            if left.area < g.area-15: x['outline'] = left
+
 def reconstruct(s, fp, all_fp):
     """-> list of dicts per footprint: bid, method, ground, lod {'1.2': faces, '2.2': faces}."""
     label(s, fp, all_fp); rfd = roofer(s, fp, s['src']); out = []; clear = bridges(s, fp)
@@ -220,4 +266,5 @@ def reconstruct(s, fp, all_fp):
             m2, h2, _, _ = score(lods['2.2']+extra, s, g)
             if m2 <= med+.1 and (h2 < he-.5 or m2 < med-.2): method, lods = method+'+caps', {k: v+extra for k, v in lods.items()}
         out.append(dict(bid=int(row.bid), method=method, ground=ground, lod=lods))
+    honest(s, fp, all_fp, out)
     return out

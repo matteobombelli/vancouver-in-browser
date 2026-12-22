@@ -26,7 +26,7 @@ def run(src):
     e = ORIGIN[0]+o[0]+s*rec['x']; n = ORIGIN[1]-(o[2]+s*rec['z']); y = o[1]+s*rec['y']
     m = (e >= t.e0) & (e < t.e0+1500) & (n >= t.n0) & (n < t.n0+1500); rec, e, n, y = rec[m], e[m], n[m], y[m]
     sc, bids, _ = find(src); i, j = sc.cells(e, n)                    # over a car-park roof and up at its height
-    up = np.isin(sc.id[i, j], bids) & (y > t.G(np.c_[e, n])+1)
+    up = np.isin(sc.id[i, j], bids) & (y > t.G(np.c_[e, n])+.5)
     deck_check(sc, rec[up], e[up], n[up], y[up], u); rec, e, n, y = rec[~up], e[~up], n[~up], y[~up]
     kinds = np.array(u['kind'])[rec['kind']]; inv = rec['flags'] & u['flags']['invented'] > 0
     a = rec['heading']/65536*2*np.pi; D = np.c_[np.sin(a), np.cos(a)]; C = np.c_[e, n]; L = rec['length']*u['length']
