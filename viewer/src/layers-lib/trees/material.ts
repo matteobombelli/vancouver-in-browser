@@ -168,7 +168,14 @@ const GLOW = /* glsl */`
 #include <emissivemap_fragment>
 { vec3 sunV = normalize((viewMatrix * vec4(uSunDir, 0.)).xyz), V = normalize(vViewPosition);
   float wrap = clamp((dot(normal, sunV) + .6) / 1.6, 0., 1.), through = pow(max(dot(-V, sunV), 0.), 3.);
-  totalEmissiveRadiance += diffuseColor.rgb * vec3(1.3, 1.45, .45) * (.14 * wrap + .6 * through) * min(ao, 1.) * step(.25, vLeaf.a); }
+  // as strong and as coloured as the sun (or moon) of the hour; 1 = mid-afternoon
+  vec3 sunC = vec3(1.);
+#if NUM_DIR_LIGHTS > 0
+  sunC = directionalLights[0].color / vec3(4.2, 3.08, 1.77);
+#endif
+  totalEmissiveRadiance += diffuseColor.rgb * sunC * vec3(1.3, 1.45, .45) * (.14 * wrap + .6 * through) * min(ao, 1.) * step(.25, vLeaf.a);
+  // leaves take less of a street lamp than the ground does, and greyer (share() has added the full amount)
+  totalEmissiveRadiance += (mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .55) * .4 - diffuseColor.rgb) * lampLight(vDay); }
 `
 
 export function treeMaterial(level: number, conifer: boolean, u: Uniforms): Material {
