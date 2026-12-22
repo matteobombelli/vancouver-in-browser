@@ -10,13 +10,13 @@ from pipeline.terrain.pack import dtm
 from pipeline.ground.paint import HALF
 from pipeline.water.mask import masks
 
-WIDTH = {**{k: 2*v for k, v in HALF.items()}, 'service': 5, 'footway': 3, 'path': 3, 'cycleway': 3.5, 'pedestrian': 4, 'rail': 4.5}
+WIDTH = {**{k: 2*v for k, v in HALF.items()}, 'service': 5, 'link': 9, 'footway': 3, 'path': 3, 'cycleway': 3.5, 'pedestrian': 4, 'rail': 4.5}
 FOOT = ['footway', 'path', 'cycleway', 'pedestrian']
 MARGIN, STEP = 150, 2.     # scan borrowed from neighbour tiles; profile node spacing
 
 class Scene:
     def __init__(s, src):
-        s.src = src; s.e0, s.n0 = parse(src); a = scan_read(src, MARGIN, only=(0, 2)); k = a.number_of_returns <= 1
+        s.src = src; s.e0, s.n0 = parse(src); a = scan_read(src, MARGIN, only=(0, 1, 2)); k = a.number_of_returns <= 1
         s.P = np.c_[a.x-s.e0, a.y-s.n0, a.z][k]; s.tree = shapely.STRtree(shapely.points(s.P[:, :2]))
         # the terrain mesh's own surface: 2.5 m grid, split SW-NE, never below 0.45
         a = np.arange(601)*2.5; X, Y = np.meshgrid(a, a); s.H = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45)
@@ -24,7 +24,7 @@ class Scene:
         box = shapely.box(s.e0-MARGIN, s.n0-MARGIN, s.e0+SRC+MARGIN, s.n0+SRC+MARGIN)
         def load(name):
             g = gpd.read_parquet(WORK/'vec'/f'{name}.parquet'); g = g[g.intersects(box)].copy(); g.geometry = shapely.transform(g.geometry.make_valid().values, lambda p: p-[s.e0, s.n0]); return g
-        r = load('osm_roads'); r['lv'] = pd.to_numeric(r.level, errors='coerce').fillna(0)
+        r = load('osm_roads'); r.loc[r.is_link.astype(str).eq('True') & r['class'].isin(list(HALF)), 'class'] = 'link'; r['lv'] = pd.to_numeric(r.level, errors='coerce').fillna(0)
         r = r[~r.is_tunnel.astype(str).eq('True') & ~r.is_abandoned.astype(str).eq('True') & r['class'].isin(list(WIDTH)) & (r.lv >= 0)]
         rail = load('osm_rail'); rail['lv'] = pd.to_numeric(rail.level, errors='coerce').fillna(0); rail = rail[~rail.is_tunnel.astype(str).eq('True') & (rail.lv >= 0) & rail['class'].isin(['standard_gauge', 'subway'])]
         city = load('city_railways'); near = shapely.union_all(rail.geometry.values).buffer(3)
@@ -93,7 +93,7 @@ def chains(S):
     out = []
     for cls, g in S.marked.groupby('class'):
         m = shapely.union_all(g.geometry.values); m = shapely.line_merge(m) if m.geom_type != 'LineString' else m
-        out += [(cls, p, True) for p in shapely.get_parts(m) if p.length > 3]
+        out += [(cls, p, True) for p in shapely.get_parts(shapely.difference(m, S.own)) if p.length > 3]
     return sorted(out, key=lambda c: (c[0] in FOOT, -c[1].length))
 
 def strokes(geoms, classes):

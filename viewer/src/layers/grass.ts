@@ -16,6 +16,7 @@ const make: LayerFactory = async ctx => {
   const masks = new Map<string, Mask | null>(), meta = new Map<string, any>()
   worker.onmessage = ({ data }) => { const key = data.url.match(/(\d+_\d+)\.webp/)[1], m = meta.get(key), [e0, n0] = key.split('_').map(Number); masks.set(key, { ...m, e0, n0, data: data.out }); dirty = true }
   function want(x: number, z: number) {
+    for (const [key, m] of masks) if (m && Math.hypot(m.e0 + 750 - ORIGIN.e - x, ORIGIN.n - m.n0 - 750 - z) > 2500) { masks.delete(key); meta.delete(key) } // 9 MB each
     for (const dx of [-FAR, FAR]) for (const dz of [-FAR, FAR]) {
       const key = `${Math.floor((x + dx + ORIGIN.e) / 1500) * 1500}_${Math.floor((ORIGIN.n - z - dz) / 1500) * 1500}`
       if (!have.has(key) || masks.has(key)) continue

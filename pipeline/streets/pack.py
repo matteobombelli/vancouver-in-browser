@@ -28,7 +28,7 @@ def surfaces(load, r):
     par = load('city_property_parcel_polygons'); parcels = U(par[par.geom_type.str.contains('Polygon')].geometry)
     drive = r['class'].isin(list(HALF)); streets = load('city_public_streets'); w = pd.to_numeric(r.width, errors='coerce')
     row = U([U(shapely.buffer(streets.geometry.values, 17)), U(shapely.buffer(r.geometry[drive].values, 13))]).difference(parcels)
-    half = np.where(w[drive].notna(), w[drive]/2, r['class'][drive].map(HALF))
+    half = np.where(w[drive].notna(), w[drive]/2, np.minimum(r['class'][drive].map(HALF), np.where(r.is_link[drive].astype(str).eq('True'), 4.5, 99)))
     road = U(shapely.buffer(r.geometry[drive].values, half)).intersection(row).difference(parcels.buffer(SIDEWALK, join_style='mitre', mitre_limit=2))
     alley = r.subclass.astype(str).eq('alley')
     lanes = U([U(shapely.buffer(load('city_lanes').geometry.values, LANE_HALF+1)), U(shapely.buffer(r.geometry[alley].values, np.where(w[alley].notna(), w[alley]/2, LANE_HALF)))]).difference(parcels)

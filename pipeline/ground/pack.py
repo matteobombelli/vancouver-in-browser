@@ -1,6 +1,6 @@
 """ANY north-up RGB images, one per source tile and named E_N.<ext> -> ground textures the viewer loads.
-usage: python -m pipeline.ground.pack [IMAGE_DIR] [E_N ...]   (default: data/work/G3/paint, every image in it)"""
-import sys, subprocess, shutil, pathlib, time
+usage: python -m pipeline.ground.pack E_N ... [IMAGE_DIR]   (default folder: data/work/G3/paint, painted first by pipeline.ground.paint)"""
+import sys, os, subprocess, shutil, pathlib, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np, geopandas as gpd, shapely
 from PIL import Image
@@ -24,15 +24,15 @@ def bearings(src):
     deg[near] = (top+np.median((deg[near]-top+45) % 90-45)) % 90       # one angle over a regular grid: no seams in it
     (OUT/'ground/dir').mkdir(parents=True, exist_ok=True); (OUT/'ground/dir'/f'{src}.bin').write_bytes(np.round(deg*2).astype('u1').tobytes())
 def main(folder, names):
-    t = time.time(); tmp = WORK/'G3/pack'; jobs = []
+    t = time.time(); tmp = WORK/'G3/pack'/str(os.getpid()); jobs = []
     for f in sorted(p for p in folder.iterdir() if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.tif', '.tiff') and (not names or p.stem in names)):
         bearings(f.stem); img = Image.open(f).convert('RGB'); e0, n0 = parse(f.stem); sx, sy = img.width/SRC, img.height/SRC
-        for lod, name, size in [(0, n, LEAF) for n in leaves(f.stem)] + [(1, f.stem, SRC)]:
+        for lod, name, size in [(0, n, LEAF) for n in leaves(f.stem)] + [(1, f.stem, SRC), (2, f.stem, SRC)]:
             e, n = parse(name); x, y = (e-e0)*sx, (n0+SRC-n-size)*sy; d = tmp/str(lod); d.mkdir(parents=True, exist_ok=True)
-            img.resize((2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
+            img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
     def encode(p):
         subprocess.run(['node', str(ROOT/'viewer/tools/ktx.mjs'), str(p)], check=True, stdout=subprocess.DEVNULL)
         k = p.with_suffix('.ktx2'); dst = OUT/'ground'/p.parent.name; dst.mkdir(parents=True, exist_ok=True); shutil.move(k, dst/k.name); p.unlink()
     with ThreadPoolExecutor(3) as pool: list(pool.map(encode, jobs))
-    print(f'{len(jobs)} textures, {sum((OUT/"ground"/j.parent.name/(j.stem+".ktx2")).stat().st_size for j in jobs)//1024} KB, {time.time()-t:.0f} s')
-if __name__ == '__main__': main(pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else WORK/'G3/paint', sys.argv[2:])
+    print(f'{len(jobs)} textures, {sum((OUT/"ground"/j.parent.name/(j.stem+".ktx2")).stat().st_size for j in jobs)//1024} KB, {time.time()-t:.0f} s'); shutil.rmtree(tmp)
+if __name__ == '__main__': a = sys.argv[1:]; main(next((pathlib.Path(x) for x in a if '/' in x), WORK/'G3/paint'), [x for x in a if '/' not in x])

@@ -1,15 +1,14 @@
-import { MathUtils, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
+import { MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
-import { DAY, day, share } from '../core/day'
+import { DAY, day } from '../core/day'
+import { streamTiles } from '../core/tileset'
 import { sunAt } from '../layers-lib/sky/light'
 const SIZE = 50000
 // uDayTop + uDayLow under the high sun of 15.2 h (linear): daylight is measured against it
 const NOON = new Vector3(.588, .854, 1.253)
 const smooth = MathUtils.smoothstep
 const make: LayerFactory = async ctx => {
-  const index: { level: number; tiles: string[] } = await (await fetch('/tiles/water/index.json')).json()
+  const index: { level: number } = await (await fetch('/tiles/water/index.json')).json()
   const u = {
     ...day.u, uTime: { value: 0 },
     uSun: { value: new Vector3() },   // towards the true sun, never quite below the horizon
@@ -19,11 +18,10 @@ const make: LayerFactory = async ctx => {
     uMoon: { value: 0 },
   }
   // Unlit: the sea is mostly reflection, and real water barely shows the shadows of buildings.
-  const mat = new MeshBasicMaterial()
-  mat.onBeforeCompile = s => {
+  const water = (pond: boolean) => { const mat = new MeshBasicMaterial({ vertexColors: pond }); if (pond) mat.defines = { POND: '' }; mat.customProgramCacheKey = () => pond ? 'pond' : 'sea'; mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, u)
-    s.vertexShader = 'varying vec2 vSea;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvSea = (modelMatrix * vec4(position, 1.)).xz;')
-    s.fragmentShader = `varying vec2 vSea; uniform float uTime, uEvening, uMoon; uniform vec3 uSun, uGlint, uLit;
+    s.vertexShader = 'varying vec2 vSea; varying float vLevel;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec3 p = (modelMatrix * vec4(position, 1.)).xyz; vSea = p.xz; vLevel = p.y; }')
+    s.fragmentShader = `varying vec2 vSea; varying float vLevel; uniform float uTime, uEvening, uMoon; uniform vec3 uSun, uGlint, uLit;
 ${DAY}
 float hash(ivec2 p) { uvec2 q = uvec2(p) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * (1. / 4294967295.); }
 // slope (d/dx, d/dz) of smooth value noise
@@ -42,6 +40,9 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       // wind patches: slicks (0) and ruffled water (1), on two scales
       float ruffle = clamp(.5 + 1.3 * slope(R * vSea / 190. + uTime * .004).x + 1.1 * slope(vSea / 670.).y, 0., 1.);
       float len = 23., amp = .045;
+#ifdef POND
+      len = 7.; amp = vColor.a > .75 ? .016 : .009; // sheltered
+#endif
       for (int k = 0; k < 5; k++) {
         float keep = 1. - smoothstep(.12, .45, px / len);
         if (keep > 0.) g += keep * amp * (.55 + .45 * ruffle) * (transpose(M) * slope(M * vSea / len + vec2(.35, .2) * uTime * (1. + float(k) * .35) + float(k) * 17.3));
@@ -49,7 +50,7 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
         M = R * M; len *= .47; amp *= .93;
       }
       vec3 wn = normalize(vec3(-g.x, 1., -g.y));
-      vec3 V = normalize(cameraPosition - vec3(vSea.x, ${index.level.toFixed(3)}, vSea.y)), r = reflect(-V, wn);
+      vec3 V = normalize(cameraPosition - vec3(vSea.x, vLevel, vSea.y)), r = reflect(-V, wn);
       // waves hidden behind one another keep the far sea from turning into a mirror
       float F = .03 + .97 * pow(1. - clamp(dot(wn, V), .13, 1.), 5.);
       vec3 sky = mix(vec3(.42, .54, .66), vec3(.11, .21, .36), pow(clamp(abs(r.y), 0., 1.), .6)) * uLit;
@@ -60,7 +61,13 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
         sky = mix(sky, m * .92 + vec3(.0022, .0058, .015) * uMoon, uEvening);
       }
       vec3 body = vec3(.011, .034, .037) * uLit * (1. + .25 * ruffle);
+#ifdef POND
+      body = vColor.rgb * (vColor.a > .75 ? .16 : .75) * uLit;
+#endif
       vec3 col = mix(body, sky, F) * (1.07 - .14 * ruffle);
+#ifdef POND
+      if (vColor.a < .25) { outgoingLight = vColor.rgb * .8 * uLit + vColor.rgb * lampLight(vec3(vSea.x, vLevel, vSea.y)); } else {
+#endif
       float area = sqrt(length(dx) * length(dz)), l = log2(max(area * 2., .35)), s0 = exp2(floor(l));
       // sun: the slope a facet needs to mirror it into the eye, less the slope of the waves we can see
       if (uGlint.r > 0.) {
@@ -82,15 +89,14 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
         if (D > .002) col += vec3(.3, .45, .75) * uMoon * (.7 * mix(glint(vSea / s0, .6 * D), glint(R * vSea / (2. * s0), .6 * D), fract(l)) + .045 * D * (.4 + .6 * ruffle));
       }
       outgoingLight = col;
+#ifdef POND
+      diffuseColor.a = 1.; }
+#endif
       #include <opaque_fragment>`)
-  }
-  const sea = new Mesh(new PlaneGeometry(SIZE, SIZE, 20, 20).rotateX(-Math.PI / 2), mat)
+  }; return mat }
+  const sea = new Mesh(new PlaneGeometry(SIZE, SIZE, 20, 20).rotateX(-Math.PI / 2), water(false))
   sea.position.set(0, index.level, 0); ctx.scene.add(sea)
-  const deck = share(new MeshStandardMaterial({ color: 0x77736a, roughness: .95 })), loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-  let pending = index.tiles.length
-  for (const t of index.tiles) loader.load(`/tiles/water/${t}.glb`, g => {
-    g.scene.traverse((o: any) => { if (o.isMesh) { o.material = deck; o.receiveShadow = true } }); ctx.scene.add(g.scene); pending--
-  }, undefined, e => { console.error('pier failed', t, e); pending-- })
+  const ponds = streamTiles(ctx, 'ponds', () => still), still = water(true)
   const sun = new Vector3()
   let hour = NaN
   function relight() {
@@ -102,8 +108,9 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
     u.uMoon.value = smooth(-el, 3.5, 10)
   }
   return {
-    name: 'water', busy: () => pending > 0,
+    name: 'water', busy: ponds.busy,
     update(dt) {
+      ponds.update()
       u.uTime.value = (u.uTime.value + dt) % 3600
       if (day.hour !== hour) relight()
       u.uLit.value.addVectors(day.u.uDayTop.value, day.u.uDayLow.value).divide(NOON) // the sky layer has set these by now

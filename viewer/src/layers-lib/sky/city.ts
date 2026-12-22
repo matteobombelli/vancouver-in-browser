@@ -1,12 +1,13 @@
 // What mirrors see (day.u.uDayCity): the real neighbours, drawn into a cube from about 40 m up near the camera.
 // A stand-in scene of its own, made of the coarsest tiles and one simple material that never reads the cube.
 // One face a frame, only after moving 60 m or when the light has changed, then a 1 s fade from the old cube.
-import { BufferAttribute, BufferGeometry, Color, CubeCamera, DoubleSide, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, OctahedronGeometry, PlaneGeometry, ShaderMaterial, SRGBColorSpace, Texture, Vector3, WebGLCubeRenderTarget, type DirectionalLight, type HemisphereLight, type Object3D, type Scene } from 'three'
+import { BufferAttribute, BufferGeometry, Color, CubeCamera, DoubleSide, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, OctahedronGeometry, PlaneGeometry, ShaderMaterial, SRGBColorSpace, Texture, Vector3, WebGLCubeRenderTarget, type Camera, type DirectionalLight, type HemisphereLight, type Object3D, type Scene } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type Ctx } from '../../core/types'
 import { cityCube, day } from '../../core/day'
+import { offsets, parts, type Tile } from '../../core/parts'
 
 const UP = 40, MOVE = 60, REACH = 1200, TREES = 500, CELL = 10
 
@@ -97,29 +98,36 @@ void main() {
   // highest roof in each 10 m square, to keep the viewpoint out of buildings
   const roofs = new Map<number, number>(), key = (i: number, j: number) => (i + 5000) * 10000 + j + 5000
   const a = new Vector3(), b = new Vector3(), c = new Vector3()
-  function survey(m: Mesh) {
+  /** Notes the roofs under a mesh, a few thousand triangles at a time, and into which squares. */
+  async function survey(m: Mesh, mine = new Set<number>()) {
     const p = m.geometry.getAttribute('position'), ix = m.geometry.getIndex()!
     for (let t = 0; t < ix.count; t += 3) {
+      if (t % 9000 === 8997) await new Promise(r => setTimeout(r))
       a.fromBufferAttribute(p, ix.getX(t)).applyMatrix4(m.matrixWorld); b.fromBufferAttribute(p, ix.getX(t + 1)).applyMatrix4(m.matrixWorld); c.fromBufferAttribute(p, ix.getX(t + 2)).applyMatrix4(m.matrixWorld)
       const top = Math.max(a.y, b.y, c.y)
       for (let i = Math.floor(Math.min(a.x, b.x, c.x) / CELL); i <= Math.floor(Math.max(a.x, b.x, c.x) / CELL); i++)
-        for (let j = Math.floor(Math.min(a.z, b.z, c.z) / CELL); j <= Math.floor(Math.max(a.z, b.z, c.z) / CELL); j++) if (!(roofs.get(key(i, j))! >= top)) roofs.set(key(i, j), top)
+        for (let j = Math.floor(Math.min(a.z, b.z, c.z) / CELL); j <= Math.floor(Math.max(a.z, b.z, c.z) / CELL); j++) if (!(roofs.get(key(i, j))! >= top)) { roofs.set(key(i, j), top); mine.add(key(i, j)) }
     }
+    return mine
   }
-  // coarse buildings and ground are asked for as the camera comes within reach of their 1.5 km tile
-  const far: { uri: string; x: number; z: number; run: (uri: string) => void }[] = []
-  const later = (name: string, run: (uri: string) => void) => uris(name, uri => uri.startsWith('1/'), uri => {
+  // coarse buildings and ground come as the camera nears their 1.5 km tile, and go again behind it
+  const far: { uri: string; x: number; z: number; run: (uri: string) => Promise<() => void>; drop?: () => void; busy?: boolean }[] = []
+  const later = (name: string, run: (uri: string) => Promise<() => void>) => uris(name, uri => uri.startsWith('2/'), uri => {
     const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!
     far.push({ uri, x: +e + 750 - ORIGIN.e, z: ORIGIN.n - +n - 750, run })
   })
-  later('buildings', uri => add(uri, () => houses, survey))
-  later('terrain', uri => {
-    const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!
-    job(ktx.loadAsync(`/tiles/ground/1/${e}_${n}.ktx2`).then((map: Texture) => {
-      map.colorSpace = SRGBColorSpace
-      const m = material(2, { uMap: { value: map }, uBox: { value: new Vector3(+e - ORIGIN.e, ORIGIN.n - +n - 1500, 1500) }, uTint: { value: new Vector3(.55, .55, .57) } }) // mostly in the shade of the towers
-      add(uri, () => m)
-    }))
+  const meshes = (root: Object3D) => { const l: Mesh[] = []; root.updateMatrixWorld(true); root.traverse(o => { if ((o as Mesh).isMesh) l.push(o as Mesh) }); return l }
+  later('buildings', async uri => {
+    const { scene: root } = await gltf.loadAsync(uri), list = meshes(root), cells = new Set<number>()
+    for (const m of list) { m.material = houses; await survey(m, cells) }
+    scene.add(root); return () => { scene.remove(root); list.forEach(m => m.geometry.dispose()); cells.forEach(k => roofs.delete(k)) }
+  })
+  later('terrain', async uri => {
+    const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!, [{ scene: root }, map] = await Promise.all([gltf.loadAsync(uri), ktx.loadAsync(`/tiles/ground/2/${e}_${n}.ktx2`)]), list = meshes(root)
+    map.colorSpace = SRGBColorSpace
+    const m = material(2, { uMap: { value: map }, uBox: { value: new Vector3(+e - ORIGIN.e, ORIGIN.n - +n - 1500, 1500) }, uTint: { value: new Vector3(.55, .55, .57) } }) // mostly in the shade of the towers
+    for (const o of list) o.material = m
+    scene.add(root); return () => { scene.remove(root); list.forEach(o => o.geometry.dispose()); m.dispose(); map.dispose() }
   })
   uris('bridges', () => true, uri => add(uri, () => plain))
   job(fetch('/tiles/landmarks/index.json').then(r => r.json()).then((l: { slug: string }[]) => l.forEach(x => add(`/tiles/landmarks/${x.slug}.glb`, m => m.geometry.getAttribute('color') ? plain : bare, survey))))
@@ -132,16 +140,22 @@ void main() {
   const crown = new OctahedronGeometry(1, 0)
   crown.setAttribute('color', new BufferAttribute(new Float32Array(crown.getAttribute('position').count * 3).map((_, i) => [.05, .095, .025][i % 3]), 3))
   let trees: InstancedMesh | undefined
-  job(fetch('/tiles/trees/trees.json').then(r => r.json()).then(async h => {
-    const v = new DataView(await (await fetch(`/tiles/trees/${h.file}`)).arrayBuffer()), at = Object.fromEntries(h.fields.map((f: [string, string, number]) => [f[0], f[2]]))
-    for (let i = 0; i < h.count; i++) {
-      const p = i * h.stride, x = h.origin[0] + v.getUint16(p + at.x, true) * h.scale, y = h.origin[1] + v.getUint16(p + at.y, true) * h.scale, z = h.origin[2] + v.getUint16(p + at.z, true) * h.scale
-      const k = key(Math.floor(x / 250), Math.floor(z / 250))
-      if (!cells.has(k)) cells.set(k, [])
-      cells.get(k)!.push(x, y, z, v.getUint8(p + at.height) * .5, v.getUint8(p + at.radius) * .1)
-    }
-    trees = new InstancedMesh(crown, plain, 6000); trees.count = 0; trees.frustumCulled = false; scene.add(trees)
-  }))
+  // x, y, z, height, radius by 250 m square, for the tiles near the camera only
+  let nearby: Awaited<ReturnType<typeof parts>> | undefined
+  const inTile = (t: Tile, k: number) => { const i = Math.floor(k / 10000) - 5000, j = k % 10000 - 5000; return i * 250 >= t.x && i * 250 < t.x + 1500 && j * 250 >= t.z && j * 250 < t.z + 1500 }
+  job(parts('trees', TREES + 300, h => ({
+    *add(t: Tile, d: DataView) {
+      const at = offsets(h)
+      for (let p = 0, i = 1; p < d.byteLength; p += h.stride, i++) {
+        const x = t.x + d.getUint16(p + at.x, true) * h.scale, y = d.getUint16(p + at.y, true) * h.scale - 10, z = t.z + d.getUint16(p + at.z, true) * h.scale
+        const k = key(Math.floor(x / 250), Math.floor(z / 250))
+        if (!cells.has(k)) cells.set(k, [])
+        cells.get(k)!.push(x, y, z, d.getUint8(p + at.height) * .5, d.getUint8(p + at.radius) * .1)
+        if (i % 2000 === 0) yield
+      }
+    },
+    drop(t: Tile) { for (const k of cells.keys()) if (inTile(t, k)) cells.delete(k) },
+  })).then(p => { nearby = p; trees = new InstancedMesh(crown, plain, 6000); trees.count = 0; trees.frustumCulled = false; scene.add(trees) }))
   const matrix = new Matrix4()
   function plant(at: Vector3) {
     if (!trees) return
@@ -205,8 +219,9 @@ void main() {
   }
 
   return {
-    busy: () => loading > 0 || face >= 0 || fading || dirty,
+    busy: () => loading > 0 || !!nearby?.busy() || face >= 0 || fading || dirty,
     update(dt: number, eye: Vector3) {
+      if (nearby?.update({ position: eye } as Camera)) dirty = true
       if (fading && (day.u.uDayCityMix.value = Math.min(day.u.uDayCityMix.value + dt, 1)) >= 1) { fading = false; return }
       if (face >= 0) {
         drawFace(face)
@@ -217,8 +232,12 @@ void main() {
         return
       }
       if (fading) return
-      for (let i = far.length - 1; i >= 0; i--) if (Math.hypot(far[i].x - eye.x, far[i].z - eye.z) < REACH + 750) { const t = far.splice(i, 1)[0]; t.run(t.uri) }
-      if (loading) return
+      for (const t of far) {
+        const d = Math.hypot(t.x - eye.x, t.z - eye.z)
+        if (t.drop && d > REACH + 2500) { t.drop(); t.drop = undefined }
+        else if (!t.drop && !t.busy && d < REACH + 750) { t.busy = true; job(t.run(t.uri).then(f => { t.drop = f }).finally(() => { t.busy = false })) }
+      }
+      if (loading || nearby?.busy()) return
       // new things: have their shaders built in the background, so that the first face does not stall
       if (fresh) {
         const old = renderer.getRenderTarget(); renderer.setRenderTarget(back); fresh = false; loading++

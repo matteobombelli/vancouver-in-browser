@@ -44,7 +44,13 @@ def finish(src, lap):
     gone = landmark_bids(fp); print('left to landmarks:', [n if isinstance(n, str) else i for i, n in zip(fp.bid, fp['name']) if i in gone]) if gone else None
     b = [x for x in b if x['bid'] not in gone]
     print('buildings with no style row:', sum(x['style'] is None for x in b))
-    tiles.publish('buildings', src, lambda tmp: pack.run(src, b, dict(zip(fp.bid, fp.geometry.centroid)), tmp) if b else None); lap('done')
+    high = {}
+    def write(tmp):
+        if not b: return None
+        n, h = pack.run(src, b, fp.set_index('bid'), tmp); high.update(h); return n
+    tiles.publish('buildings', src, write)
+    # `high`: the pavement on the building's highest side, above `ground`; the level floors are counted from there (facade.ts, balconies, doors)
+    t = d/f'.tmp_{os.getpid()}'; fp.assign(high=[high.get(k, 0.) for k in fp.bid]).to_parquet(t); os.replace(t, d/f'{src}_buildings.parquet'); lap('done')
 
 if __name__ == '__main__':
     if '--pack' in sys.argv: t0 = time.time(); finish(sys.argv[1], lambda n: print(f'{n} {time.time()-t0:.0f}s', flush=True))

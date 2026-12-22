@@ -9,12 +9,12 @@ def big(m, n):
     """Drop connected blobs of m smaller than n cells."""
     lab, _ = nd.label(m, np.ones((3, 3))); keep = np.bincount(lab.ravel()) >= n; keep[0] = False; return keep[lab]
 def masks(src):
-    """-> water, pier (bool grids; pier cells are also water), deck height grid, sea level."""
+    """-> water, pier (bool grids; pier cells are also water), deck height grid, sea level at the time of the scan (0.29, the harbour's, where there is no sea)."""
     f = WORK/'water'/f'{src}.npz'
     if not f.exists():
         f.parent.mkdir(exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npz'); r = find(src); np.savez_compressed(t, water=r[0], low=r[1].astype('f4'), level=np.nan if r[2] is None else r[2]); os.replace(t, f)
     r = np.load(f); w = r['water']; level = float(r['level'])
-    return w, np.zeros_like(w), r['low'], None if np.isnan(level) else level     # docks and decks are real meshes now (pipeline/shoreworks); nothing is drawn from the pier mask
+    return w, np.zeros_like(w), r['low'], .29 if np.isnan(level) else level     # docks and decks are real meshes now (pipeline/shoreworks); nothing is drawn from the pier mask
 def find(src):
     e0, n0 = parse(src); N = SRC+1+2*PAD; e0 -= PAD; n0 -= PAD; f = scan_read(src, PAD); c = np.asarray(f.classification); z = np.asarray(f.z)
     i = np.clip((np.asarray(f.y)-n0).round().astype(int), 0, N-1); j = np.clip((np.asarray(f.x)-e0).round().astype(int), 0, N-1)

@@ -1,44 +1,12 @@
 // Windows and wall materials in the shader. Every pattern is box-filtered over the pixel footprint and fades to
 // its mean colour before its period gets under ~2 px, so nothing shimmers far away.
 import { ROOF } from './roof'
-import { BufferAttribute, MeshStandardMaterial, type BufferGeometry } from 'three'
-
-/** Per wall face: where it starts along u, its width (0 = too small for windows), its top, and a style 1..7. */
-export function prepareFacade(g: BufferGeometry) {
-  const uv = g.getAttribute('uv'), f = g.getAttribute('_facade'), col = g.getAttribute('color'), ix = g.getIndex()!, n = uv.count
-  const parent = Int32Array.from({ length: n }, (_, i) => i)
-  const find = (i: number) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i }
-  for (let t = 0; t < ix.count; t += 3) { const a = find(ix.getX(t)); parent[find(ix.getX(t + 1))] = a; parent[find(ix.getX(t + 2))] = a }
-  // building height, to guess a style while the data has none (seed + colour identifies a building)
-  const key = (i: number) => f.getZ(i) * 16777216 + Math.round(col.getX(i) * 255) * 65536 + Math.round(col.getY(i) * 255) * 256 + Math.round(col.getZ(i) * 255)
-  const height = new Map<number, number>(), box = new Map<number, number[]>()
-  for (let i = 0; i < n; i++) {
-    if (!f.getX(i)) continue
-    const u = uv.getX(i), v = uv.getY(i), r = find(i), k = key(i), b = box.get(r)
-    if (!b) box.set(r, [u, u, v, v]); else { b[0] = Math.min(b[0], u); b[1] = Math.max(b[1], u); b[2] = Math.min(b[2], v); b[3] = Math.max(b[3], v) }
-    height.set(k, Math.max(height.get(k) ?? 0, v))
-  }
-  const out = new Float32Array(n * 4)
-  for (let i = 0; i < n; i++) {
-    const b = box.get(find(i))
-    if (!b) continue
-    const w = b[1] - b[0], tall = b[3] - Math.max(b[2], 0)
-    out.set([b[0], w < 1.8 || tall < 2.5 ? 0 : w, b[3], f.getY(i) || fallback(f.getZ(i), height.get(key(i))!)], i * 4)
-  }
-  g.setAttribute('aFace', new BufferAttribute(out, 4))
-}
-
-function fallback(seed: number, h: number) {
-  const r = (seed * 0.6180339887) % 1
-  const pick = (t: [number, number][]) => t.find(([p]) => r < p)![1]
-  if (h > 35) return pick([[.55, 2], [.77, 1], [1, 3]])
-  if (h > 13) return pick([[.4, 2], [.68, 3], [.92, 4], [1, 1]])
-  return pick([[.58, 5], [.78, 4], [.9, 6], [.97, 3], [1, 7]])
-}
+import { MeshStandardMaterial } from 'three'
 
 const PARS = /* glsl */`
-flat varying vec4 vFace;
-flat varying vec3 vKind; // is-wall, seed, floor height (0 = unknown)
+flat varying vec4 vFace; // start along u, width (0 = too small for windows), top, pavement on the building's highest side (metres above its base)
+flat varying vec2 vPave; // the pavement at this wall's two ends
+flat varying vec4 vKind; // is-wall, seed, floor height (0 = unknown), style
 flat varying vec2 vAlong; // world x,z of the direction u runs in: cross(up, wall normal)
 float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 // fraction of the pixel [x-w/2, x+w/2] inside [a, b]
@@ -121,9 +89,10 @@ vec2 fw = max(fwidth(vUv) * 1.2, vec2(.004));
 if (vKind.x < .5) {
   ${ROOF}
 } else {
-  int style = int(vFace.w + .5);
+  int style = int(vKind.w + .5);
   float seed = vKind.y, r1 = hash(vec3(seed, 3., 7.)), r2 = hash(vec3(seed, 11., 5.)), r3 = hash(vec3(seed, 19., 2.)), r4 = hash(vec3(seed, 23., 13.));
   float x = vUv.x - vFace.x, v = vUv.y, width = vFace.y, top = vFace.z, wx = fw.x, wy = fw.y;
+  float high = vFace.w, pave = mix(vPave.x, vPave.y, clamp(x / max(width, .5), 0., 1.));
   // wall axes: T along u, up, N out. d = view ray in (along, up, inward), sun = sun in (along, up, out)
   vec3 T = vec3(vAlong.x, 0., vAlong.y), N = vec3(-vAlong.y, 0., vAlong.x), V = normalize(vDay - cameraPosition);
   vec3 d = vec3(dot(V, T), V.y, max(-dot(V, N), .12)), sun = vec3(dot(uDaySun, T), uDaySun.y, dot(uDaySun, N));
@@ -179,24 +148,32 @@ if (vKind.x < .5) {
   float wet = 1. - smoothstep(.1, .3, wx), streak = 0.;
   if (wet > 0. && style > 2) streak = noise(vec2(x * 5. + seed, v * .35));
   shade *= 1. - .22 * streak * streak * smoothstep(top - 2.2, top - .3, v) * wet;
-  if (style == 3 || style == 2) shade *= 1. - .25 * (pulse(v - ground, wy, fh, 0., .035) + step(.5, r2) * float(style == 3) * pulse(x, wx, bay * 2., 0., .025));
-  if (v < 1.2 + wy && style > 2) shade *= 1. - .12 * band(v, wy, -4., .5 + .5 * noise(vec2(x * 1.3, seed))); // grime at the foot
+  if (style == 3 || style == 2) shade *= 1. - .25 * (pulse(v - high - ground, wy, fh, 0., .035) + step(.5, r2) * float(style == 3) * pulse(x, wx, bay * 2., 0., .025));
+  if (v < pave + 1.2 + wy && style > 2) shade *= 1. - .12 * band(v, wy, -9., pave + .5 + .5 * noise(vec2(x * 1.3, seed))); // grime at the foot
   vec3 col = wall * shade;
   rough = mix(.88, sf.w, .5);
 
   if (style != 7 && width > 0.) {
-    float shopTop = min(3.5, top - .7);
-    bool gf = ground > 0. && v < ground - .3 && shopTop > 1.5;
-    float B, vu, H, nf;
+    // floors are level and counted from the pavement on the high side; where the street falls away the shops step down with it, and once a whole
+    // storey fits between them and the first floor line, it gets its windows too
+    float line = high + ground, B = width / max(1., floor(width / (3.6 + 1.6 * r3) + .5)), fall = abs(vPave.y - vPave.x) * B / width * .5, vu, H, nf;
+    float foot = mix(vPave.x, vPave.y, clamp((floor(x / B) + .5) * B / width, 0., 1.));
+    float below = ground > 0. ? max(0., floor((line - foot - 4.) / fh)) : 0., gtop = line - below * fh, shopTop = min(style <= 2 ? 99. : foot + 3.5, min(gtop - .9, top - .7)); // glass towers: a lobby as high as the storey
+    bool gf = ground > 0. && v < gtop - .3 && shopTop > foot + fall + 1.5;
     vec4 w = win;
     if (gf) { // shopfronts and lobby
-      B = width / max(1., floor(width / (3.6 + 1.6 * r3) + .5)); vu = v; H = ground; nf = 1.;
-      w = vec4(.06, .94, .35, shopTop); D = .2 + .4 * r2; panes = B > 4. ? 3. : 2.; transom = .78; fr = .04;
+      vu = v; H = gtop; nf = 1.;
+      w = vec4(.06, .94, foot + fall + .35, shopTop); D = .2 + .4 * r2; panes = B > 4. ? 3. : 2.; transom = .78; fr = .04;
       frame = r4 < .5 ? vec3(.05) : (r4 < .75 ? vec3(.3, .31, .32) : vec3(.04, .1, .08)); trim = wall;
       glass = vec3(.02, .028, .035); office = 0.; share = .8; refl = .05;
     } else {
-      B = width / max(1., floor(width / bay + .5)); vu = v - ground; H = fh;
-      nf = max(0., floor((top - (style <= 2 ? .2 : .5) - ground - min(win.w, fh)) / fh) + 1.);
+      B = width / max(1., floor(width / bay + .5));
+      if (ground == 0.) { // houses and sheds: basement windows show where the ground falls below the sill
+        line += style == 5 ? .3 : 0.; foot = mix(vPave.x, vPave.y, clamp((floor(x / B) + .5) * B / width, 0., 1.)) + abs(vPave.y - vPave.x) * B / width * .4;
+        below = -ceil((foot + .25 - win.z - line) / fh - .001);
+      }
+      vu = v - line; H = fh;
+      nf = max(0., floor((top - (style <= 2 ? .2 : .5) - line - min(win.w, fh)) / fh) + 1.);
     }
     float colId = floor(x / B), rowId = gf ? -1. : floor(vu / fh);
     if (!gf && nf > 1.5 && rowId > nf - 1.5) { // top floor
@@ -206,8 +183,8 @@ if (vKind.x < .5) {
     float k = 1. - smoothstep(.15, .35, max(wx / B, wy / H));
     vec2 a = vec2(w.x * B, w.z), b = vec2(w.y * B, min(w.w, H));
     float inside = band(x, wx, 0., width);
-    float upper = gf ? 1. : band(vu, wy, 0., nf * fh);
-    if (nf < .5) upper = 0.;
+    float upper = gf ? 1. : band(vu, wy, -below * fh, nf * fh);
+    if (nf + below < .5) upper = 0.;
     float cx = pulse(x, wx, B, a.x, b.x) * inside, cy = gf ? band(v, wy, a.y, b.y) : pulse(vu, wy, fh, a.y, b.y);
     float cov = cx * cy * upper;
     // trace to the glass plane while a window is big enough to show its sides
@@ -306,8 +283,8 @@ if (vKind.x < .5) {
       // by day the room is under a tenth of what the glass shows, so only large windows pay for it; at night it is the window
       float roomDet = uDayNight < .01 ? smoothstep(16., 28., winPx) : smoothstep(9., 16., winPx);
       if (roomDet > 0. && cover < .98) {
-        float floorY = gf ? .1 : max(0., a.y - (style <= 2 ? .25 : .85));
-        vec3 size = vec3(B * rooms, max(H - floorY - .25, 2.), gf ? 5. + 3. * r1 : 4. + 3. * hash(vec3(rm, rowId, seed + 1.)));
+        float floorY = gf ? foot + .1 : max(0., a.y - (style <= 2 ? .25 : .85));
+        vec3 size = vec3(B * rooms, max((gf ? gtop : H) - floorY - .25, 2.), gf ? 5. + 3. * r1 : 4. + 3. * hash(vec3(rm, rowId, seed + 1.)));
         vec3 q = vec3(g.x + (colId - rm * rooms) * B, g.y - floorY, 0.);
         through = mix(through, room(q, d, size, vec3(rm, rowId, seed), max(wx, wy), gf ? 1. : 0.), roomDet);
       }
@@ -334,7 +311,7 @@ if (vKind.x < .5) {
     }
     if (gf) { // a slim dark lintel over the shops (their signs are layers/shops.ts) and a plinth below
       col = mix(col, wall * .35, band(v, wy, shopTop + .02, shopTop + .14) * pulse(x, wx, B, .03 * B, .97 * B) * inside * step(v, top - .3));
-      col = mix(col, vec3(.12, .11, .1), band(v, wy, -4., .35) * inside);
+      col = mix(col, vec3(.12, .11, .1), band(v, wy, -9., w.z) * inside);
     }
 
     col *= 1. + (hash(vec3(rowId, seed, 53.)) - .5) * .1 * upper * (1. - smoothstep(.15, .35, wy / H)); // floor to floor
@@ -359,9 +336,9 @@ export function facadeMaterial() {
   mat.defines = { ...mat.defines, USE_UV: '' }
   mat.onBeforeCompile = s => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 _facade, aFace;\nflat varying vec4 vFace;\nflat varying vec3 vKind;\nflat varying vec2 vAlong;')
+      .replace('#include <common>', '#include <common>\nattribute vec4 _facade, _face;\nattribute vec2 _ground;\nflat varying vec4 vFace, vKind;\nflat varying vec2 vAlong, vPave;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-vFace = aFace; vKind = vec3(_facade.xz, _facade.w * .025);
+vFace = _face * .01; vPave = _ground * .01; vKind = vec4(_facade.xz, _facade.w * .025, _facade.y);
 { vec3 n = mat3(modelMatrix) * normal; vAlong = vec2(n.z, -n.x) / max(length(n.xz), 1e-4); }`)
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\n' + PARS)

@@ -1,5 +1,5 @@
 """Walls and roof of every building, from evidence. usage: python -m pipeline.style.assign 490500_5458500"""
-import sys, json, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
+import sys, json, colorsys, numpy as np, pandas as pd, geopandas as gpd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from PIL import Image, ImageDraw
 from pipeline.common.scan import read as scan_read
@@ -113,7 +113,8 @@ def shade(rgb, bid, salt, amp):
 
 def hexrgb(s):
     if not isinstance(s, str) or len(s) != 7 or s == '#000000': return None
-    return tuple(int(np.clip(int(s[i:i+2], 16), 40, 222)) for i in (1, 3, 5))     # pure white/black tags are not photographic
+    h, sat, v = colorsys.rgb_to_hsv(*(int(s[i:i+2], 16)/255 for i in (1, 3, 5)))                # mappers write 'blue' and 'red'; no wall is that blue
+    return tuple(int(np.clip(round(c*255), 40, 222)) for c in colorsys.hsv_to_rgb(h, min(sat, .3+.3*sat), v*(1-.35*max(sat-.5, 0)/.5)))     # nor purely white or black
 
 def roof(x, style):
     if (c := hexrgb(x.roof_color)): return c, 'osm roof colour'
@@ -171,7 +172,7 @@ def main(src):
 def report(src, b, d, t, origin):
     print(f'input {origin}: {len(t)} buildings; year_built {d.year.notna().mean():.0%}; osm roof colour {d.roof_color.notna().mean():.0%}; facade material {d.facade_material.notna().mean():.0%}; known {(t.why == "known").sum()}')
     print(pd.crosstab(t['style'], d.year.map(lambda y: 'none' if np.isnan(y) else era(y)), margins=True).to_string())
-    for i in np.random.default_rng(1).choice(len(t), 20, replace=False):
+    for i in np.random.default_rng(1).choice(len(t), min(20, len(t)), replace=False):
         x, s = d.iloc[i], t.iloc[i]
         print(f'{str(x["name"])[:24]:24} h={x.h:5.1f} a={x.area:5.0f} y={x.year:.0f} {x.cls}/{x["sub"]} {x.zone} mat={x.facade_material} -> {s["style"]} {tuple(map(int, s.wall_rgb))} {tuple(map(int, s.roof_rgb))} {s.confidence:.1f} {s.why}')
     e0, n0 = parse(src); S = 1.2; W = int(SRC*S)
