@@ -57,10 +57,15 @@ vec3 room(vec3 p, vec3 d, vec3 size, vec3 id, float aa, float shop) {
     float pic = band(u, aa / size.x, .2 + .4 * h2, .36 + .4 * h2) * band(q.y, aa, 1.4, 2.);
     c = mix(c, vec3(.16, .11, .09) + .25 * vec3(h3 * h3), a); c = mix(c, vec3(.1, .09, .09), b); c = mix(c, vec3(.2, .35, .4) * (.5 + h1), pic * step(.5, trade));
     if (trade < .5) { // goods on shelves, a stretch of each kind, all cartons of a kind alike
-      float row = floor(q.y * 2.4), y = fract(q.y * 2.4), kind = floor(q.x * 1.2 + 3. * hash(vec3(row, h2, 1.))), g = hash(vec3(kind, row, h3)), g2 = fract(g * 41.), it = hash(vec3(floor(q.x * 8.), row, h2));
-      vec3 item = mix(vec3(.46, .43, .38), g < .25 ? vec3(.42, .17, .12) : g < .45 ? vec3(.16, .23, .33) : g < .62 ? vec3(.44, .34, .16) : g < .78 ? vec3(.2, .28, .2) : vec3(.68, .66, .62), .55) * (.65 + .4 * g2) * (.88 + .24 * it);
+      float row = floor(q.y * 2.4), y = fract(q.y * 2.4), kind = floor(q.x * 1.2 + 3. * hash(vec3(row, h2, 1.))), g = hash(vec3(kind, row, h3)), g2 = fract(g * 41.), sells = fract(h1 * 13.);
+      bool jars = hash(vec3(row, h1, 7.)) < .34; // a third of the rows: bottles and jars; else boxes, books, folded things
+      float wide = jars ? .1 + .05 * g2 : .07 + .17 * g2, it = hash(vec3(floor(q.x / wide), row, h2)), l = abs(fract(q.x / wide) - .5), tall = jars ? .5 + .34 * g2 + .08 * it : .3 + .3 * g2 + .22 * it;
+      // colours of what the shop sells: food, a chemist's, clothes, books and things for the house
+      vec3 one = sells < .3 ? vec3(.42, .4, .3) : sells < .5 ? vec3(.68, .68, .66) : sells < .75 ? vec3(.15, .19, .27) : vec3(.33, .26, .18), two = sells < .3 ? vec3(.2, .28, .15) : sells < .5 ? vec3(.34, .45, .5) : sells < .75 ? vec3(.4, .37, .33) : vec3(.18, .28, .28), three = sells < .3 ? vec3(.48, .37, .17) : sells < .5 ? vec3(.58, .54, .48) : sells < .75 ? vec3(.11, .11, .12) : vec3(.54, .5, .42);
+      vec3 item = (g < .4 ? one : g < .7 ? two : g < .95 ? three : vec3(.4, .15, .11)) * (.72 + .35 * g2) * (.85 + .3 * it);
+      float body = jars ? mix(.42, .15, smoothstep(.6, .72, y / tall)) : .47; if (jars) item *= 1.15 - 1.6 * l * l / (body * body) * .4;
       float fine = 1. - smoothstep(.04, .09, aa), there = band(q.y, aa, .08, 2.1) * band(u, aa / size.x, .07, .93);
-      vec3 rack = mix(vec3(.12, .1, .085), item, band(y, aa * 2.4, .1, .5 + .35 * g2) * step(.1, fract(g * 7.)));
+      vec3 rack = mix(vec3(.12, .1, .085), item, band(y, aa * 2.4, .1, tall) * band(l, aa / wide, -1., body) * step(.14, fract(it * 29.)));
       c = mix(c, mix(vec3(.25, .23, .2), mix(rack, vec3(.42, .38, .32), band(y, aa * 2.4, 0., .09)), fine), there);
     }
   } else if (s == t.x) c *= 1. - .6 * band(q.z, aa, size.z * (.3 + .3 * h2), size.z * (.55 + .4 * h2)) * band(q.y, aa, 0., 1. + h3);

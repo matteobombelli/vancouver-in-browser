@@ -19,6 +19,7 @@ export function piers(rec: Shop): Opening[] {
   const o = openings(rec).filter(h => !h.door), a = o[0], z = o[o.length - 1], { px, pitch, lo, hi, n } = rec.bays, W = rec.W, out: Opening[] = []; if (!a) return out
   if (rec.sl) out.push({ ...a, x0: -rec.sl, x1: px + lo * pitch < 0 ? a.x0 : Math.min(a.x0, px + (hi - 1) * pitch + .02) })
   if (rec.sr) out.push({ ...z, x0: px + (n - 1 + hi) * pitch > W ? z.x1 : Math.max(z.x1, px + (n + lo) * pitch - .02), x1: W + rec.sr })
+  for (let i = 0, b = rec.bays; i < n; i++) { const y = b.y0 + b.s0 * i; if (y < -.02) out.push({ x0: Math.max(px + (i + lo) * pitch, 0), x1: Math.min(px + (i + hi) * pitch, W), y0: y, y1: .02 }) } // a painted window that reaches below the floor, where the street falls away
   return out.filter(h => h.x1 > h.x0 + .01)
 }
 /** Height of the top of the door leaves: shops and lobbies have a light above them. */

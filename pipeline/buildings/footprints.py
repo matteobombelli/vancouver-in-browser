@@ -37,7 +37,7 @@ def load(src):
     mf = ndi.uniform_filter(multi, 5)/np.maximum(ndi.uniform_filter(cnt, 5), 1e-6)  # share of multi-return points around a cell
     surf = np.where(hgt > 0, hgt+g, g).astype('f8'); u = np.arange(5)-2; one = np.ones(5)/5; surf -= 50; off = ndi.uniform_filter(surf*surf, 5); off -= ndi.uniform_filter(surf, 5)**2        # variance less what a tilted plane explains
     for a, b in ((u/5, one), (one, u/5)): off -= ndi.correlate1d(ndi.correlate1d(surf, a, axis=1), b, axis=0)**2/2
-    flat = (ndi.minimum_filter(hgt, 5) > 2) & (off < .2**2); del surf, off, cnt, multi      # 2.5 m neighbourhood is a plane
+    flat = (ndi.minimum_filter(hgt, 5) > 2) & (off < .2**2); s['even'] = off < .08**2; del surf, off, cnt, multi      # 2.5 m neighbourhood is a plane; `even`: as smooth as a roof
     planar = ndi.binary_dilation(flat, np.ones((3, 3)), 2) & (hgt > 2)
     veg = (hgt > 2) & ~planar & (mf > .35)
     s.update(P, g=g, hgt=hgt, mf=mf, planar=planar, veg=veg, top=top)
@@ -102,6 +102,12 @@ def detect(s, known, box):
             r = np.asarray(p.minimum_rotated_rectangle.exterior.coords); w, long = sorted(np.hypot(*np.diff(r[:3], axis=0).T))
             if p.area >= 40 and w >= 3.5 and not (long > 5*w and np.median(h) < 6) and p.area/p.minimum_rotated_rectangle.area > .35: found.append(p)
     return found
+
+def doubtful(p, s):
+    """A piece only the scan knows that is no building: a thicket (nowhere even) or a thing on water."""
+    y0, x0 = max(int((s['y1']-p.bounds[3])/R)-1, 0), max(int((p.bounds[0]-s['x0'])/R)-1, 0); n = int(max(p.bounds[2]-p.bounds[0], p.bounds[3]-p.bounds[1])/R)+4; w = np.s_[y0:y0+n, x0:x0+n]; k = s['even'][w].shape; core = p.buffer(-1)
+    m = raster([core if core.area > 3 else p], n=n, tr=from_origin(s['x0']+x0*R, s['y1']-y0*R, R, R), dtype='uint8')[:k[0], :k[1]] > 0
+    return not m.any() or s['even'][w][m].mean() < (.03 if p.area/p.minimum_rotated_rectangle.area > .55 else .15) or s['water'][w][m].mean() > .3
 
 def no_overlap(t):
     """Earlier rows win; later ones are cut around them."""
@@ -227,4 +233,5 @@ def footprints(s):
     t = no_overlap(t)
     used = set(); t['bid'] = number(t, used); c = t.geometry.centroid; t['mine'] = (c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)
     t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
+    t = t[np.array([r != 'scan' or not doubtful(g, s) for r, g in zip(t.source, t.geometry)], bool)]
     return t[t.mine.astype(bool)].drop(columns='mine').reset_index(drop=True), t.drop(columns='mine')

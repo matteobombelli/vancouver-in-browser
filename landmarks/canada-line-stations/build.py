@@ -72,13 +72,21 @@ def seaisland(m):
 ALL = {'bridgeport-station': (bridgeport, 'Bridgeport Station', 490814, 5449199), 'capstan-station': (capstan, 'Capstan Station', 490420, 5448532), 'aberdeen-station': (aberdeen, 'Aberdeen Station', 490067, 5447912), 'lansdowne-station': (lansdowne, 'Lansdowne Station', 490054, 5446891), 'brighouse-station': (brighouse, 'Richmond-Brighouse Station', 490067, 5446157), 'templeton-station': (templeton, 'Templeton Station', 489336, 5449333), 'sea-island-centre-station': (seaisland, 'Sea Island Centre Station', 488487, 5448928)}
 def viaduct(slug):
     """Plans of the raised track nearer to this station than to any other, so that the building step does not take it for long narrow houses."""
-    import geopandas as gpd; r = gpd.read_parquet(ROOT/'data/work/vec/osm_rail.parquet').cx[486500:491520, 5445900:5450950]; r = r[(r['class'] == 'subway') & r.is_bridge.astype(str).eq('True')]; P = np.array([v[2:] for v in ALL.values()]); own = list(ALL).index(slug); out = []
+    import geopandas as gpd; r = gpd.read_parquet(ROOT/'data/work/vec/osm_rail.parquet').cx[486500:491520, 5445900:5450950]; r = r[(r['class'] == 'subway') & r.is_bridge.astype(str).eq('True')]; P = np.array([v[2:] for v in ALL.values()]); own = list(ALL).index(slug); out = []; kent = shapely.union_all([shapely.force_2d(g) for g in outlines('6651c2f1', '06c119f2').values()]).buffer(.5)      # two real substations far from these stations: one stays generic, one is drawn with yvr-station
     for l in (p for g in r.geometry for p in shapely.get_parts(shapely.force_2d(g))):
         for a in np.arange(0, l.length, 60.):
             s = shapely.ops.substring(l, a, min(a+60, l.length)); c = np.array(s.centroid.coords[0])
-            if s.length > 2 and np.hypot(*(P-c).T).argmin() == own: out.append([[round(x, 1), round(y, 1)] for x, y in s.buffer(4.6, cap_style='flat').simplify(.5).exterior.coords[:-1]])
+            if s.length > 2 and np.hypot(*(P-c).T).argmin() == own: out += [[[round(x, 1), round(y, 1)] for x, y in q.exterior.coords[:-1]] for q in shapely.get_parts(s.buffer(4.6, cap_style='flat').simplify(.5).difference(kent)) if q.geom_type == 'Polygon']
     return out
+SUBS = {'brighouse-station': ('30e2a931', 6.), 'capstan-station': ('50074651', 6.6), 'templeton-station': ('e56d2d78', 8.3)}      # substations beside or under the track: roof heights from the scan (Brighouse, hidden by the track: assumed)
+def substation(m, slug):
+    """A plain walled house with two steel doors; its id goes into "replaces"."""
+    if slug not in SUBS: return []
+    (i, q), z = next(iter(outlines(SUBS[slug][0]).items())), SUBS[slug][1]; q = max(shapely.get_parts(shapely.force_2d(q)), key=lambda p: p.area).simplify(.3); g = ground(*q.representative_point().coords[0]); block(m, q, g-.4, z, (), (158, 156, 150), para=.5)
+    c = np.array(shapely.geometry.polygon.orient(q).exterior.coords); k = np.hypot(*(c[1:]-c[:-1]).T).argmax(); d = (c[k+1]-c[k])/np.hypot(*(c[k+1]-c[k])); w = np.array([d[1], -d[0]])*.05; L = np.hypot(*(c[k+1]-c[k]))
+    for t in (.3, .7): p = c[k]+d*L*t+w; m.quad((*(p-d*1.2), g), (*(p+d*1.2), g), (*(p+d*1.2), g+2.6), (*(p-d*1.2), g+2.6), (92, 98, 102), 'steel', (*w, 0))
+    return [i]
 for slug, (f, name, e, n) in ALL.items():
     if sys.argv[1:] and slug not in sys.argv[1:]: continue
     m = Mesh(*MATS); f(m); smooth(m, 35, ('membrane', 'oak'), roofs=True); (ROOT/'landmarks'/slug).mkdir(exist_ok=True)
-    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']; card(slug, name, e, n, 70, out, covers=plan(m)+viaduct(slug)); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')
+    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']+substation(m, slug); card(slug, name, e, n, 70, out, covers=plan(m)+viaduct(slug)); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')
