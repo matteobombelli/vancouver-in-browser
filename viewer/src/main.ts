@@ -3,7 +3,9 @@ import type { Ctx, Layer, LayerFactory } from './core/types'
 import { toWorld } from './core/types'
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!, q = new URLSearchParams(location.search)
 const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', reversedDepthBuffer: true })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+// full sharpness costs 5-7 ms a frame on an M5; it steps down if this computer can't keep up
+let ratio = Math.min(devicePixelRatio, 2), pace = 12; renderer.setPixelRatio(ratio)
+const keepPace = (ms: number) => { if (ms > 250) return; pace += (ms - pace) * .02; if (pace > 21 && ratio > 1) { ratio = Math.max(1, ratio - .25); renderer.setPixelRatio(ratio); pace = 12 } }
 const scene = new Scene(), camera = new PerspectiveCamera(60, 1, 1, 60000); scene.background = new Color(0xa9bccb); scene.fog = new Fog(0xa9bccb, 4000, 30000)
 const sun = new Vector3(-.55, .62, .56).normalize(), light = new DirectionalLight(0xfff1dd, 3); light.position.copy(sun).multiplyScalar(1000); scene.add(light, new HemisphereLight(0xcfe2f5, 0x6b6f62, 1.4))
 const ctx: Ctx = { scene, camera, renderer, canvas, ui: document.querySelector('#ui')!, sun, groundAt: () => null }
@@ -19,7 +21,7 @@ Object.entries(files).filter(([path]) => !only || only.some(o => path.endsWith(`
 })
 const size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix() }; addEventListener('resize', size); size()
 let last = performance.now(); const frames: number[] = []
-const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); for (const l of layers) l.update?.(dt, camera); renderer.render(scene, camera) }
+const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (!starting) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); for (const l of layers) l.update?.(dt, camera); renderer.render(scene, camera) }
 renderer.setAnimationLoop(frame)
 /** For testers: window.van */
 Object.assign(window, { van: { ctx, layers, frames, frame, idle: () => !starting && layers.every(l => !l.busy?.()), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })
