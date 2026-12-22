@@ -11,11 +11,15 @@ const ctx: Ctx = { scene, camera, renderer, canvas, ui: document.querySelector('
 const [e, n, h, hd, pt] = (q.get('at') ?? '491250,5460700,520,180,-24').split(',').map(Number), w = toWorld(e, n)
 camera.position.set(w.x, h, w.z); camera.rotation.set(pt * Math.PI / 180, -hd * Math.PI / 180, 0, 'YXZ')
 const files = import.meta.glob<{ default: LayerFactory }>('./layers/*.ts'), only = q.get('only')?.split(',')
-const layers: Layer[] = []
-for (const [path, load] of Object.entries(files)) if (!only || only.some(o => path.endsWith(`/${o}.ts`))) { try { layers.push(await (await load()).default(ctx)) } catch (err) { console.error('layer failed', path, err) } }
+// all layers load side by side; each keeps its place, because later ones may correct the camera (fly, then hud)
+const slots: (Layer | undefined)[] = [], layers: Layer[] = []; let starting = 0
+Object.entries(files).filter(([path]) => !only || only.some(o => path.endsWith(`/${o}.ts`))).forEach(([path, load], i) => {
+  starting++
+  load().then(m => m.default(ctx)).then(l => { slots[i] = l; layers.splice(0, layers.length, ...slots.filter(s => s !== undefined)) }, err => console.error('layer failed', path, err)).finally(() => { if (!--starting) renderer.compileAsync(scene, camera).catch(() => {}) }) // builds shaders of things not in view yet
+})
 const size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix() }; addEventListener('resize', size); size()
 let last = performance.now(); const frames: number[] = []
 const frame = (now: number) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); for (const l of layers) l.update?.(dt, camera); renderer.render(scene, camera) }
 renderer.setAnimationLoop(frame)
 /** For testers: window.van */
-Object.assign(window, { van: { ctx, layers, frames, frame, idle: () => layers.every(l => !l.busy?.()), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })
+Object.assign(window, { van: { ctx, layers, frames, frame, idle: () => !starting && layers.every(l => !l.busy?.()), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })

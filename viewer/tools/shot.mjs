@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, out = a[0]
 const [w, h] = opt('size', '1600x900').split('x').map(Number), u = new URL('http://localhost:5199/')
 for (const k of ['at', 'only']) if (opt(k)) u.searchParams.set(k, opt(k))
-const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--disable-frame-rate-limit', '--disable-gpu-vsync'] })
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }) // frame rate stays capped: uncapped, cheap scenes starved the screenshot and every other job on the machine
 const p = await b.newPage({ viewport: { width: w, height: h } }), errs = []
 p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))
 try {
