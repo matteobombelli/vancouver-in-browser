@@ -193,9 +193,9 @@ def ground_of(s, g):
 def ramps(faces, s):
     """Roof faces that run from the street up to a roof: a plane fitted across a plaza or a canopy, seldom a real roof."""
     for wall, p, t, n in faces:
-        if wall or n[2] < .1 or np.hypot(*n[:2])/n[2] < .25 or np.ptp(p[:, 2]) < 2.5: continue
+        if wall or n[2] < .1 or np.hypot(*n[:2])/n[2] < .12 or np.ptp(p[:, 2]) < 1: continue
         k = p[:, 2].argmin(); i, j = np.clip([int((s['y1']-p[k, 1])/R), int((p[k, 0]-s['x0'])/R)], 0, N-1)
-        if p[k, 2]-s['g'][i, j] < 3: return True
+        if p[k, 2]-s['g'][i, j] < (3 if np.ptp(p[:, 2]) > 2.5 else 2.2): return True
     return False
 
 def agree(faces, s, g):
@@ -231,8 +231,8 @@ def honest(s, fp, all_fp, out):
         new = [f for q in polys(left) for f in blocks(s, q, x['ground'], beside) or []]
         if not new: continue
         new += caps(s, g, new, x['ground']); b = agree(new, s, g)
-        # clearly nearer (or at all nearer, if there is a ramp to lose), and never at the price of the tower
-        if b > a+(0 if ramp else .05) and score(new, s, g)[1] < max(score(old, s, g)[1]+1, 2):
+        # clearly nearer, or about as near if there is a ramp to lose (a real pitched roof fits almost perfectly and stays); never at the price of the tower
+        if b > a+(.05 if not ramp else -.05 if a < .95 else -.01) and score(new, s, g)[1] < max(score(old, s, g)[1]+1.5, 2):
             x.update(method=x['method']+'>open', lod={'1.2': new, '2.2': new}, agree=(a, b))
             if left.area < g.area-15: x['outline'] = left
 

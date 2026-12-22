@@ -46,6 +46,7 @@ float band(float x, float w, float a, float b) { return clamp((min(x + .5 * w, b
 // same for [a, b] repeating every P, going to the mean (b-a)/P before P reaches 2 px
 float pulseSum(float x, float P, float a, float b) { float k = floor(x / P); return k * (b - a) + clamp(x - k * P - a, 0., b - a); }
 float pulse(float x, float w, float P, float a, float b) {
+  if (w >= .42 * P) return (b - a) / P;
   float c = (pulseSum(x + .5 * w, P, a, b) - pulseSum(x - .5 * w, P, a, b)) / w;
   return mix(c, (b - a) / P, smoothstep(.18, .42, w / P));
 }
@@ -202,13 +203,7 @@ if (vKind.x < .5) {
       if (style == 4) { w.w -= .3 * step(r1, .6); transom = 0.; }
       else if (style == 3 && r1 < .5) w.z = min(w.z, .3);
     }
-    // balconies: some columns of a residential tower are deeply recessed
     float k = 1. - smoothstep(.15, .35, max(wx / B, wy / H));
-    float bal = 0.;
-    if (style == 2 && !gf) {
-      bal = mix(.4, step(hash(vec3(colId, 29., seed)), .4), 1. - smoothstep(.15, .35, wx / B));
-      w.z = mix(w.z, .12, bal); if (bal > .5) D = 1.1;
-    }
     vec2 a = vec2(w.x * B, w.z), b = vec2(w.y * B, min(w.w, H));
     float inside = band(x, wx, 0., width);
     float upper = gf ? 1. : band(vu, wy, 0., nf * fh);
@@ -216,15 +211,17 @@ if (vKind.x < .5) {
     float cx = pulse(x, wx, B, a.x, b.x) * inside, cy = gf ? band(v, wy, a.y, b.y) : pulse(vu, wy, fh, a.y, b.y);
     float cov = cx * cy * upper;
     // trace to the glass plane while a window is big enough to show its sides
-    float det = smoothstep(6., 11., min((b.x - a.x) / wx, (b.y - a.y) / wy));
+    float winPx = min((b.x - a.x) / wx, (b.y - a.y) / wy), det = smoothstep(6., 11., winPx);
     vec2 o = d.xy / d.z * D * det, ga = a, gb = b;
     float gx = cx, gy = cy, lit = 1.;
     if (det > 0.) {
       ga = max(a, a - o); gb = max(ga, min(b, b - o));
       gx = pulse(x, wx, B, ga.x, gb.x) * inside; gy = gf ? band(v, wy, ga.y, gb.y) : pulse(vu, wy, fh, ga.y, gb.y);
-      vec2 so = sun.xy / max(sun.z, .05) * D, la = max(ga, a - o - so), lb = max(la, min(gb, b - o - so));
-      float lx = pulse(x, wx, B, la.x, lb.x) * inside, ly = gf ? band(v, wy, la.y, lb.y) : pulse(vu, wy, fh, la.y, lb.y);
-      lit = clamp(lx * ly / max(gx * gy, 1e-3), 0., 1.);
+      if (sunOn > 0.) { // the part of the glass the sun reaches
+        vec2 so = sun.xy / max(sun.z, .05) * D, la = max(ga, a - o - so), lb = max(la, min(gb, b - o - so));
+        float lx = pulse(x, wx, B, la.x, lb.x) * inside, ly = gf ? band(v, wy, la.y, lb.y) : pulse(vu, wy, fh, la.y, lb.y);
+        lit = clamp(lx * ly / max(gx * gy, 1e-3), 0., 1.);
+      }
     }
     float area = gx * gy * upper;
     vec2 cell = vec2(x - colId * B, vu - (gf ? 0. : rowId * fh));
@@ -237,11 +234,12 @@ if (vKind.x < .5) {
     }
     // the wall around the glass: sides, sill and head of the opening
     vec3 rv = (style == 1 || style == 2) ? frame : (style == 5 || gf ? trim : wall * shade);
-    if (style == 2 && bal > .5) rv = wall * .8;
     float jamb = max(0., cx - gx) * cy * upper, flatR = gx * max(0., cy - gy) * upper;
     float jambL = mix(.55, 1.1, step(0., -sign(o.x) * sun.x) * sunOn);
     float flatL = o.y > 0. ? .38 : 1.12;
 
+    if (style == 1) col = mix(frame, col, mix(1., cx, upper)); // mullions run past the spandrels
+    if (area + jamb + flatR > 0.) { // pixels of plain wall skip the rest of the window
     // frame on the glass plane: border, uprights, transom
     float iw = (b.x - a.x) / panes;
     // far off: the exact share of frame, so nothing flickers
@@ -262,42 +260,34 @@ if (vKind.x < .5) {
     float blind = band(fyo, wy / (b.y - a.y), 1. - drop, 2.);
     float ux = (g.x - a.x) / (b.x - a.x);
     float curtain = (h2 > .65 && office < .5 && !gf) ? 1. - band(ux, wx / (b.x - a.x), .08 + .3 * h, .92 - .3 * fract(h * 7.)) : 0.;
-    float cover = mix(office > .5 ? .09 : .17, max(blind, curtain), k);
+    // blinds and dark rooms: the far mean, plus each pane's own difference from the close mean. By day that difference
+    // is held to about a quarter of the pane's brightness, or towers turn into a mosaic; only large windows get it all
+    bool res = office < .5;
+    float cover = max(blind, curtain), meanCover = gf ? 0. : (res ? .36 : .2), cs = style <= 2 ? .25 : .55;
     if (gf) cover = 0.;
     vec3 cloth = mix(vec3(.5, .48, .43), mix(vec3(.55, .5, .36), vec3(.2, .24, .3), step(.6, fract(h * 13.))), curtain * k);
     cloth *= 1. - .12 * pulse(g.x, wx, .14, 0., .06) * curtain;
-
-    vec3 pane = glass * mix(1., .8 + .4 * h, k);
-    vec3 face = mix(mix(pane, cloth * (style <= 2 ? .25 : .55), cover), frame, fm);
+    vec3 meanCloth = (res && !gf ? vec3(.46, .445, .39) : vec3(.5, .48, .43)) * cs;
+    vec3 mean = mix(glass, meanCloth, meanCover);
+    float lim = min(1., .25 * dot(mean, vec3(1.)) / max(abs(dot(meanCloth - glass, vec3(1.))), 1e-3));
+    float vary = mix(lim, 1., smoothstep(16., 40., winPx));
+    vec3 pane = mix(glass * (.8 + .4 * h), cloth * cs, cover);
+    vec3 face = mix(glass, meanCloth, gf ? 0. : mix(res ? .17 : .09, meanCover, k)) + (pane - mean) * vary * k;
+    cover = mix(res ? .17 : .09, cover, k); if (gf) cover = 0.;
+    face = mix(face, frame, fm);
     float sh = 1. - .5 * (1. - lit) * sunOn;
-    // rail in front of a balcony
-    float rail = 0., post = 0.;
-    if (bal > .5) { rail = pulse(vu, wy, fh, .12, 1.15); post = pulse(vu, wy, fh, 1.12, 1.19) * cx * upper; }
 
-    if (style == 1) col = mix(frame, col, mix(1., cx, upper)); // mullions run past the spandrels
+
     col = mix(col, rv * jambL, clamp(jamb, 0., 1.));
     col = mix(col, rv * flatL, clamp(flatR / max(1. - jamb, 1e-3), 0., 1.));
     col = mix(col, face * sh, clamp(area / max(1. - jamb - flatR, 1e-3), 0., 1.));
 
-    if (!gf && (style == 4 || style == 5)) {
-      float tx = pulse(x, wx, B, a.x - .1, min(b.x + .1, B)) * inside * upper;
-      float lintel = tx * pulse(vu, wy, fh, b.y, min(b.y + .2, H)), sillT = tx * pulse(vu, wy, fh, max(a.y - .12, 0.), a.y);
-      col = mix(col, trim, lintel); col = mix(col, trim * 1.15, sillT);
-      col *= 1. - .35 * tx * pulse(vu, wy, fh, max(a.y - .2, 0.), max(a.y - .12, 0.)) * sunOn;
-    }
-    if (gf) { // fascia over the shops and a plinth below
-      float bayH = hash(vec3(colId, 43., seed));
-      vec3 board = style <= 2 ? frame * 1.5 : (bayH < .35 ? vec3(.05, .06, .07) : (bayH < .55 ? vec3(.25, .06, .05) : (bayH < .7 ? vec3(.05, .13, .12) : trim * .9 + .03)));
-      col = mix(col, board, band(v, wy, shopTop + .08, shopTop + .6) * pulse(x, wx, B, .03 * B, .97 * B) * inside * step(v, top - .3));
-      col = mix(col, vec3(.12, .11, .1), band(v, wy, -4., .35) * inside);
-    }
-
     // behind and on the glass
-    float pa = area * (1. - fm) * (1. - rail * .35 * bal);
+    float pa = area * (1. - fm);
     if (pa > .02) {
       // real panes are never quite flat or parallel
       vec2 tilt = (vec2(h, h2) - .5) * vec2(.035, .025) + vec2(g.x / B - .5, fyo - .5) * (hash(vec3(rowId, winId, 5.)) - .5) * .05;
-      vec3 lean = (T * tilt.x + vec3(0., 1., 0.) * tilt.y) * k;
+      vec3 lean = (T * tilt.x + vec3(0., 1., 0.) * tilt.y) * k * mix(.3, 1., max(smoothstep(16., 40., winPx), uDayNight));
       bump = mix(bump, lean, clamp(area, 0., 1.));
       vec3 R = reflect(V, normalize(N + lean));
       float c = clamp(dot(-V, N), 0., 1.), F = refl + (.85 - refl) * pow(1. - c, 5.);
@@ -312,11 +302,14 @@ if (vKind.x < .5) {
       vec3 through = vec3(.45);
       float rooms = style == 1 && !gf ? 3. : 1.;
       float rm = floor((colId + .5) / rooms);
-      if (det > 0.) {
+      // the room shows only where no blind hides it, in windows big enough to see into
+      // by day the room is under a tenth of what the glass shows, so only large windows pay for it; at night it is the window
+      float roomDet = uDayNight < .01 ? smoothstep(16., 28., winPx) : smoothstep(9., 16., winPx);
+      if (roomDet > 0. && cover < .98) {
         float floorY = gf ? .1 : max(0., a.y - (style <= 2 ? .25 : .85));
         vec3 size = vec3(B * rooms, max(H - floorY - .25, 2.), gf ? 5. + 3. * r1 : 4. + 3. * hash(vec3(rm, rowId, seed + 1.)));
         vec3 q = vec3(g.x + (colId - rm * rooms) * B, g.y - floorY, 0.);
-        through = mix(through, room(q, d, size, vec3(rm, rowId, seed), max(wx, wy), gf ? 1. : 0.), det);
+        through = mix(through, room(q, d, size, vec3(rm, rowId, seed), max(wx, wy), gf ? 1. : 0.), roomDet);
       }
       through = mix(through, cloth * .9, cover);
       float see = style == 1 && !gf ? .5 : (style == 2 && !gf ? .7 : 1.);
@@ -331,13 +324,25 @@ if (vKind.x < .5) {
       glow = pa * (sky * F * tint * (.75 + .25 * sh) + (1. - F) * inner);
     }
     glassCov = clamp(area * (1. - fm), 0., 1.);
-    // a glass rail: pale, mirrors a little, and hides the foot of the recess
-    if (bal > .5) {
-      col = mix(col, glass * 1.3 + .06, rail * cx * upper * .5); glow += rail * cx * upper * mirror(reflect(V, N), .2) * .08;
-      col = mix(col, vec3(.4, .42, .43), post);
-    }
-    col *= 1. + (hash(vec3(rowId, seed, 53.)) - .5) * .1 * upper * (1. - smoothstep(.15, .35, wy / H)); // floor to floor
     bump *= 1. - clamp(jamb + flatR, 0., 1.);
+    }
+    if (!gf && (style == 4 || style == 5)) {
+      float tx = pulse(x, wx, B, a.x - .1, min(b.x + .1, B)) * inside * upper;
+      float lintel = tx * pulse(vu, wy, fh, b.y, min(b.y + .2, H)), sillT = tx * pulse(vu, wy, fh, max(a.y - .12, 0.), a.y);
+      col = mix(col, trim, lintel); col = mix(col, trim * 1.15, sillT);
+      col *= 1. - .35 * tx * pulse(vu, wy, fh, max(a.y - .2, 0.), max(a.y - .12, 0.)) * sunOn;
+    }
+    if (gf) { // a slim dark lintel over the shops (their signs are layers/shops.ts) and a plinth below
+      col = mix(col, wall * .35, band(v, wy, shopTop + .02, shopTop + .14) * pulse(x, wx, B, .03 * B, .97 * B) * inside * step(v, top - .3));
+      col = mix(col, vec3(.12, .11, .1), band(v, wy, -4., .35) * inside);
+    }
+
+    col *= 1. + (hash(vec3(rowId, seed, 53.)) - .5) * .1 * upper * (1. - smoothstep(.15, .35, wy / H)); // floor to floor
+    // beyond the reach of the real balconies (layers/balconies.ts, gone by 900 m) towers keep a soft shadow under each floor
+    if (style == 2 && !gf && top > 35.) {
+      float line = 1. - .3 * smoothstep(720., 900., distance(cameraPosition, vDay)) * pulse(vu, wy, fh, fh - .7, fh) * upper;
+      col *= line; glow *= line;
+    }
   }
   // coping along the top of the wall, with its shadow line; a cornice on older brick and stone
   float cop = band(v, fw.y, top - .3, top + 1.);
