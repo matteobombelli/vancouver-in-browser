@@ -669,7 +669,7 @@ def run(src):
     if up: settle(up, [*parse(src), 18]); colours(up, [*parse(src), 18])
     cars += up
     size = parts.publish('cars', src, records(src, cars), HEAD)
-    from pipeline.cars.check import clean; print('taken out at the end', clean(src))
+    from pipeline.cars.check import clean; print('taken out at the end', clean(src, t))
     where = pd.Series([f"{c['place']}_{'invented' if c['flags'] & INVENTED else 'real'}" for c in cars], dtype=object).value_counts().to_dict()
     print(src, dict(vehicles=len(cars), candidates=len(found), **stats, rejected_shape=why, where=where), f'{size/1e3:.0f} KB in {time.time()-start:.0f}s')
 

@@ -55,10 +55,10 @@ for poly in OV.values():
     hall = shapely.Polygon([at(x, y, 0)[:2] for x, y in ((U0+2, -.5), (U1-2, -.5), (U1-2, 140), (U0+2, 140))])
     for part in shapely.get_parts(poly.difference(hall)):
         if part.area < 60: continue
-        part = shapely.geometry.polygon.orient(part.simplify(.4)); c = np.array(part.representative_point().coords[0]); C = np.array(part.exterior.coords); r = read((*(c-26), *(c+26))); lv = (c-A0)@N
+        part = shapely.geometry.polygon.orient(shapely.segmentize(part.simplify(.4), 12)); c = np.array(part.representative_point().coords[0]); C = np.array(part.exterior.coords); r = read((*(c-26), *(c+26))); lv = (c-A0)@N
         if lv < 0: hgt = lambda e, n: 14.3
         else:
-            I = shapely.contains_xy(part.buffer(-.8), r.x, r.y) & (r.z > g+4); w_ = np.c_[r.x, r.y][I]-c; K = np.linalg.lstsq(np.c_[w_, np.ones(len(w_))], np.asarray(r.z)[I], rcond=None)[0]; hgt = lambda e, n, K=K: float(np.array([e-c[0], n-c[1], 1])@K)
+            I = shapely.contains_xy(part.buffer(-.8), r.x, r.y) & (r.z > g+6) & (r.z < 19.8); K = np.polyfit((np.c_[r.x, r.y][I]-A0)@N, np.asarray(r.z)[I], 1); hgt = lambda e, n, K=K: float(np.clip(np.polyval(K, (np.array([e, n])-A0)@N), 12.5, 19.3))      # it slopes along the hall's side only
         for t in shapely.get_parts(shapely.constrained_delaunay_triangles(part)): P = t.exterior.coords[:3]; m.tri(*[(x, y, hgt(x, y)) for x, y in P], SKIN, 'membrane', (0, 0, 1)); lv < 0 and m.tri(*[(x, y, hgt(x, y)-.8) for x, y in P], WOOD, 'oak', (0, 0, -1))
         for a, b in zip(C[:-1], C[1:]):
             e = b-a; L = np.hypot(*e)

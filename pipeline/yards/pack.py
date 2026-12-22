@@ -202,9 +202,12 @@ def hits(tree, g, dist=0.): return tree.query(g, predicate='dwithin', distance=d
 def clear(S, g, walls=True, gap=0.):
     return not (walls and len(hits(S.btree, g, gap))) and not len(hits(S.ttree, g, .35))
 
+def kerb(S, end, f, most=9.):
+    """From the lot line over the grass to the sidewalk, or to the road's edge where the street has none; None if neither is near."""
+    t = np.arange(.05, most, .1); p = shapely.points(end+f*t[:, None]); on = shapely.dwithin(S.paved, p, .02) | shapely.dwithin(S.closed, p, .02); return end+f*(t[on.argmax()]+.05) if on.any() else None
 def front_walk(S, Y, L):
     """From the foot of the porch steps to the sidewalk."""
-    q = L.door; L.gate = None
+    q = L.door; L.gate = L.walk = None
     if q is None or q.nx*L.f[0]+q.ny*L.f[1] < -.3: return
     n = np.array([q.nx, q.ny]); foot = np.array([q.x, q.y])+n*(q.depth+(.02 if q.depth else .0)); w = min(L.pathw, max(1., q.width+.3)) if L.kind == 'house' else L.pathw
     ends = min(L.deep(foot), 60.)
@@ -216,12 +219,11 @@ def front_walk(S, Y, L):
         if off: line = [foot, *turn, start+L.f*.7, L.at(a, L.deep(start)-.7-abs(off)), end] if L.deep(start) > 1.5+abs(off) else None
         else: line = [foot, *turn, end]
         if line is None: continue
-        if not shapely.dwithin(S.paved, shapely.Point(end), .05):        # over the grass to the sidewalk, or to the kerb where there is none
-            t = np.arange(.05, 6.6, .1); on = shapely.dwithin(S.paved, shapely.points(end+L.f*t[:, None]), .02); line[-1] = end+L.f*(t[on.argmax()]+.05) if on.any() else end
+        if not shapely.dwithin(S.paved, shapely.Point(end), .05) and (k := kerb(S, end, L.f)) is not None: line[-1] = k
         body = strip([line[0]+(n*.12), *line[1:]], w/2)
-        if clear(S, body) and (L.g.buffer(.3).contains(body.buffer(-.1)) or line[-1] is not end and L.g.buffer(6.8).contains(body.buffer(-.1))):
+        if clear(S, body) and (L.g.buffer(.3).contains(body.buffer(-.1)) or line[-1] is not end and L.g.buffer(9.2).contains(body.buffer(-.1))):
             front = min(L.front, key=lambda k: shapely.Point(end).distance(Y.W.geom[k])); near = shapely.Point(end)
-            if not (shapely.dwithin(S.walk, near, 1.) or shapely.dwithin(S.closed, near, 1.5)) or shapely.intersects(S.closed, shapely.line_interpolate_point(shapely.LineString([*line[:-1], end]), np.linspace(0, .9, 12), normalized=True)).any(): return      # nor over a road to get there
+            if not (shapely.dwithin(S.walk, near, 1.) or shapely.dwithin(S.closed, near, 1.5) or line[-1] is not end) or shapely.intersects(S.closed, shapely.line_interpolate_point(shapely.LineString([*line[:-1], end]), np.linspace(0, .9, 12), normalized=True)).any(): return      # nor over a road to get there
             Y.lay('walk', line, w, L.path, L); L.gate = (a, w); L.walk = line; return
     Y.none['walk'] += 1
 
@@ -241,6 +243,17 @@ def drives(S, Y, L):
         for m in ((a+u*(w/2+.5)), (b-u*(w/2+.5))) if r.random() < .5 else ((b-u*(w/2+.5)), (a+u*(w/2+.5))):
             line = [m+n*5.5, m]; body = strip(line, w/2)
             if Y.W.L[k] > w+1 and L.g.buffer(.1).contains(body) and clear(S, body, gap=.3): Y.lay('drive', line, w, L.yard, L, False); L.open.append((m, w+.2)); L.pad = True; break
+    if len(D) or lanes or L.kind != 'house' or r.random() > .88: return
+    # no lane and no garage door on record (it is part of the house in most suburbs): a driveway from the road to the front of the house, on the side away from the door
+    w = 5.4 if L.wide > 15 and r.random() < .6 else 3.; door = L.along([L.door.x, L.door.y]) if L.door is not None else (L.a0+L.a1)/2; spots = sorted([L.a0+w/2+.3, L.a1-w/2-.3, L.w0+w/2+.7, L.w1-w/2-.7], key=lambda a: -abs(a-door))
+    for w in (w, 3.) if w > 3 else (w,):
+        for a in spots:
+            if not L.w0+w/2+.3 < a < L.w1-w/2-.3 or L.gate and abs(a-L.gate[0]) < w/2+L.gate[1]/2+.3: continue
+            end = L.at(a, -.02); k = end if shapely.dwithin(S.paved, shapely.Point(end), .05) else kerb(S, end, L.f)
+            if k is None: continue
+            wall = [shapely.distance(shapely.Point(end), shapely.intersection(S.fp[j], v)) for v in (strip([end, L.at(a, L.set+9)], w/2-.05),) for j in hits(S.btree, v)]; deep = min([*wall, L.set+6])-.05; line = [L.at(a, deep), k]; body = strip(line, w/2)
+            if deep > 4.8 and clear(S, body.buffer(-.06, join_style='mitre')) and L.g.buffer(9.2).contains(body.buffer(-.1)) and not (L.walk is not None and body.intersects(shapely.LineString(L.walk))): Y.lay('drive', line, w, L.yard, L, False); L.open.append((end, w+.2)); return
+    Y.none['drive'] += 1
 
 def patio(S, Y, L):
     r = L.rng; L.patio = None
@@ -598,7 +611,8 @@ def pack(src, o, q):
     dy is the climb along the piece, but for steps the jump up to them. bush = 5 bytes: x and z (10 bits each, 5 cm), plant (4 bits), height between the cell's lowest and highest thing, width step + 16 x height step."""
     e0, n0 = parse(src); sq = lambda p: (np.floor((p-[e0, n0])/50).astype(int)*[1, 100]).sum(1); c = sq((o[:, :2]+o[:, 2:4])/2); by = np.lexsort((o[:, 6], c)); o, c = o[by], c[by]; cq = sq(q[:, :2]); by = np.argsort(cq, kind='stable'); q, cq = q[by], cq[by]
     grid = lambda p, c: np.round((np.c_[p[:, 0]-e0-c % 100*50, (n0-p[:, 1])+c//100*50+50]+FRAME)/GRID).astype(int); three = lambda g: np.c_[g[:, 0] & 255, g[:, 0] >> 8 | (g[:, 1] & 15) << 4, g[:, 1] >> 4]; two = lambda v: np.c_[v & 255, v >> 8 & 255]; cm = lambda y: np.clip(np.round((y+10)*100), 0, 65535).astype(int); step = lambda v, k: np.clip(np.round((v-k[0])/k[1]), 0, 15).astype(int)
-    n = len(o); first = np.ones(n, bool); first[1:] = (o[1:, 11] != o[:-1, 11]) | (c[1:] != c[:-1]); f = np.flatnonzero(first); i = np.arange(n)-np.repeat(f, np.diff(np.r_[f, n])); far = np.floor(np.hypot(*(o[:, :2]-o[np.arange(n)-i, :2]).T)/28); first |= i % 8 == 0; first[1:] |= far[1:] > far[:-1]; f = np.flatnonzero(first); m = np.diff(np.r_[f, n]); run = np.repeat(np.arange(len(f)), m); i = np.arange(n)-f[run]; last = f+m-1
+    n = len(o); first = np.ones(n, bool); first[1:] = (o[1:, 11] != o[:-1, 11]) | (c[1:] != c[:-1]); f = np.flatnonzero(first); i = np.arange(n)-np.repeat(f, np.diff(np.r_[f, n])); far = np.floor(np.hypot(*(o[:, :2]-o[np.arange(n)-i, :2]).T)/26); first |= i % 8 == 0; first[1:] |= far[1:] > far[:-1]; f = np.flatnonzero(first); m = np.diff(np.r_[f, n]); run = np.repeat(np.arange(len(f)), m); i = np.arange(n)-f[run]; last = f+m-1
+    # 26 m + the longest piece (6 x PANEL) stay within the 40.9 m that 12 bits hold
     a, b = o[f, :2], o[last, 2:4]; g = grid(a, c[f]); assert ((g >= 0) & (g < 4096)).all(); L = np.hypot(*(b-a).T); part = np.where(L[run] > 0, np.hypot(*(o[:, :2]-a[run]).T)/np.maximum(L[run], .01), 0); top = np.where(o[:, 6] == K['step'], o[:, 4], o[:, 5]); y = np.round((top-o[f, 4][run])*50); dy = np.where(i > 0, y-np.r_[0, y[:-1]], y).clip(-127, 127).astype(int) & 255
     look = np.bitwise_or.reduceat(o[:, 7].astype(int), f) if n else np.zeros(0, int); byte = lambda v: np.clip(np.round(v), 0, 255).astype(int); d = np.round((b-a)*[1, -1]/GRID).astype(int); assert (np.abs(d) < 2048).all()
     head = np.c_[three(g), two(cm(o[f, 4])), three(d & 4095), o[f, 6].astype(int)+32*(m-1), look, byte(o[f, 8]), byte(o[f, 9]), o[f, 10].astype(int), dy[f]]; size = 14+2*(m-1); at = np.r_[0, np.cumsum(size)]; raw = np.zeros(at[-1], 'u1'); raw[(at[:-1, None]+np.arange(14)).ravel()] = head.ravel(); k = np.flatnonzero(i); p = at[run[k]]+12+2*i[k]; raw[p] = byte(part[k]*255); raw[p+1] = dy[k]

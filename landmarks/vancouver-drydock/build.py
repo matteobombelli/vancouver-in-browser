@@ -29,7 +29,7 @@ def wallcrane(F, u, v, z, h, reach, head, col=YEL):
     for s in (-1, 1): bar(m, K.at(A[0], s*1.1, A[1]), K.at(B[0], s*.35, B[1]), .16, col, 'metal'); [bar(m, K.at(*(lambda t: (A[0]+(B[0]-A[0])*t, s*(1.1-.75*t), A[1]+(B[1]-A[1])*t))(i/n)), K.at(*(lambda t: (A[0]+(B[0]-A[0])*t, -s*(1.1-.75*t), A[1]+(B[1]-A[1])*t))((i+1)/n)), .08, col, 'metal') for i in range(n)]
     bar(m, K.at(-3.5, 0, z+h+3.4), K.at(-2, 0, z+h+9), .16, col, 'metal'); bar(m, K.at(-2, 0, z+h+9), K.at(B[0], 0, B[1]), .05, DARK, 'metal'); m.tube(K.at(B[0], 0, B[1]), K.at(B[0], 0, B[1]-reach*.5), .04, .04, DARK, 'metal', 3)
 wallcrane(F, 92, 25.6, 17.2, 14, 24, 215, RED); wallcrane(F, -30, -30, 17.2, 10, 20, 60)
-wallcrane(F, 81, -42, 5, 18, 22, 200, YEL)
+wallcrane(F, 81, -42, 4.25, 18.75, 22, 200, YEL)      # on the mapped pier beside the dock (deck 4.29 m), which shoreworks draws
 D = Frame(m, 494453, 5461518, 33.5); dock(D, 64, -13, 13, 3.4, 15.6, 2.6, 5.)                    # small dock
 D.box(-26, 24, -5, 5, 4.4, 9.4, (120, 126, 130), 'hull', topcol=(134, 100, 84)); D.box(-22, -8, -4, 4, 9.4, 14.4, WHITE, 'sheet', topcol=ROOF); D.box(-22.05, -7.95, -4.05, 4.05, 11.8, 12.8, DARK, 'glass', top=False)
 # ---- the repair hall and its neighbours

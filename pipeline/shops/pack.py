@@ -437,11 +437,11 @@ def build(W, d, r, q, w, i, rng):
 def face_seed(r, q): return r.face(q)['seed']
 def panes(r, q):
     """The painted windows round q -> [(left, right, sill, head)]."""
-    w = windows(r.face(q)); return [] if not w else [(x+w['lo']*w['B'], x+w['hi']*w['B'], lo, hi) for x, lo, hi, ok in zip(w['x'], w['sill'], w['head'], w['ok']) if ok and abs(x+w['B']/2-q) < 8]
+    return [(x+w['lo']*w['B'], x+w['hi']*w['B'], lo, hi) for f in r.faces if (w := windows(f)) for x, lo, hi, ok in zip(w['x'], w['sill'], w['head'], w['ok']) if ok and abs(x+w['B']/2-q) < 8]
 def beside(r, c, w):
     """A front door cuts no window in half: the nearest place clear of all of them and of their painted surrounds (13 cm), if need be with a narrower door; else clear of the glass; else one that hides a whole window. -> (place, width)"""
     glass = panes(r, c); near = c+np.array(sorted(np.arange(-2.6, 2.61, .1), key=abs))
-    for gap, w_ in ((.17, w), (.17, 1.), (.06, 1.)):
+    for gap, w_ in ((.17, w), (.17, 1.), (.06, 1.), (.02, .95)):
         for q in near:
             a, b = q-w_/2, q+w_/2
             if any(oa <= a-.06 and b+.06 <= ob for oa, ob in r.open) and all(x1 <= a-gap or x0 >= b+gap for x0, x1, _, _ in glass): return float(q), w_

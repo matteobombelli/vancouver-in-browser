@@ -196,7 +196,10 @@ def vectors(src, margin=60):
     load.src = src
     r = load('osm_roads'); r = r[(pd.to_numeric(r.level, errors='coerce').fillna(0) == 0) & ~flag(r, 'is_tunnel') & ~flag(r, 'is_bridge') & ~flag(r, 'is_indoor') & (r.length > .05)].copy()
     r = r[~r['class'].eq('unknown').to_numpy() | unmapped(r, load)].copy(); r.loc[r['class'].eq('unknown'), 'class'] = 'service'
-    r = more(r, load); r.geometry = [curve(g) for g in r.geometry]; return load, classify(r, load)
+    r = more(r, load); r.geometry = [curve(g) for g in r.geometry]; r = classify(r, load)
+    if (WORK/'vec/ubc_hard.parquet').exists():       # a street of the map that UBC has as a court for people on foot
+        u = load('ubc_hard'); court = minus(U(u.geometry[u.kind.eq('Pedestrian')].values), U(u.geometry[u.kind.isin(['Road', 'Driveway'])].values)); k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, court) > .6); r.loc[k, 'kind'] = 'plaza'; r.loc[k, 'half'] = 2.
+    return load, r
 
 def parcels(load):
     """Lots of the City, and of the other towns where the City has none."""
@@ -314,7 +317,7 @@ def ways(load, r):
     # a lot, by its map, may take the edge of a road but never its middle: only a building does that
     core = minus(U(np.concatenate([shapely.buffer(np.array([l.g for l in lines], object), 2.6, quad_segs=2), shapely.buffer(g[K('lane')], 2.2, quad_segs=2)])), U(shapely.buffer(fp.geometry.values, .3, join_style='mitre')))
     closed_lots = minus(U(lots[~through]), core); all_lots = U(lots); J = junctions(lines)
-    walks, rides = g[K('sidewalk')], g[K('bike', 'path')]; E = widths(src, lines, J, lots[~through], walks, rides, [l.one for l in lines]); S = survey(load); fit(lines, S.road)
+    walks, rides = g[K('sidewalk')], g[K('bike', 'path')]; E = widths(src, lines, J, lots[~through], walks, rides, [l.one for l in lines]); S = survey(load); fit(lines, U([S.road, S.service]))
     at = lambda l, v: lambda d: np.interp(d, l.s, v)
     body = np.array([U([ribbon(l, at(l, -l.right), at(l, l.left)), l.g.buffer(float(min(l.left.min(), l.right.min()))*.96, quad_segs=4)]) for l in lines], object)
     road = U([minus(U(body), closed_lots) if len(lines) else shapely.Polygon(), S.road])

@@ -162,10 +162,11 @@ def patches(t, kept):
     return out
 
 def samples(d, n):
-    """An n x n grid over every piece's drawn footprint: (pieces, n*n, 2) points and their offsets from the centre."""
+    """An n x n grid over every piece's drawn footprint: (pieces, n*n, 2) points and their offsets from the centre. The outer 4 cm are
+    left out: a drain lies 1.5 cm from the kerb, and within 3 cm of it the surface asked for is the sidewalk's slab, not the gutter."""
     u = np.linspace(-.5, .5, n); U_, V = (a.ravel() for a in np.meshgrid(u, u))
     a = np.radians([i['heading'] for i in d]); f = np.c_[np.sin(a), np.cos(a)]; r = np.c_[f[:, 1], -f[:, 0]]
-    wl = np.array([[i['w'], i['l']] for i in d]); rnd = np.isin([i['kind'] for i in d], ['manhole', 'valve'])
+    wl = np.array([[i['w'], i['l']] for i in d])-.08; rnd = np.isin([i['kind'] for i in d], ['manhole', 'valve'])
     U_ = np.tile(U_, (len(d), 1)); V = np.tile(V, (len(d), 1))
     k = np.where(rnd[:, None], .5/np.maximum(np.hypot(U_, V), .5), 1.); U_ *= k; V *= k       # round pieces: pull the corners in
     off = r[:, None]*(U_*wl[:, :1])[..., None]+f[:, None]*(V*wl[:, 1:])[..., None]

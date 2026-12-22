@@ -51,11 +51,11 @@ const aisles: Trade = function* (p) {
   if (k === 'pharmacy' && D > 5) { const w = Math.min(W - .1, 5), x = W / 2; p.keep(0, D - 2.1, W, D); p.keep(x - w / 2, D - 3, x + w / 2, D - 2); m.at(x, D - 1.75); F.counter(m, w, { top: 0xe6e4de, topMat: MAT.gloss, face: 0xeceae4, faceMat: MAT.paint, h: 1.1 }); F.till(m, 0, 1.1); if (H > 2.7) { m.cube(0, 2.2, 0, w, .4, .1, col, MAT.gloss, ''); m.text(words.PRESCRIPTIONS, 0, 2.28, .052, .24, col, w * .8) } m.at(x, D - .25); F.shelves(m, r, w, 2.1, .36, 6, steelRack, 'pills') }
   else if (W > 4 && k !== 'electronics') backDoor(p, 'STAFF ONLY')
   if (food || k === 'liquor') { const w = Math.floor((W - .3) / .72) * .72; if (w > .7 && p.free(W / 2, D - .45, w, .8) || w > 2) { const w1 = p.free(W / 2, D - .45, w, .8) ? w : w - 1.44; p.wall('B', W / 2, w1, .8, () => F.fridge(m, r, w1, k === 'liquor' ? ['cans', 'bottles', 'wine'] : ['bottles', 'cans', 'packs', 'jars'], pick(r, [0x2a2c2f, 0xe4e4e0]), words[k === 'liquor' ? 'LOCAL' : pick(r, ['DAIRY', 'DRINKS', 'FROZEN'])])) } p.keep(0, D - 1.7, W, D - .82) }
-  else if (k !== 'electronics' && k !== 'pharmacy') p.line('B', ...p.stretch('B', .42), 1, .42, w => F.shelves(m, r, w, 2.1, .4, 5, rk, goods)); yield
+  else if (k !== 'electronics' && k !== 'pharmacy') yield* p.line('B', ...p.stretch('B', .42), 1, .42, w => F.shelves(m, r, w, 2.1, .4, 5, rk, goods)); yield
   if (food) { const [a, b] = p.stretch(p.far, .75), w = Math.min(b - a - .2, 3); if (w > 1.2) { p.wall(p.far, a + w / 2 + .1, w, .75, () => F.produce(m, r, w, 0x8a6a45)); if (H > 2.4) p.hang(p.far, a + w / 2 + .1, () => m.text(words.PRODUCE, 0, 1.75, .03, .3, l.wall)) } } yield
   for (const side of ['L', 'R'] as const) for (let again = 0; again < 2; again++) {
     const [a, b] = p.stretch(side, .45); if (b - a < .9) break
-    p.line(side, a + .02, b - .02, (b - a - .04) / Math.max(1, Math.round(b - a)), .42, w => k === 'hardware' && r() < .4 ? F.pegboard(m, r, w - .02, 1.7, .5) : F.shelves(m, r, w, 2.1, .4, k === 'books' ? 6 : 5, rk, goods))
+    yield* p.line(side, a + .02, b - .02, (b - a - .04) / Math.max(1, Math.round(b - a)), .42, w => k === 'hardware' && r() < .4 ? F.pegboard(m, r, w - .02, 1.7, .5) : F.shelves(m, r, w, 2.1, .4, k === 'books' ? 6 : 5, rk, goods))
     if (signs.length && H > 2.6) for (let s = a + .8; s < b - .4; s += 2) p.hang(side, s, () => { m.cube(0, 2.18, .2, .9, .2, .03, col); m.text(words[pick(r, signs)], 0, 2.2, .217, .15, col, .8) }); yield
   }
   if (k === 'electronics' || k === 'cannabis') { // low tables with things to try
@@ -77,7 +77,7 @@ const boutique: Trade = function* (p) {
     for (let i = 0; i < n; i++) { const x = x0 - w / 2 + (i + .5) * w / n, y = (r() - .5) * .6; m.at(x, T + .52, y, .14); if (clothes) { r() < .75 ? F.mannequin(m, r, pick(r, [0xf0ece4, 0x2a2b2d, 0xc9b49a])) : F.plant(m, r, .9, 0xe4e0d6); continue }
       const h = pick(r, [.4, .7, 1]); m.cube(0, 0, 0, .4, h, .4, pick(r, [WHITE, l.wood, l.accent])); m.at(x, T + .52, y, .14 + h); m.small(() => { if (shoes) { const c = pick(r, [0x1b1b1d, 0x9a6b40, 0xf1efe8, 0xc8102e]); for (const q of [-.08, .08]) F.shoe(m, q, 0, 0, c) } else m.lathe(0, 0, 0, [[.06, 0], [.1, .12], [.04, .3], [.05, .34]], 12, pick(r, [0x2f5d6b, 0xc98b6a, 0xe4ddc9]), MAT.gloss) }) } }) } yield
   for (const side of ['L', 'R'] as const) for (let turn = 0; turn < 2; turn++) { const [a, b] = p.stretch(side, .55); if (b - a < 1) break
-    p.line(side, a + .03, b - .03, (b - a - .06) / Math.max(1, Math.round((b - a) / 1.5)), .5, (w, i) => { w -= .08
+    yield* p.line(side, a + .03, b - .03, (b - a - .06) / Math.max(1, Math.round((b - a) / 1.5)), .5, (w, i) => { w -= .08
       if (clothes && i % 3 === 2) F.shelves(m, r, w, 2, .4, 5, rk, 'folded')
       else if (clothes) { m.panel(0, 0, -.245, w, 2.2, mix(l.wall, l.accent, .25), MAT.paint); F.rail(m, r, w, l.metal, 1.6, true); for (const q of [-w / 2 + .1, w / 2 - .1]) m.bar([q, 1.6, -.24], [q, 1.6, 0], .025, l.metal); m.box(-w / 2, w / 2, 1.85, 1.88, -.24, .1, l.wood, MAT.wood); F.stock(m, r, -w / 2 + .05, w / 2 - .05, 1.88, .08, .3, .25, r() < .5 ? 'folded' : 'shoes', .7) }
       else if (k === 'optician') { m.panel(0, .9, -.24, w, 1.3, WHITE, MAT.gloss); m.param = 50; m.box(-w / 2, w / 2, 2.2, 2.23, -.24, -.1, 0xfff4e4, MAT.lamp); m.param = 128; for (let y = 1; y < 2.1; y += .2) { m.box(-w / 2 + .05, w / 2 - .05, y, y + .008, -.24, -.1, 0xdfe6e8, MAT.gloss, 'k'); m.small(() => { for (let x = -w / 2 + .15; x < w / 2 - .1; x += .19) { const c = pick(r, [BLACK, 0x6b4a2a, 0x7a8f9a, BRASS, 0x7a2f3a]); for (const q of [-.035, .035]) F.ring(m, x + q, y + .035, -.1, .03, .023, c, MAT.gloss) } }) } m.box(-w / 2, w / 2, 0, .85, -.24, .15, l.wood, MAT.wood); m.block(w, .45, 1) }
@@ -135,7 +135,7 @@ const gym: Trade = function* (p) {
 }
 const laundry: Trade = function* (p) {
   const { m, r, l, W, D, words } = p; p.way(Math.min(Math.max(p.door.c, .8), W - .8), D - 1.2, 1.35)
-  for (const side of ['L', 'R'] as const) { const [a, b] = p.stretch(side, .75), dry = side === p.far; p.line(side, a, b, .72, .72, () => { F.washer(m, 0xdfe0dd); if (dry) F.washer(m, 0xe4e4e0, .97) }); if (b - a > 1.5 && p.H > 2.5) p.hang(side, (a + b) / 2, () => m.text(words[dry ? 'DRY' : 'WASH'], 0, dry ? 2.1 : 1.5, .02, .3, l.wall)); yield }
+  for (const side of ['L', 'R'] as const) { const [a, b] = p.stretch(side, .75), dry = side === p.far; yield* p.line(side, a, b, .72, .72, () => { F.washer(m, 0xdfe0dd); if (dry) F.washer(m, 0xe4e4e0, .97) }); if (b - a > 1.5 && p.H > 2.5) p.hang(side, (a + b) / 2, () => m.text(words[dry ? 'DRY' : 'WASH'], 0, dry ? 2.1 : 1.5, .02, .3, l.wall)); yield }
   for (let d = 2.4; d < D - 1; d += .4) for (let x = 1.5; x < W - 1.4; x += .3) p.put(x, d, Q, 1.7, .8, () => { F.table(m, 1.7, .8, 1, 0xe4e2da, MAT.gloss, BLACK, .88); m.block(1.7, .8, .88); m.small(() => { for (let i = 0; i < 4; i++) m.soft(-.5, .88 + i * .05, 0, .34, .05, .3, .02, pick(r, [0xf0eee8, 0x53647a, 0xc7a9a0, 0x8a8f7a])); m.box(.2, .7, .88, 1.12, -.2, .2, 0x9fc0d0, MAT.gloss) }) }, .75)
   const [a, b] = p.stretch('F', .5), w = Math.min(1.8, b - a); if (w > 1.2) p.put((a + b) / 2, T + .3, Math.PI, w, .5, () => F.bench(m, w, l.wood)); backDoor(p, 'STAFF ONLY'); p.hang('B', W / 2, () => F.menuBoard(m, [words['#hours']], 1.4, .03, .5, STEEL, 0xf1efe8))
 }
@@ -169,7 +169,7 @@ const lobby: Trade = function* (p) {
   if (flats) { const [a, b] = p.stretch(p.near, .5); if (b - a > .6 && r() < .6) p.wall(p.near, a + .3, .5, .45, () => F.cartons(m, r)) } if (!hotel && D > 4 && W > 3.4) backDoor(p, 'EXIT', true)
 }
 const library: Trade = function* (p) {
-  const { m, r, l, W, D, words } = p; p.way(W / 2, D - 1.2, 1.35); p.put(W / 2 + (p.right ? -1.7 : 1.7), 2.4, 0, 1.8, 1.4, () => { F.reception(m, 1.7, face(p), words.WELCOME); m.block(1.7, 1.2, 1.1) }); for (const side of ['L', 'R', 'B'] as const) { const [a, b] = p.stretch(side, .4); if (b - a > 1) p.line(side, a + .03, b - .03, 1, .38, w => F.shelves(m, r, w, 2.05, .36, 6, rack(p), 'books')); yield }
+  const { m, r, l, W, D, words } = p; p.way(W / 2, D - 1.2, 1.35); p.put(W / 2 + (p.right ? -1.7 : 1.7), 2.4, 0, 1.8, 1.4, () => { F.reception(m, 1.7, face(p), words.WELCOME); m.block(1.7, 1.2, 1.1) }); for (const side of ['L', 'R', 'B'] as const) { const [a, b] = p.stretch(side, .4); if (b - a > 1) yield* p.line(side, a + .03, b - .03, 1, .38, w => F.shelves(m, r, w, 2.05, .36, 6, rack(p), 'books')); yield }
   for (let d = 4.6; d < D - 1.6; d += .3) for (const x of [W / 2 - 1.7, W / 2 + 1.7]) if (r() < .5) { if (p.free(x, d, 1.6, .86, .8)) { p.keep(x - .8, d - .43, x + .8, d + .43); F.gondola(m, r, x, d, 0, 1.6, rack(p), 'books', 1.4); yield } } else set(p, x, d, 4, false, '', 1, [l.wood, MAT.wood]); plants(p, 2)
 }
 const worship: Trade = function* (p) {
@@ -208,7 +208,7 @@ const vacant: Trade = function* (p) {
   const [a, b] = p.stretch(p.far, .6); if (b - a > 1) p.wall(p.far, (a + b) / 2, .7, .6, () => { for (const s of [-1, 1]) { m.bar([s * .22, 0, .25], [s * .15, 1.8, 0], .04, 0xd09a2e); m.bar([s * .22, 0, -.28], [s * .15, 1.8, 0], .03, 0xd09a2e) } for (let i = 1; i < 6; i++) m.cube(0, i * .29, .25 - i * .04, .42 - i * .02, .03, .08, 0xb9bdc0, MAT.metal); m.block(.5, .6, 1.8) }); backDoor(p, 'STAFF ONLY')
 }
 const garage: Trade = function* (p) {
-  const { m, r, W, D, l } = p; p.way(W / 2, D - 1.2); for (const side of ['L', 'R'] as const) { const [a, b] = p.stretch(side, .7); if (b - a > 1.8) p.line(side, a + .1, b - .1, 1.6, .65, w => { m.soft(0, .85, 0, w, .06, .65, .01, l.wood, MAT.wood); m.box(-w / 2 + .03, w / 2 - .03, 0, .85, -.3, .28, pick(r, [0xb3231b, 0x1f5aa6, 0x3a3c3f]), MAT.metal); m.small(() => { for (let y = .15; y < .8; y += .22) m.box(-w / 2 + .08, w / 2 - .08, y, y + .015, .28, .3, CHROME, MAT.metal, 'k') }); m.block(w, .65, .9) }); if (b - a > 1.8) p.hang(side, (a + b) / 2, () => F.pegboard(m, r, Math.min(2.4, b - a - .3), .9, 1.15)); yield }
+  const { m, r, W, D, l } = p; p.way(W / 2, D - 1.2); for (const side of ['L', 'R'] as const) { const [a, b] = p.stretch(side, .7); if (b - a > 1.8) yield* p.line(side, a + .1, b - .1, 1.6, .65, w => { m.soft(0, .85, 0, w, .06, .65, .01, l.wood, MAT.wood); m.box(-w / 2 + .03, w / 2 - .03, 0, .85, -.3, .28, pick(r, [0xb3231b, 0x1f5aa6, 0x3a3c3f]), MAT.metal); m.small(() => { for (let y = .15; y < .8; y += .22) m.box(-w / 2 + .08, w / 2 - .08, y, y + .015, .28, .3, CHROME, MAT.metal, 'k') }); m.block(w, .65, .9) }); if (b - a > 1.8) p.hang(side, (a + b) / 2, () => F.pegboard(m, r, Math.min(2.4, b - a - .3), .9, 1.15)); yield }
   for (let i = 0; i < 4; i++) p.wall('B', .6 + i * .75, .68, .68, () => { for (let q = 0; q < 3; q++) m.lathe(0, 0, q * .21, [[.2, 0], [.31, .02], [.33, .1], [.31, .18], [.2, .2]], 14, 0x1f2022, MAT.fabric, false); m.block(.66, .66, .65) }); backDoor(p, 'STAFF ONLY')
 }
 /** Tall lobby walls get panels: battens and rails, or upright slats of wood between them. */

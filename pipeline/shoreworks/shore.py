@@ -131,6 +131,25 @@ def floats(src):
     stats = dict(lines_seen_m=round(seen), median_width=round(float(np.median(ws)), 2) if ws else None, median_offset=round(float(np.median(np.abs(offs))), 2) if offs else None, patches_added=len(added), patch_m2=round(sum(p.area for p, _ in added)))
     return out, stats
 
+def gantries(src):
+    """Steel arches with lane signals over a two-way trunk road (the Stanley Park Causeway), as the scan shows them: a thin line of returns right across the road, 5-8 m up, with clear air
+    before and behind it. -> [(point, unit vector across, height of the beam above sea, half the span)]"""
+    from pipeline.common.ground import bare
+    e0, n0 = parse(src); r = vec('osm_roads', src); no = lambda c: ~r[c].astype(str).eq('True'); r = r[r['class'].eq('trunk') & r.oneway.astype(str).isin(['0', '0.0']) & no('is_bridge') & no('is_tunnel') & no('is_link')]; out = []
+    if not len(r): return out
+    x, y, z, c = scan(src); H = bare(src); box = shapely.box(0, 0, SRC, SRC); merged = shapely.line_merge(shapely.union_all(r.geometry.values)); lines = shapely.get_parts(shapely.intersection(shapely.get_parts(merged), box))
+    for l in lines:
+        if l.geom_type != 'LineString' or l.length < 40: continue
+        b = l.buffer(7, cap_style='flat'); shapely.prepare(b); w, s, e, n = b.bounds; m = (x > w) & (x < e) & (y > s) & (y < n); m[m] = shapely.contains_xy(b, x[m], y[m]); h = z[m]-H(x[m]+e0, y[m]+n0); q = (h > 4.8) & (h < 8); X, Y, h = x[m][q], y[m][q], h[q]
+        if not len(X): continue
+        p = lambda d: shapely.get_coordinates(shapely.line_interpolate_point(l, np.clip(d, 0, l.length))); d = shapely.line_locate_point(l, shapely.points(X, Y)); t = p(d+2)-p(d-2); t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; o = p(d); u = (Y-o[:, 1])*t[:, 0]-(X-o[:, 0])*t[:, 1]
+        k = int(l.length)+1; wide = (np.histogram2d(d, u, (np.arange(k+1), np.arange(-5, 5.1)))[0] > 0).sum(1)
+        for i in range(6, k-6):
+            if wide[i] >= 6 and wide[i] == wide[i-1:i+2].max() and max(wide[i-6:i-2].max(), wide[i+3:i+7].max()) <= 1:
+                a = np.abs(d-i-.5) < 1.6; c0 = p(np.array([i+.5]))[0]; v = p(np.array([i+2.5]))[0]-p(np.array([i-1.5]))[0]; v /= np.hypot(*v); high = np.median(h[a]); a &= np.abs(h-high) < 1.2
+                if all(np.hypot(*(c0-g[0])) > 12 for g in out): out.append((c0, np.array([-v[1], v[0]]), float(high+H(*(c0+[e0, n0])[:, None])[0]), float(np.clip(np.percentile(np.abs(u[a]), 98)+.8, 5.4, 7.5))))
+    return out
+
 def at(A, p): return nd.map_coordinates(A, [p[:, 1], p[:, 0]], order=1, mode='nearest')
 
 def walls(G, water, level, under=None):

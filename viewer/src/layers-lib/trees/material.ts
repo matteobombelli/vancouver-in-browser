@@ -93,7 +93,7 @@ void treeVertex(out vec3 P, out vec3 N) {
   P = c + e * min(r * .5, h * .3) + right * position.x * W + up * position.y * H; N = e;
   vCard = vec4(position.xy, cb, level); vRight = right; vUp = up; vToEye = e; vHalf = vec3(W, H, h); vWood = k3.rgb;
   float t = .3 + .5 * ra; vTint = mix(k0.rgb, k1.rgb, t) * own; vTurned = turning > 0. ? k2.rgb : vTint; vLit = vec4(thick, turning, 0., 0.);
-  treePush = max(r * 1.5, .3 * h);
+  // (its shadow is looked up pixel by pixel, on the round crown: see SHADOW)
 #else
   vTree = vec4(rc, 0., 1., conifer);
   // from one level to the next spray by spray: they shrink away in one model and grow in the other. The card is there before the simple tree goes.
@@ -194,7 +194,7 @@ float leafEdge(float a, vec2 uv, float size) {
 // leaves without a highlight or a mirror: a third of the price. The sun comes round the edge of a bunch, and through the leaves.
 const LIGHT = /* glsl */`
 #include <lights_physical_pars_fragment>
-float gSun = 1., gAo = 1., gLeaf = 0.;
+float gSun = 1., gAo = 1., gLeaf = 0.; vec3 gPush = vec3(0.); // from the card to where the light enters the crown
 void leafSun(const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight r) {
   float nl = dot(n, l.direction), front = mix(saturate(nl), saturate((nl + .4) / 1.4), gLeaf), into = pow(saturate(-dot(v, l.direction)), 4.);
   vec3 through = gLeaf * vec3(.8, 1.1, .3) * (.18 + .4 * into) * saturate(-nl); // only on the side away from the sun
@@ -225,7 +225,7 @@ vec3 treeN;
   vec3 leafy = mix(vTint, vTurned, vLit.y) * lum * (.82 + .36 * wave); diffuseColor.rgb = mix(vWood * shot.r * 3.3, leafy, gLeaf);
   float tallness = vHalf.z, cb = vCard.z; vec3 R = vec3(vHalf.x * .79, (1. - cb) * tallness * .53, vHalf.x * .79), p = vRight * cq.x * vHalf.x + vUp * cq.y * vHalf.y; p.y -= (cb * .5 - .03) * tallness;
   float up = saturate(.5 + .5 * p.y / R.y), end; R.xz *= mix(1., mix(1.3, .4, up), vTree.w); p += vToEye * toEye * R.x * .7;
-  gSun = mix(.6, exp(-sunPath(p * .97, R, uSunDir, end) * vLit.x), gLeaf); gAo = mix(.55, 1., up) * mix(.7, 1., gLeaf);
+  gSun = mix(.6, exp(-sunPath(p * .97, R, uSunDir, end) * vLit.x), gLeaf); gPush = vToEye * toEye * R.x * .7 + uSunDir * (end + .6); gAo = mix(.55, 1., up) * mix(.7, 1., gLeaf);
   diffuseColor.a = edge;
 #else
   gLeaf = step(.5, vLit.z); gAo = mix(.3, 1.05, vLit.x); treeN = vNormal;
@@ -256,6 +256,32 @@ const NORMAL = /* glsl */`
 #endif
   vec3 nonPerturbedNormal = normal;
 `
+// A neighbour's shadow falls on the round crown, not on the flat card: where the sun runs along the card, every fleck of it would be drawn out into a stripe.
+const SHADOW_PARS = /* glsl */`
+#include <shadowmap_pars_fragment>
+#if LEVEL == 2 && defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
+#if NUM_DIR_LIGHT_SHADOWS > 1 && defined(SHADOWMAP_TYPE_PCF)
+/** sunShadow() of core/day.ts in four broad looks: enough beyond 130 m, and less than half the price in a forest. */
+float cardShadow(vec3 a, float facing) {
+  vec2 q = abs(a.xy - .5); float w = 1. - smoothstep(.44, .495, max(q.x, q.y)), s = 1.;
+  if (w < 1.) { vec3 b = (uDayFar * vec4(a, 1.)).xyz; vec2 e = abs(b.xy - .5); float in_ = 1. - smoothstep(.46, .5, max(e.x, e.y)); if (in_ > 0.) s = mix(1., LOOK4(1, b.xy, uDayPenumbra.w, b.z) * .25, in_); }
+  if (w > 0.) s = mix(s, LOOK4(0, a.xy, uDayPenumbra.y, a.z) * .25, w);
+  return s;
+}
+#endif
+#endif
+`
+const SHADOW = /* glsl */`
+#if LEVEL == 2 && defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+  vec4 treeCoord[1]; treeCoord[0] = vDirectionalShadowCoord[0]; treeCoord[0].xyz += mat3(directionalShadowMatrix[0]) * gPush;
+  #define vDirectionalShadowCoord treeCoord
+#if NUM_DIR_LIGHT_SHADOWS > 1 && defined(SHADOWMAP_TYPE_PCF)
+  #define sunShadow cardShadow
+#endif
+#endif
+#include <lights_fragment_begin>
+`
 // leaves take less of a street lamp than the ground does, and greyer (share() has added the full amount)
 const LAMP = /* glsl */`
 #include <emissivemap_fragment>
@@ -282,10 +308,12 @@ export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy =
       return
     }
     s.fragmentShader = FRAG_PARS + s.fragmentShader
+      .replace('#include <shadowmap_pars_fragment>', SHADOW_PARS)
       .replace('#include <lights_physical_pars_fragment>', LIGHT)
       .replace('#include <color_fragment>', COLOUR)
       .replace('#include <normal_fragment_begin>', NORMAL)
       .replace('#include <emissivemap_fragment>', LAMP)
+      .replace('#include <lights_fragment_begin>', SHADOW)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectDiffuse *= gAo;')
   }
   m.customProgramCacheKey = () => `trees ${level} ${clump} ${twiggy}`

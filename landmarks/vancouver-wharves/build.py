@@ -13,7 +13,7 @@ for i in range(H):
     for j in range(W):
         e, n = e0+j*S, n0+i*S; g = ground(e, n); q = p.z[(abs(p.x-e) < 2.6) & (abs(p.y-n) < 2.6) & (p.z < 27) & (p.z > g+.3)]; Z[i, j] = max(g-.6, np.percentile(q, 45) if len(q) > 25 else g-.6)
 from scipy import ndimage as nd
-Z = np.maximum(nd.gaussian_filter(Z, .55), 0); G = np.array([[ground(e0+j*S, n0+i*S) for j in range(W)] for i in range(H)]); up = Z-G; up = np.where(up < 2, 2*(up-1), up); up[0] = up[-1] = -.6; up[:, 0] = up[:, -1] = -.6; Z = G+np.maximum(up, -.6)      # the foot runs into the ground, no cut edge
+Z = np.maximum(nd.gaussian_filter(Z, .55), 0); G = np.array([[ground(e0+j*S, n0+i*S) for j in range(W)] for i in range(H)]); up = Z-G; up = np.where(up < 2, 2*(up-1), up); up[G < 2.2] = -.6; up[0] = up[-1] = -.6; up[:, 0] = up[:, -1] = -.6; Z = G+np.maximum(up, -.6)      # the foot runs into the ground, no cut edge
 X = lambda i, j: (e0+j*S, n0+i*S, Z[i, j]); rng = np.random.default_rng(1)
 for i in range(H-1):
     for j in range(W-1):

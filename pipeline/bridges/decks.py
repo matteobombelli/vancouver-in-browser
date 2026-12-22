@@ -62,10 +62,10 @@ def modes(z):
         m = z[i:i+n[i]]; out.append((float(np.median(m)), int(n[i]))); z = z[(z < m[0]-.4) | (z > m[-1]+.4)]
     return out
 
-def viterbi(C, d, floor, slope=.12, stiff=6., slack=.15):
+def viterbi(C, d, floor, slope=.12, stiff=6., slack=.15, bare=1.4):
     """Cheapest smooth path through the per-node candidate heights; steeper than `slope` costs `stiff` a metre."""
     states = [np.array([m for m, c in cs if m > g-.6] + [g]) for cs, g in zip(C, floor)]
-    unary = [np.r_[[1-min(c, 15)/15 for m, c in cs if m > g-.6], 1.4] for cs, g in zip(C, floor)]
+    unary = [np.r_[[1-min(c, 15)/15 for m, c in cs if m > g-.6], bare] for cs, g in zip(C, floor)]
     cost, back = unary[0], []
     for k in range(1, len(C)):
         dz = np.abs(states[k][None, :]-states[k-1][:, None]); ds = d[k]-d[k-1]; T = cost[:, None]+dz*.6+stiff*np.maximum(dz-slope*ds-slack, 0)
@@ -75,15 +75,17 @@ def viterbi(C, d, floor, slope=.12, stiff=6., slack=.15):
     path = path[::-1]; return np.array([s[j] for s, j in zip(states, path)]), np.array([j < len(s)-1 for s, j in zip(states, path)])
 
 def track_height(C, d, p, gz):
-    """The same for a guideway: it climbs 7 % at most, so station roofs and trains are not taken for it; where nothing was scanned (beyond the margin, under a roof) it goes straight on."""
-    k = np.flatnonzero(((p > -MARGIN+3) & (p < SRC+MARGIN-3)).all(1))
-    if len(k) < 3: return gz.copy(), np.zeros(len(d), bool)
-    C = [C[i] for i in k]; have = np.array([bool(c) for c in C])
-    if have.any():
-        v = np.interp(d[k], d[k][have], [max(c, key=lambda q: q[1])[0] for c in C if c]); long = median_filter(v, min(2*int(110/max(d[1]-d[0], .1))+1, len(v)), mode='nearest')
-        C = [[q for q in c if abs(q[0]-l) < 2.5] for c, l in zip(C, long)]
-        C = [(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(C, long)]
-    z, seen = viterbi(C, d[k], gz[k], .06, 25., .03); out = np.interp(d, d[k], z); s = np.zeros(len(d), bool); s[k] = seen & have; return out, s
+    """The same for a guideway: it climbs 6 % at most, so station roofs and trains are not taken for it, nor the street below; where nothing was scanned (beyond the margin, under a roof) it goes straight on."""
+    k = np.flatnonzero(((p > -MARGIN+3) & (p < SRC+MARGIN-3)).all(1)); z, s = np.full(len(d), np.nan), np.zeros(len(d), bool)
+    for r in np.split(k, np.flatnonzero(np.diff(k) > 1)+1):                         # a line that leaves the tile and comes back is two lines
+        if len(r) < 3: continue
+        c_ = [C[i] for i in r]; up = [[q for q in c if q[0] > g+1.2 and q[1] >= 5] or c for c, g in zip(c_, gz[r])]; have = np.array([bool(c) for c in c_])
+        if not have.any(): continue
+        v = np.interp(d[r], d[r][have], [max(c, key=lambda q: q[1])[0] for c in up if c]); long = median_filter(v, min(2*int(110/max(d[1]-d[0], .1))+1, len(v)), mode='nearest')
+        near = [[q for q in c if abs(q[0]-l) < 3.5] for c, l in zip(up, long)]
+        z[r], seen = viterbi([(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(near, long)], d[r], gz[r], .06, 25., .03, 2.6); s[r] = seen & have
+    ok = np.isfinite(z)
+    return (np.interp(d, d[ok], z[ok]), s) if ok.any() else (gz.copy(), s)
 
 def smooth(z, w, pins, lam=60.):
     """Least squares on (data, curvature), Huber weights; pins = {node: height} held exactly."""

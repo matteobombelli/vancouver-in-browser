@@ -34,7 +34,7 @@ export class Plan {
   /** On a wall itself, above or behind what stands there. */
   hang(side: Side, s: number, make: () => void, w = 0) { if (w) { const [x, d] = this.spot(side, s, .03, 0), a = side === 'L' || side === 'R'; this.keep(x - (a ? .015 : w / 2), d - (a ? w / 2 : .015), x + (a ? .015 : w / 2), d + (a ? w / 2 : .015)) }  this.m.at(...this.spot(side, s, 0, side === 'F' ? 0 : .002)); make() }
   /** Fills a wall from a to b with pieces about w wide. */
-  line(side: Side, a: number, b: number, w: number, dp: number, make: (w: number, i: number) => void) { const n = Math.floor((b - a + .01) / w); if (n < 1) return; const s = Math.min((b - a) / n, w * 1.25); for (let i = 0; i < n; i++) this.wall(side, a + (b - a) / n * (i + .5), s - .002, dp, () => make(s - .002, i)) }
+  *line(side: Side, a: number, b: number, w: number, dp: number, make: (w: number, i: number) => void) { const n = Math.floor((b - a + .01) / w); if (n < 1) return; const s = Math.min((b - a) / n, w * 1.25); for (let i = 0; i < n; i++) { this.wall(side, a + (b - a) / n * (i + .5), s - .002, dp, () => make(s - .002, i)); yield } }
   /** The longest free stretch of a wall for things dp deep. */
   stretch(side: Side, dp: number, off = .02): [number, number] {
     const flank = side === 'L' || side === 'R', end = flank ? this.D : this.W; let best: [number, number] = [0, 0], a = -1

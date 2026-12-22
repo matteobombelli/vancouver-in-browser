@@ -5,12 +5,12 @@ from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.terrain.pack import dtm, shore
-from pipeline.shoreworks.shore import openwater, decks, floats, walls, scan, raster, parts, trace, at, vec, terrace
+from pipeline.shoreworks.shore import openwater, decks, floats, walls, scan, raster, parts, trace, at, vec, terrace, gantries
 from pipeline.water.mask import masks
 def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
 CONCRETE, FASCIA, UNDER, PILE = rgb(166, 162, 152), rgb(128, 124, 115), rgb(48, 46, 42), rgb(62, 52, 42)
 TIMBER, TIMBER_SIDE, WALL, CAP = rgb(150, 132, 108), rgb(84, 72, 58), rgb(132, 127, 116), rgb(170, 166, 156)
-GRANITE = rgb(142, 139, 132); STONE = ['Stanley Park']      # whose seawall is laid in cut granite; elsewhere it is cast. The alpha of the vertex colour tells the viewer: 1 stone face, 2 stone coping, 3 cast face, 4 cast coping, 255 plain
+STEEL, BLACK, GO, STOP = rgb(128, 134, 136), rgb(26, 27, 28), rgb(60, 230, 120), rgb(240, 50, 36); GRANITE = rgb(142, 139, 132); STONE = ['Stanley Park']      # whose seawall is laid in cut granite; elsewhere it is cast. The alpha of the vertex colour tells the viewer: 1 stone face, 2 stone coping, 3 cast face, 4 cast coping, 5 a lamp, 255 plain
 LOGS = [rgb(*c) for c in ((122, 98, 74), (104, 82, 62), (138, 114, 88), (90, 74, 60), (126, 112, 96))]
 HULLS = [rgb(235, 236, 232), rgb(200, 204, 206), rgb(150, 156, 162)]
 
@@ -129,6 +129,19 @@ def hull(m, p, u, length, rng):
     box(m, *p, u, pts, .1, .55+L*.045, col, HULLS[1])
     box(m, *p, u, [(-L*.28, -W*.3), (L*.1, -W*.3), (L*.18, 0), (L*.1, W*.3), (-L*.28, W*.3)], .55+L*.045, 1.0+L*.085, HULLS[0])
 
+def arch(m, c, u, z, half, ground):
+    """Two posts, a beam and a lane signal over each of three lanes, front and back: a green arrow over the right-hand lane, a red cross over the other side's, the middle one with the arrow one way."""
+    f = np.array([u[1], -u[0]]); sq = lambda a, b: [(-a, -b), (a, -b), (a, b), (-a, b)]
+    for s in (-1, 1): q = c+s*half*u; box(m, *q, u, sq(.14, .14), ground(*q)-.4, z+.12, STEEL, STEEL)
+    box(m, *c, u, sq(half, .11), z-.16, z+.12, STEEL, STEEL); m.quad(*[(*(c+a*u+b*f), z-.16) for a, b in sq(half, .11)], (0, 0, -1), STEEL)
+    for i in (-1, 0, 1):
+        q = c+3.3*i*u; box(m, *q, u, sq(.42, .1), z-1.05, z-.2, BLACK, BLACK)
+        for s in (-1, 1):
+            n = f*s; right = np.array([-n[1], n[0]]); go = np.dot(u*i, right) > .5 or i == 0 and s > 0; o = q+n*.115; at_ = lambda a, b: (*(o+right*a), z-.62+b); face = (*n, 0)      # seen by those who drive against n
+            if go: m.quad(at_(-.05, .28), at_(.05, .28), at_(.05, -.02), at_(-.05, -.02), face, GO, kind=5); m.tri(at_(-.2, -.02), at_(.2, -.02), at_(0, -.28), face, GO, kind=5)
+            else:
+                for k in (-1, 1): m.quad(at_(-.25*k-.05, .25), at_(-.25*k+.05, .25), at_(.25*k+.05, -.25), at_(.25*k-.05, -.25), face, STOP, kind=5)
+
 def run(src):
     G = dtm(src); S = shore(src); water, _, _, level = masks(src); M = {(i, j): Mesh() for i in range(3) for j in range(3)}
     ground = lambda x, y: float(at(G, np.array([[x, y]]))[0])
@@ -167,6 +180,8 @@ def run(src):
             if not near_deck[i[1], i[0]]: w = np.linalg.norm(face-back, axis=1); m.quad(a, b, (*back[k+1], bz[k+1]), (*back[k], bz[k]), (0, 0, 1), GRANITE if granite else CAP, ((s0, 0), (s1, 0), (s1, w[k+1]), (s0, w[k])), 2 if granite else 4)
         for k, d in ((0, Q[0]-Q[1]), (len(Q)-1, Q[-1]-Q[-2])):      # close the ends
             leaf(M, Q[k]).quad((*face[k], -1.5), (*back[k], -1.5), (*back[k], bz[k]), (*face[k], z[k]), (*d, 0), GRANITE if cut[k] else WALL, ((0, -1.5), (.5, -1.5), (.5, bz[k]), (0, z[k])), 1 if cut[k] else 3)
+    arches = gantries(src)
+    for c, u, z, half in arches: arch(leaf(M, c), c, u, z, half, ground)
     B = boats(src, [p for p, _ in F]); rng = np.random.default_rng(1)
     for p, u, length in B: hull(leaf(M, p), p, u, length, rng)
     tris = 0
@@ -183,5 +198,5 @@ def run(src):
         return tiles.node(lo, hi, 1000, None, kids, 'ADD')
     tiles.publish('shoreworks', src, write)
     print(json.dumps(dict(tris=tris, decks=[(round(p.area), z if z is None else round(z, 2)) for p, z in D], floats=len(F), logs=boom, float_m2=round(sum(p.area for p, _ in F)),
-                          **stats, piles=piles, wall_m=round(float(wall_m)), beside_path_m=round(float(capped)), wall_smooth_err=round(err, 2), boats=len(B))))
+                          **stats, piles=piles, gantries=len(arches), wall_m=round(float(wall_m)), beside_path_m=round(float(capped)), wall_smooth_err=round(err, 2), boats=len(B))))
 if __name__ == '__main__': run(sys.argv[1])

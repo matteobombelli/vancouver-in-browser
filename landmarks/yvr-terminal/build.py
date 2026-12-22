@@ -85,7 +85,7 @@ def facade(m, a, d, n, L, foot, z, low, rng):
             if u < .55: w, h = (2.1, 4.2) if u < .3 else (.6, 2.2); flat(t-w, t+w, g, g+h, DOOR if u < .42 else DARK, 'metal', .06)
             elif u < .8: flat(t-1.4, t+1.4, g+2.2, g+3.3, DARK, 'glass', .05)
     if z > 11.5: flat(0, L, base, base+.35, WHITE, 'metal', .12); m.quad(A(0, base+.35, 0), A(L, base+.35, 0), A(L, base+.35, .12), A(0, base+.35, .12), WHITE, 'metal', (0, 0, 1))
-    if z-band-base > 1.2: curtain(m, a, d, n, 0, L, base+.3, z-band, GLASS, FRAME, 4.8, ((base+z)/2+.5,) if z-base > 6 else ())
+    if z-band-base > 1.2: curtain(m, a, d, n, 0, L, base+.3, z-band, GLASS, FRAME, 6, ((base+z)/2+.5,) if z-base > 6 else ())
     flat(0, L, z-band, z, WHITE, 'metal')
 
 def shell(m, parts, rng):

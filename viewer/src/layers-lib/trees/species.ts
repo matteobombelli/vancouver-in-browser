@@ -61,8 +61,10 @@ export const kindOf = (byte: number) => byte < FIRST ? OLD[byte] ?? 0 : Math.min
 export const FORM_OF = Uint8Array.from(KINDS, q => FORMS.indexOf(q.form))
 /** The table above for the shaders: five texels a kind. */
 export function kindTexture() {
+  // real leaves send back two fifths as much blue as green; with the fifth of the table above every tree was lime
+  const leafy = ([r, g, b]: RGB): RGB => [r + .06 * g, g, Math.max(b, Math.min(b + .19 * g, .4 * g))]
   const d = new Float32Array(KINDS.length * 20)
-  KINDS.forEach((q, i) => d.set([...q.dark, LEAF.indexOf(q.leaf[0]), ...q.light, LEAF.indexOf(q.leaf[1]), ...q.turn, q.odds, ...q.wood, BARK.indexOf(q.bark) + Math.min(q.thick, .99), (TWIG[q.leaf[0]] ?? .5) * (LARGER[i] ?? 1)], i * 20))
+  KINDS.forEach((q, i) => d.set([...leafy(q.dark), LEAF.indexOf(q.leaf[0]), ...leafy(q.light), LEAF.indexOf(q.leaf[1]), ...q.turn, q.odds, ...q.wood, BARK.indexOf(q.bark) + Math.min(q.thick, .99), (TWIG[q.leaf[0]] ?? .5) * (LARGER[i] ?? 1)], i * 20))
   const t = new DataTexture(d, 5, KINDS.length, RGBAFormat, FloatType); t.minFilter = t.magFilter = NearestFilter; t.needsUpdate = true
   return t
 }

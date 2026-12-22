@@ -89,12 +89,13 @@ def fit(poly, others, run, c, need):
     i0, i1 = max(np.searchsorted(q, need[0], 'right')-1, 0), min(np.searchsorted(q, need[1]), n-1)   # the last place left of the door, the first right of it
     glass = [(x0, x1) for f in run['faces'] if (win := run['win'].get(id(f))) for x0, x1, ok in zip(win['x']+win['lo']*win['B'], win['x']+win['hi']*win['B'], win['ok']) if ok]
     cuts = np.array([any(x0+.1 < v < x1-.1 for x0, x1 in glass) for v in q])                          # a party wall that would meet a window
+    cost = .45 if c['kind'] == 'house' else .3
     left = np.minimum.accumulate(reach[:i1+1][::-1])[::-1]; right = np.minimum.accumulate(reach[i0:])
     for i in range(i0+1):
         for j in range(i1, n):
             dep = min(left[i], right[j-i0]); wide = q[j]-q[i]
             if dep < 2.2 or wide < 1.8: continue
-            s = (wide*min(dep, deep*.6)+.15*wide*dep)*(1-.3*cuts[i]-.3*cuts[j])
+            s = (wide*min(dep, deep*.6)+.15*wide*dep)*(1-cost*cuts[i]-cost*cuts[j])
             if best is None or s > best[0]: best = (s, i, j, dep)
     if best is None: return None
     _, i, j, dep = best; rng = np.random.default_rng(c['seed']); dep = min(dep-.05, deep*rng.uniform(.75, 1.), max(rng.uniform(2.2, 2.6)*(q[j]-q[i]), 6.))   # deeper than that is a tunnel: the rest is back of house
@@ -221,7 +222,7 @@ def run(src):
                 if not cut: continue
                 beyond, within = cut[0]; q = out[k]; s = min(beyond, near/2+.01) if near < 1.6 else min(beyond, .3); q[key] = int(np.clip(round(100*s), 0, 255))
                 clear = not q['dkind'] or (q['dx']/100-q['dw']*.01 > within if side < 0 else q['dx']/100+q['dw']*.01 < rr-l-within)
-                if clear and within < .9 and within+s < 1 and q['n'] > 1 and (q['px']/100+q['lo']/250*q['pitch']/100 < .02 if side < 0 else q['px']/100+(q['n']-1+q['hi']/250)*q['pitch']/100 > rr-l-.02):   # a mere slit of glass inside: the pier takes that too
+                if clear and within < .85 and within+s < .9 and q['n'] > 1 and (q['px']/100+q['lo']/250*q['pitch']/100 < .02 if side < 0 else q['px']/100+(q['n']-1+q['hi']/250)*q['pitch']/100 > rr-l-.02):   # a mere slit of glass inside: the pier takes that too
                     q['n'] -= 1
                     if side < 0: q['px'] += q['pitch']; q['y0'] += q['s0']; q['y1'] += q['s1']
     rec = np.array(out, REC) if out else np.zeros(0, REC); names_ = b''.join(blob)

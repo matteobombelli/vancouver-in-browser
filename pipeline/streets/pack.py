@@ -244,7 +244,7 @@ class Walk:
         if len(l): c, i = shapely.get_coordinates(shapely.segmentize(l.geometry.values, 1.), include_z=True, return_index=True); s.tree, s.z, s.half = cKDTree(c[:, :2]), c[:, 2], l.half.to_numpy()[i]
     def __call__(s, xy):
         if s.tree is None or not len(xy): return np.full(len(xy), s.up)
-        d, i = s.tree.query(xy); on = np.clip((s.half[i]+1.6-d)/1., 0, 1); return s.up+on*np.clip(s.z[i]-s.G(xy), 0, 1.5)
+        d, i = s.tree.query(xy); on = np.clip((s.half[i]+1.6-d)/1., 0, 1); return s.up+on*np.clip(s.z[i]-s.G(xy), 0, 5)
 
 def colour(cls, n):
     """Linear colour bytes and the class."""
