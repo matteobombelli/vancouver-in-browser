@@ -1,12 +1,11 @@
-"""Find every tree in a source tile: python -m pipeline.trees.detect 490500_5458500"""
-import sys, json, time, numpy as np, laspy, geopandas as gpd, pandas as pd, rasterio.features as rf
+"""Find every tree in a source tile from the scan. Run through pipeline.trees.build."""
+import numpy as np, laspy, geopandas as gpd, pandas as pd, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
 from skimage.segmentation import watershed
-from pipeline.common.grid import WORK, OUT, SRC, parse, world
+from pipeline.common.grid import WORK, SRC, parse
 
 R, N = 0.5, int(SRC/0.5)
-ORIGIN, SCALE = (-7600, -10, -6800), 0.25
 
 def chm_of(name):
     """Ground, canopy height model (class 5) and the other rasters, row 0 = north."""
@@ -102,23 +101,3 @@ def detect(name):
     t['kind'] = ((t.height > 9) & (((ratio > 4.3) & (t.slope > 2)) | (ratio > 7))).astype('u1')
     t['seed'] = ((t.col.astype('u8')*73856093) ^ (t.row.astype('u8')*19349663) >> np.uint64(3)).astype('u1')
     return t, d
-
-def write(t):
-    wx, wy, wz = world(t.e.to_numpy(), t.n.to_numpy(), t.z.to_numpy())
-    r = np.zeros(len(t), np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('height', 'u1'), ('radius', 'u1'), ('kind', 'u1'), ('seed', 'u1')]))
-    for k, v, o in zip('xyz', (wx, wy, wz), ORIGIN): r[k] = np.clip(np.round((v-o)/SCALE), 0, 65535)
-    r['height'] = np.clip(np.round(t.height/0.5), 0, 255); r['radius'] = np.clip(np.round(t.radius/0.1), 0, 255)
-    r['kind'], r['seed'] = t.kind, t.seed
-    dest = OUT/'trees'; dest.mkdir(parents=True, exist_ok=True); (dest/'trees.bin').write_bytes(r.tobytes())
-    json.dump(dict(file='trees.bin', count=len(r), stride=r.itemsize, origin=ORIGIN, scale=SCALE,
-                   fields=[[k, r.dtype[k].str, r.dtype.fields[k][1]] for k in r.dtype.names],
-                   units=dict(height=0.5, radius=0.1, kind=['broadleaf', 'conifer'])), open(dest/'trees.json', 'w'))
-
-if __name__ == '__main__':
-    start = time.time(); name = sys.argv[1]
-    t, d = detect(name)
-    print('rejected', t.why.value_counts().to_dict())
-    t = t[t.why == 'tree'].drop(columns=['why', 'row', 'col']).reset_index(drop=True)
-    write(t)
-    (WORK/'G12').mkdir(parents=True, exist_ok=True); t.to_parquet(WORK/'G12/trees.parquet')
-    print(f'trees {len(t)} conifer {int(t.kind.sum())} median h {t.height.median():.1f} r {t.radius.median():.1f} in {time.time()-start:.0f}s')
