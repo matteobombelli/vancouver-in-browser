@@ -16,7 +16,7 @@ for src in sys.argv[1:] or sorted(json.loads((OUT/'covers/index.json').read_text
     drains = xy[kind == 'drain']; dist = t.kerb(drains)[0] if len(drains) else np.zeros(0)
     iron = [shape(i['xy'], i['kind'], i['heading'], i['w']-.01, i['l']-.01) for i in L if i['kind'] != 'patch']
     pa = [shape(i['xy'], i['kind'], i['heading'], i['w'], i['l']) for i in L if i['kind'] == 'patch']
-    over = lambda S: int(sum(a < b for a, b in zip(*shapely.STRtree(S).query(S, predicate='intersects'))))
+    over = lambda S: 0 if not len(S) else int(sum(a < b for a, b in zip(*shapely.STRtree(S).query(S, predicate='intersects'))))
     solid = sum(len(t.solid.query(shapely.points(q), predicate="within")) > 0 for q in xy)
     print(src, 'pieces', len(r), 'outside the tile 0', {str(k): int((kind == k).sum()) for k in h['units']['kind']})
     print(f'  drains within 0.3 m of a drawn kerb: {int((dist <= .3).sum())} of {len(drains)} ({(dist <= .3).sum()/max(len(dist), 1):.1%})')

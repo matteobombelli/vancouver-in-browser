@@ -1,12 +1,13 @@
 """Reads the published parts back and checks them against the drawn walls and ground: python -m pipeline.shops.check SRC
 Fails on: a part not fixed to a wall (directly or through its own sign), two owners' signs or doors in one another, a door under or over
 its pavement or steps, steps on the sidewalk or road."""
-import sys, pickle, numpy as np, pandas as pd, shapely
+import sys, json, pickle, numpy as np, pandas as pd, shapely
 from pipeline.common.grid import WORK, ORIGIN, OUT
 from pipeline.common import parts
 from pipeline.shops.pack import World, TAGS, SOLID, BOX, AWNING, TEXT, TEXTLIT, TEXTLAMP, NUMBER, SHOPDOOR, MAIN, DOOR, STEPS, GARAGE, CAFE, col, ALL
 
 def run(src):
+    if src not in json.loads((OUT/'shops/index.json').read_text()).get('tiles', {}): print(src, 'no doors or signs'); return
     rec, head = parts.read('shops', src); meta = np.load(WORK/'C6'/f'{src}.npz'); owner, tag = meta['owner'], np.array(TAGS)[meta['tag']]
     assert len(rec) == len(owner), 'records and owners are from different runs'
     names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); W = World(src); cx, cy, cz = parts.corner(src); row = head['tiles'][src]['row']

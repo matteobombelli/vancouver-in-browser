@@ -32,7 +32,7 @@ def check(src):
     d0 = B[:, :2]-A[:, :2]; d0 /= np.maximum(np.hypot(*d0.T), 1e-9)[:, None]
     pair = c[:-1] & c[1:] & (i[1:] == i[:-1]+1)
     ang = np.degrees(np.arccos(np.clip((d0[:-1]*d0[1:]).sum(1), -1, 1)))[pair]
-    print(f'contact kinks over 25 deg: {int((ang > 25).sum())} (largest {ang.max():.1f})')
+    print(f'contact kinks over 25 deg: {int((ang > 25).sum())} (largest {ang.max(initial=0):.1f})')
     starts = np.r_[0, np.flatnonzero(V['next'] == 0)[:-1]+1]; ends = np.flatnonzero(V['next'] == 0)
     poles = cKDTree(np.r_[F, mapxyz(Q['p'])[:, :2], np.zeros((1, 2))]); edge = shapely.STRtree(shapely.boundary(t.fp))
     def held(p, r): return not inside(p[None])[0] or poles.query(p)[0] < r or len(edge.query(shapely.Point(p), predicate='dwithin', distance=.4)) > 0
