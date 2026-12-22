@@ -14,11 +14,14 @@ def city():
     have = sorted(set(re.findall(r'\d{6}_\d{7}', ' '.join(zipfile.ZipFile(ZIP).namelist()))))
     return [t for t in have if b.intersects(shapely.box(*parse(t), parse(t)[0]+SRC, parse(t)[1]+SRC))]
 
-def split(src):
+def split(src, las=None):
+    """las: a file that is already unpacked (it is deleted afterwards); otherwise the tile comes from the city's zip."""
     if all((DIR/f'{l}.npy').exists() for l in leaves(src)): return 0
-    t = time.time(); DIR.mkdir(parents=True, exist_ok=True); tmp = DIR/f'{src}.{os.getpid()}.las'; z = zipfile.ZipFile(ZIP); total = 0
-    with z.open(next(n for n in z.namelist() if n.endswith(f'{src}.las'))) as a, open(tmp, 'wb') as b:
-        while chunk := a.read(1 << 24): b.write(chunk)
+    t = time.time(); DIR.mkdir(parents=True, exist_ok=True); tmp = las or DIR/f'{src}.{os.getpid()}.las'; total = 0
+    if not las:
+        z = zipfile.ZipFile(ZIP)
+        with z.open(next(n for n in z.namelist() if n.endswith(f'{src}.las'))) as a, open(tmp, 'wb') as b:
+            while chunk := a.read(1 << 24): b.write(chunk)
     e0, n0 = parse(src); got = {l: [] for l in leaves(src)}
     with laspy.open(tmp) as f:
         for p in f.chunk_iterator(6_000_000):

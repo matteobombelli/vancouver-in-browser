@@ -1,5 +1,6 @@
 import type { LayerFactory } from '../core/types'
 import { toWorld } from '../core/types'
+import { walker } from '../core/solid'
 import { GROUPS } from '../layers-lib/hud/destinations'
 import { build } from '../layers-lib/hud/dom'
 import { flight } from '../layers-lib/hud/flight'
@@ -49,6 +50,7 @@ const make: LayerFactory = ctx => {
   }
 
   el.go.addEventListener('click', () => showList(!!el.list.hidden))
+  el.foot.addEventListener('click', () => { walker.toggle?.(); canvas.focus() })
   el.link.addEventListener('click', () => showCredits(!!el.credits.hidden))
   el.close.addEventListener('click', () => { showCredits(false); el.link.focus() })
   // the flying controls listen on window and would swallow Space and the arrows meant for a button or a panel
@@ -83,6 +85,7 @@ const make: LayerFactory = ctx => {
       if (helpLeft && (helpLeft = Math.max(helpLeft - dt, 0)) === 0) help(0)
       if ((wait -= dt) > 0) return
       wait = .25
+      if (el.foot.ariaPressed !== String(walker.on)) el.foot.ariaPressed = String(walker.on)
       const { x, y, z } = cam.position
       ground = ctx.groundAt(x, z) ?? ground
       const height = Math.max(y - ground, 0)

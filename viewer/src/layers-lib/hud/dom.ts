@@ -12,7 +12,9 @@ const CSS = `
 .hud .height{font-size:12px;opacity:.75;font-variant-numeric:tabular-nums}
 .hud .credits-link{position:absolute;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));text-decoration:underline;text-underline-offset:3px;z-index:2}
 .hud .go{position:absolute;right:max(16px,env(safe-area-inset-right));top:max(16px,env(safe-area-inset-top))}
-.hud .time{position:absolute;right:calc(max(16px,env(safe-area-inset-right)) + 80px);top:max(16px,env(safe-area-inset-top));width:min(320px,calc(100% - 112px));height:40px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 12px 0 4px;pointer-events:auto}
+.hud .foot{position:absolute;right:calc(max(16px,env(safe-area-inset-right)) + 80px);top:max(16px,env(safe-area-inset-top))}
+.hud .foot[aria-pressed=true]{background:#e9eef2;color:#111a22;text-shadow:none}
+.hud .time{position:absolute;right:calc(max(16px,env(safe-area-inset-right)) + 156px);top:max(16px,env(safe-area-inset-top));width:min(320px,calc(100% - 188px));height:40px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 12px 0 4px;pointer-events:auto}
 .hud .play{flex:none;width:32px;height:32px;padding:0;border-radius:8px;display:grid;place-items:center}
 .hud .play:hover{background:rgba(48,62,76,.85)}
 .hud .play svg{width:14px;height:14px;fill:currentColor}
@@ -56,9 +58,10 @@ export function build(ui: HTMLElement, touch: boolean) {
   root.className = 'hud'
   const hints = touch
     ? ['Drag to look', 'Two fingers to move', 'Pinch to zoom']
-    : ['Drag to look', 'WASD to move', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'H hide', '? help']
+    : ['Drag to look', 'WASD to move', 'F walk or fly', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'H hide', '? help']
   root.innerHTML = `
 <button type="button" class="pill go" aria-expanded="false" aria-controls="hud-list">Go to</button>
+<button type="button" class="pill foot" aria-pressed="false">Walk</button>
 <div class="pill time" role="group" aria-label="Time of day">
 <button type="button" class="play" aria-label="Play the day"><svg class="run" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 1l11 6-11 6z"/></svg><svg class="pause" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 1h4v12H2zM8 1h4v12H8z"/></svg></button>
 <span class="clock"></span>
@@ -71,6 +74,6 @@ export function build(ui: HTMLElement, touch: boolean) {
 <button type="button" class="credits-link" aria-expanded="false">Credits</button>`
   ui.append(root)
   const q = <T extends Element = HTMLElement>(s: string) => root.querySelector(s) as unknown as T
-  return { root, go: q<HTMLButtonElement>('.go'), list: q('.list'), help: q('.help'), where: q('.where'), street: q('.street'), area: q('.area'),
+  return { root, go: q<HTMLButtonElement>('.go'), foot: q<HTMLButtonElement>('.foot'), list: q('.list'), help: q('.help'), where: q('.where'), street: q('.street'), area: q('.area'),
     height: q('.height'), credits: q('.credits'), close: q<HTMLButtonElement>('.close'), link: q<HTMLButtonElement>('.credits-link') }
 }
