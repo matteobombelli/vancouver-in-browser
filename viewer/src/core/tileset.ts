@@ -4,13 +4,13 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { Mesh, type Material } from 'three'
 import type { Ctx } from './types'
 const all: TilesRenderer[] = []
-/** Stream /tiles/<name>/tileset.json. `material` replaces the material of every mesh in it. Cache and queues are shared by all layers. */
-export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh) => Material, errorTarget = 6) {
+/** Stream /tiles/<name>/tileset.json. `material` replaces the material of every mesh in it; `uri` ends in <lod>/<tile name>.glb. The tile's own materials are disposed with it, so dispose per-tile textures on 'dispose-model'. Cache and queues are shared by all layers. */
+export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: string) => Material, errorTarget = 6) {
   const t = new TilesRenderer(`/tiles/${name}/tileset.json`)
   t.registerPlugin(new GLTFExtensionsPlugin({ meshoptDecoder: MeshoptDecoder }))
   if (all[0]) { t.lruCache = all[0].lruCache; t.downloadQueue = all[0].downloadQueue; t.parseQueue = all[0].parseQueue }
   all.push(t); t.errorTarget = errorTarget; t.setCamera(ctx.camera); t.setResolutionFromRenderer(ctx.camera, ctx.renderer)
-  t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = material(o); o.receiveShadow = true } }))
+  t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = material(o, e.tile.content.uri); o.receiveShadow = true } }))
   t.addEventListener('load-error', (e: any) => console.error('tile failed', name, e.url, e.error))
   ctx.scene.add(t.group)
   return { tiles: t, update() { t.setResolutionFromRenderer(ctx.camera, ctx.renderer); t.update() }, busy: () => t.loadProgress < 1 }
