@@ -1,10 +1,10 @@
 """Docks, decks on piles, seawalls and moored boats -> one GLB per 500 m leaf. usage: python -m pipeline.shoreworks.pack SRC"""
-import sys, json, numpy as np, shapely, geopandas as gpd
+import sys, json, pickle, numpy as np, shapely, geopandas as gpd
 from scipy import ndimage as nd
 from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.terrain.pack import dtm, shore
-from pipeline.shoreworks.shore import openwater, decks, floats, walls, scan, raster, parts, trace, at, vec
+from pipeline.shoreworks.shore import openwater, decks, floats, walls, scan, raster, parts, trace, at, vec, terrace
 from pipeline.water.mask import masks
 def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
 CONCRETE, FASCIA, UNDER, PILE = rgb(166, 162, 152), rgb(128, 124, 115), rgb(48, 46, 42), rgb(62, 52, 42)
@@ -58,6 +58,34 @@ def box(m, cx, cy, u, pts, z0, z1, col, top=None):
     for p, q in zip(Q, Q[1:]+Q[:1]): m.quad((*p, z0), (*q, z0), (*q, z1), (*p, z1), (*((p+q)/2-c), 0), col)
     for k in range(1, len(Q)-1): m.tri((*Q[0], z1), (*Q[k], z1), (*Q[k+1], z1), (0, 0, 1), top or col)
 
+def supports(src):
+    """Footprints of the bridge piers and end towers (pipeline/bridges)."""
+    f = WORK/'G9'/f'{src}.pkl'; out = []
+    for o in pickle.load(open(f, 'rb')) if f.exists() else []:
+        out += [shapely.Point(q).buffer(r*1.2, cap_style='square') for q, r in o.get('piers', [])]
+        out += [shapely.Point(o['p'][k]).buffer(max(o['width']/2, 1.6), cap_style='square') for k, end in ((0, o['ends'][0]), (-1, o['ends'][1]))
+                if end == 'open' and o['cls'] in ('footway', 'path', 'cycleway', 'pedestrian') and o['z'][k]-o['gz'][k] >= 2.5]
+        if o['z'].min() < 5: out.append(o['line'].buffer(o['width']/2))        # a low walkway or gangway: no boat fits under it
+    return shapely.union_all(out)
+
+def outline(p, u, length):
+    """Plan shape of the boat hull() draws -> (L, W, points (along, across))"""
+    L, W = [(8, 2.7), (12, 3.6), (18, 4.8)][int(np.digitize(length, [10, 15]))]; h = L/2
+    return L, W, [(-h, -W/2), (L*.15, -W/2), (h, 0), (L*.15, W/2), (-h, W/2)]
+
+def berth(found, src, docks):
+    """Slide each boat off docks, supports, the shore and other boats; drop the ones with no clear spot within 6 m."""
+    rng = np.random.default_rng(1); water = masks(src)[0]; hard = shapely.union_all([*docks, *[p for p, _ in decks(src)], supports(src)]).buffer(.15); shapely.prepare(hard)
+    dry = raster([hard]) | ~water; taken = []; out = []
+    steps = sorted([(a, b) for a in np.arange(-6, 6.1, .5) for b in np.arange(-6, 6.1, .5) if a*a+b*b <= 36], key=lambda s: (s[0]**2*2+s[1]**2))
+    for p, u, length in found:
+        u = u if rng.random() < .5 else -u; v = np.array([-u[1], u[0]])
+        for a, b, length in [(a, b, l) for l in dict.fromkeys([length, min(length, 12.), 8.]) for a, b in steps]:     # a smaller boat where a big one won't fit
+            q = p+u*a+v*b; poly = shapely.Polygon([q+u*s+v*t for s, t in outline(q, u, length)[2]])
+            i = np.array(poly.exterior.coords).round().astype(int).clip(0, SRC)
+            if not hard.intersects(poly) and not dry[i[:, 1], i[:, 0]].any() and not any(poly.intersects(t) for t in taken): out.append((q, u, length)); taken.append(poly); break
+    return out
+
 def boats(src, docks):
     """Tall blobs on the water beside a dock. -> [(centre, unit axis, length)]"""
     x, y, z, c = scan(src); water, _, _, level = masks(src); e0, n0 = parse(src)
@@ -76,11 +104,11 @@ def boats(src, docks):
         u = L[1]/L[0]; v = np.array([-u[1], u[0]]); n = max(1, int(round(width/max(length*.36, 3.5))))     # side by side in one blob
         mid = np.array(p.minimum_rotated_rectangle.centroid.coords[0])
         out += [(mid+v*((i+.5)/n-.5)*width, u, length) for i in range(n)]
-    return out
+    return berth(out, src, docks)
 
 def hull(m, p, u, length, rng):
-    L, W = [(8, 2.7), (12, 3.6), (18, 4.8)][int(np.digitize(length, [10, 15]))]; col = HULLS[rng.integers(3)]; u = u if rng.random() < .5 else -u; h = L/2
-    box(m, *p, u, [(-h, -W/2), (L*.15, -W/2), (h, 0), (L*.15, W/2), (-h, W/2)], .1, .55+L*.045, col, HULLS[1])
+    L, W, pts = outline(p, u, length); col = HULLS[rng.integers(3)]
+    box(m, *p, u, pts, .1, .55+L*.045, col, HULLS[1])
     box(m, *p, u, [(-L*.28, -W*.3), (L*.1, -W*.3), (L*.18, 0), (L*.1, W*.3), (-L*.28, W*.3)], .55+L*.045, 1.0+L*.085, HULLS[0])
 
 def run(src):
@@ -88,9 +116,16 @@ def run(src):
     ground = lambda x, y: float(at(G, np.array([[x, y]]))[0])
     D = decks(src); F, stats = floats(src); piles = 0
     all_decks = shapely.union_all([p for p, _ in D]); wet = water | raster([all_decks])
+    T, top_z = terrace(src); smooth = nd.gaussian_filter(G, 4); under = top_z-1.2
+    def level_with(x, y, h):        # beside the terrace, and near its height, a pile deck is flush with it
+        return top_z-.03 if abs(h-top_z) < 1.5 and T.distance(shapely.Point(x, y)) < 10 else h
     for poly, z in D:
-        flat = z is not None; h = (lambda x, y, z=z: z) if flat else (lambda x, y: ground(x, y)); thick = 1.2
-        slab(M, poly, h, thick, CONCRETE, FASCIA, UNDER, step=0 if flat else 5)
+        flat = z is not None; h = (lambda x, y, z=z: z) if flat else (lambda x, y: level_with(x, y, float(at(smooth, np.array([[x, y]]))[0]))); thick = 1.2
+        if flat: slab(M, poly, h, thick, CONCRETE, FASCIA, UNDER)
+        else:
+            for p in parts(poly.difference(T)): slab(M, p, h, thick, CONCRETE, FASCIA, UNDER, step=5)
+            for (i, j), m in M.items(): fill(m, poly.intersection(T).intersection(shapely.box(i*LEAF, j*LEAF, (i+1)*LEAF, (j+1)*LEAF)), lambda x, y: under, -1, UNDER)
+            h = lambda x, y, h=h: under if T.buffer(1).contains(shapely.Point(x, y)) else h(x, y)-1.2; thick = 0
         ring = shapely.geometry.polygon.orient(poly).exterior
         for s in np.arange(1, ring.length, 7.):
             a, b = np.array(ring.interpolate(s-.3).coords[0]), np.array(ring.interpolate(s+.3).coords[0]); t = (b-a)/(np.linalg.norm(b-a) or 1); n = np.array([t[1], -t[0]]); p = (a+b)/2
@@ -98,7 +133,7 @@ def run(src):
             if not (0 <= o[0] <= SRC and 0 <= o[1] <= SRC and water[o[1], o[0]]): continue       # piles only where the edge is over open water
             q = p-.6*n; box(leaf(M, q), *q, t, [(-.4, -.4), (.4, -.4), (.4, .4), (-.4, .4)], -1.5, h(*q)-thick, PILE); piles += 1
     for poly, z in F: slab(M, poly, lambda x, y, z=z: z, z-level+.25, TIMBER, TIMBER_SIDE)
-    W, err, _ = walls(G, openwater(src), level); wall_m = 0; near_deck = raster([all_decks], 2.5)
+    W, err, _ = walls(G, openwater(src), level, (T, top_z)); wall_m = 0; near_deck = raster([all_decks], 2.5)
     for Q, N, top in W:
         wall_m += np.linalg.norm(np.diff(Q, axis=0), axis=1).sum()
         face = Q+.45*N; back = Q-1.5*N; bz = at(G, back)+.05

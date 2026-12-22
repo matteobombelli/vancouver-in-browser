@@ -1,13 +1,13 @@
 """What stands at the water's edge, as 2D shapes in source-tile metres (x east, y north of the SW corner):
 fixed decks on piles, floating docks, seawall lines. Used by terrain/pack.py (to take decks out of the land) and shoreworks/pack.py."""
-import numpy as np, laspy, geopandas as gpd, shapely
+import re, numpy as np, laspy, geopandas as gpd, shapely
 from functools import lru_cache
 from scipy import ndimage as nd
 from skimage.measure import find_contours
 from rasterio.features import shapes, rasterize
 from rasterio.transform import Affine
 from shapely.affinity import translate
-from pipeline.common.grid import RAW, WORK, SRC, parse
+from pipeline.common.grid import ROOT, RAW, WORK, SRC, parse
 from pipeline.water.mask import masks
 # buildings on piles whose walkways the scan calls ground
 PILED = ['Vancouver Convention Centre West']
@@ -26,10 +26,23 @@ def vec(name, src):
 def sea(src):
     w = vec('osm_water', src); return shapely.union_all(w.geometry[w['class'].isin(['ocean', 'bay', 'strait']) & w.geom_type.str.contains('Polygon')].values)
 
+def wet(water, src):
+    """`water` plus what lies under decks, and the slivers of 'land' the scan leaves along a deck's edge (they stood up as fins)."""
+    D = [p for p, _ in decks(src)]; w = water | raster(D); y, x = np.ogrid[-3:4, -3:4]
+    thin = ~w & ~nd.binary_opening(np.pad(~w, 4, 'edge'), x*x+y*y <= 9)[4:-4, 4:-4]
+    return w | thin & raster(D, 3)
+
+@lru_cache
+def terrace(src):
+    """-> (outline, height) of the Convention Centre West's water terrace, read from the landmark's own code (it is a deck too)."""
+    s = (ROOT/'landmarks/convention-centre-west/build.py').read_text(); e0, n0 = parse(src)
+    pix = re.findall(r'\((\d+), (\d+)\)', s.split('terrace = shapely.Polygon(')[1].split('\n')[0])
+    return shapely.Polygon([(491429.07+int(X)/4-e0, 5459707.55-int(Y)/4-n0) for X, Y in pix]), float(re.search(r'TERRACE, ?BASE|BACK, BASE, TERRACE = [\d.]+, [\d.]+, ([\d.]+)', s).group(1))
+
 @lru_cache
 def openwater(src):
     """Mask water that the map also calls sea (the mask alone counts some buildings' footprints), plus what lies under decks."""
-    return masks(src)[0] & raster([sea(src)], 8) | raster([p for p, _ in decks(src)])
+    return wet(masks(src)[0] & raster([sea(src)], 8), src)
 
 @lru_cache
 def scan(src):
@@ -54,7 +67,7 @@ def decks(src):
         r = 14; yy, xx = np.ogrid[-r:r+1, -r:r+1]; land = ~water
         thin = land & ~nd.binary_opening(np.pad(land, r+1, 'edge'), xx*xx+yy*yy <= r*r)[r+1:-r-1, r+1:-r-1] & raster(b.geometry, 25)
         for p in trace(thin):
-            if p.area > 400: out.append((p.simplify(1.2), None))
+            if p.area > 400: out.append((p.simplify(2.5), None))
     return out
 
 def widths(line, px, py, pz, tree):
@@ -107,7 +120,7 @@ def floats(src):
 
 def at(A, p): return nd.map_coordinates(A, [p[:, 1], p[:, 0]], order=1, mode='nearest')
 
-def walls(G, water, level):
+def walls(G, water, level, under=None):
     """Where the land drops steeply to the sea, or to a low ledge beside it.
     -> [(points, seaward normals, top heights)], max smoothing error, signed distance to the foot of the high ground (+ seaward)"""
     near = nd.distance_transform_edt(~water) <= 12; low = water | (near & (G < level+1.3))
@@ -124,6 +137,7 @@ def walls(G, water, level):
         h1, h3 = at(G, Q-N), at(G, Q-3*N); foot = at(H, Q+1.5*N); steep = (h3-foot > 1.2) & (h1-foot > .8) & (nd.distance_transform_edt(~water)[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] < 9) & (Q > 2).all(1) & (Q < SRC-2).all(1)
         steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)
         top = nd.median_filter(np.maximum(at(G, Q-1.2*N), h1), 7)
+        if under: top = np.where(shapely.contains_xy(under[0].buffer(2), Q[:, 0], Q[:, 1]), np.minimum(top, under[1]-.1), top)     # stays under that deck
         for k in range(1, n+1):
             i = np.flatnonzero(lab == k)
             if len(i) < 4: continue
