@@ -2,7 +2,7 @@
 usage: python -m pipeline.ground.pack E_N ... [IMAGE_DIR]   (default folder: data/work/G3/paint, painted first by pipeline.ground.paint)"""
 import sys, os, subprocess, shutil, pathlib, time
 from concurrent.futures import ThreadPoolExecutor
-import numpy as np, geopandas as gpd, shapely
+import numpy as np, pandas as pd, geopandas as gpd, shapely
 from PIL import Image, ImageDraw
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from pipeline.common.grid import ROOT, WORK, OUT, SRC, LEAF, parse, leaves
@@ -25,6 +25,15 @@ def bearings(src):
     deg[near] = (top+np.median((deg[near]-top+45) % 90-45)) % 90       # one angle over a regular grid: no seams in it
     (OUT/'ground/dir').mkdir(parents=True, exist_ok=True); (OUT/'ground/dir'/f'{src}.bin').write_bytes(np.round(deg*2).astype('u1').tobytes())
 CROWN = {False: (92, 116, 58), True: (58, 82, 50)}         # broadleaf, conifer: the far trees' colours as the ground shader wants them
+def roofs(src, img):
+    """Small buildings, whose roofs are all there is of them from 3.4 km on (pipeline/buildings/pack.py, level 3)."""
+    f, g = WORK/'G5'/f'{src}_buildings.parquet', WORK/'G7'/f'{src}_style.parquet'
+    if not (f.exists() and g.exists()): return img
+    b = gpd.read_parquet(f); colour = pd.read_parquet(g).set_index('bid').roof_rgb; e0, n0 = parse(src); s = 4*img.width/SRC; b = b[(b.geometry.area > 45) & (b.geometry.area < 900) & (b.roof_max-b.ground < 14) & b.bid.isin(colour.index)]
+    big = img.resize((img.width*4, img.height*4), Image.NEAREST); d = ImageDraw.Draw(big)
+    for q, k in zip(b.geometry, b.bid):
+        for p in shapely.get_parts(q): d.polygon([((x-e0)*s, (n0+SRC-y)*s) for x, y in p.exterior.coords], fill=tuple(int(c) for c in colour[k]))
+    return big.resize(img.size, Image.BOX)
 def crowns(src, img):
     """The picture used from 2.5 km on, with the trees painted in: they are drawn only up to 7 km (pipeline.trees.pack first)."""
     f = OUT/'trees'/f'{src}.bin'
@@ -42,7 +51,7 @@ def main(folder, names):
         for lod, name, size in [(0, n, LEAF) for n in leaves(f.stem)] + [(1, f.stem, SRC), (2, f.stem, SRC)]:
             if far and lod != 2: continue
             e, n = parse(name); x, y = (e-e0)*sx, (n0+SRC-n-size)*sy; d = tmp/str(lod); d.mkdir(parents=True, exist_ok=True)
-            small = img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)); (crowns(f.stem, small) if lod == 2 else small).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
+            small = img.resize((512, 512) if lod == 2 else (2048, 2048), Image.LANCZOS, box=(x, y, x+size*sx, y+size*sy)); (crowns(f.stem, roofs(f.stem, small)) if lod == 2 else small).save(d/f'{name}.png', compress_level=1); jobs.append(d/f'{name}.png')
     def encode(p):
         subprocess.run(['node', str(ROOT/'viewer/tools/ktx.mjs'), str(p)], check=True, stdout=subprocess.DEVNULL)
         k = p.with_suffix('.ktx2'); dst = OUT/'ground'/p.parent.name; dst.mkdir(parents=True, exist_ok=True); shutil.move(k, dst/k.name); p.unlink()

@@ -48,15 +48,11 @@ ${MATERIALS}`)
       if (gSky > 0.) { vec3 V = normalize(vStreet - cameraPosition); totalEmissiveRadiance += mirror(reflect(V, vec3(0, 1, 0)), .8) * (.04 + .96 * pow(1. + min(V.y, 0.), 5.)) * .09 * gSky; }`)
   }
   // drawn before the terrain, which then skips the pixels under a sidewalk instead of working out their detail for nothing
-  const s = streamTiles(ctx, 'streets', mesh => { mesh.renderOrder = -1; return mat }, 6, true)
+  const s = streamTiles(ctx, 'streets', mesh => { mesh.renderOrder = -1; return mat }, ERROR * 900 / (2 * Math.tan(ctx.camera.fov * Math.PI / 360)) / RANGE, true) // this target means "refine within RANGE metres"
   s.tiles.group.name = 'streets'
   return {
     name: 'streets', busy: s.busy,
-    update() {
-      // screen error = geometricError * pixels-per-radian / distance, so this target means "refine within RANGE metres" at any window size
-      s.tiles.errorTarget = ERROR * ctx.renderer.domElement.height / (2 * Math.tan(ctx.camera.fov * Math.PI / 360)) / RANGE
-      s.update()
-    },
+    update: s.update,
   }
 }
 export default make

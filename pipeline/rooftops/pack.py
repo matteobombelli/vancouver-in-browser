@@ -257,7 +257,7 @@ def run(src):
             m = mesh(Q[n], n); o = np.array(corner(n)); P = m['POSITION']+o; wide = 1+(n in into.values())      # it may also hold its neighbour's
             tiles.glb(tmp/'0'/f'{n}.glb', [m], n, extras={'units': base64.b64encode(mine.tobytes()).decode(), 'offset': OFFSET})
             top = max(P[:, 1].max()+8, mine['p'][:, 1].max(initial=0)/SCALE[1]+OFFSET[1]+8)
-            a, b = np.array([o[0], 0, o[2]-LEAF*wide]), np.array([o[0]+LEAF*wide, top, o[2]]); lo.append(a); hi.append(b); kids.append(tiles.node(a, b, 0, f'0/{n}.glb'))
+            a, b = np.array([o[0], 0, o[2]-LEAF*wide]), np.array([o[0]+LEAF*wide, top, o[2]]); lo.append(a); hi.append(b); kids.append(tiles.within(tiles.node(a, b, 0, f'0/{n}.glb'), 2000))      # rooftops.ts hides them there
         return tiles.node(np.min(lo, 0), np.max(hi, 0), 1000, None, kids, 'ADD') if kids else None
     size = tiles.publish('rooftops', src, write); (WORK/'S5').mkdir(exist_ok=True); np.savez(WORK/'S5'/f'{src}.npz', rec=rec, offset=OFFSET); lights = warning_lights(sc)
     parts.publish('rooftops', src, None, {'stride': REC.itemsize, 'kinds': NAMES, 'scale': SCALE}, {'lights': lights})

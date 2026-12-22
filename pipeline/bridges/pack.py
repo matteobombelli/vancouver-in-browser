@@ -167,15 +167,16 @@ def split(M, src, sub, root):
         tiles.glb(root/sub/f'{name}.glb', [m], name); out[name] = m
     return out
 
-def node_of(src, A, B):
-    kids, boxes = [], []
+def node_of(src, A, B, D):
+    kids, boxes = [], []; S0 = np.array(parse(src))
     for name in leaves(src):
         ms = [m for m in (A.get(name), B.get(name)) if m]
         if not ms: continue
         o = np.array(corner(name)); lo = np.min([m['POSITION'].min(0) for m in ms], 0)+o; hi = np.max([m['POSITION'].max(0) for m in ms], 0)+o; boxes.append((lo, hi))
-        # decks load at any distance; track only nearby (the viewer turns the 4 m error into a radius)
+        # wide decks are seen from far off, footbridges and single tracks are not; track only within 450 m (the viewer turns the 4 m error into a radius)
+        wide = max((o['width'] for o in D if o['line'].intersects(shapely.box(*(e0 := np.subtract(parse(name), S0)), *(e0+LEAF)))), default=8)
         ch = [tiles.node(lo, hi, 0, f'r/{name}.glb')] if name in B else []
-        kids.append(tiles.near(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'), None if name in A else 12))
+        kids.append(tiles.near(tiles.node(lo, hi, 4 if ch else 0, f'0/{name}.glb' if name in A else None, ch, 'ADD'), float(np.clip(wide*300, 1500, 7000))*3/112.5 if name in A else 12))
     return tiles.node(np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0), 1000, None, kids, 'ADD') if kids else None
 
 def run(src):
@@ -189,7 +190,7 @@ def run(src):
     A = B = {}
     def write(out):
         nonlocal A, B
-        A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B)
+        A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B, D)
     size = tiles.publish('bridges', src, write)
     (WORK/'G9').mkdir(exist_ok=True); pickle.dump(D, open(WORK/'G9'/f'{src}.pkl', 'wb'))
     print(json.dumps(dict(map=sum(o['marked'] for o in D), scan=sum(not o['marked'] for o in D), deck_tris=sum(len(m['indices']) for m in A.values())//3,

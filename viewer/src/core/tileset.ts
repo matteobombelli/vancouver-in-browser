@@ -21,7 +21,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
   t.registerPlugin(new GLTFExtensionsPlugin({ meshoptDecoder: MeshoptDecoder }))
   if (!all[0]) { t.lruCache.minBytesSize = .7 * 2 ** 30; t.lruCache.maxBytesSize = .9 * 2 ** 30 } // shapes and ground pictures, all layers together
   if (all[0]) { t.lruCache = all[0].lruCache; t.downloadQueue = all[0].downloadQueue; t.parseQueue = all[0].parseQueue }
-  all.push(t); t.errorTarget = errorTarget; t.setCamera(ctx.camera); t.setResolutionFromRenderer(ctx.camera, ctx.renderer)
+  all.push(t); t.setCamera(ctx.camera); t.setResolutionFromRenderer(ctx.camera, ctx.renderer)
   t.addEventListener('load-model', (e: any) => e.scene.traverse((o: any) => { if (o.isMesh) { o.material.dispose?.(); o.material = share(material(o, e.tile.content.uri)); o.receiveShadow = true; prepare(o) } }))
   // the first mesh of each kind of material stays hidden until its shader is built in the background; otherwise the flight stalls for 150 ms
   const prepare = (o: Mesh) => {
@@ -32,5 +32,6 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
   let begun = 0 // loadProgress reads 1 before anything was asked for: ready only a few updates after the tile list arrived (or failed)
   for (const ev of ['load-root-tileset', 'load-error'] as const) t.addEventListener(ev, () => { if (!begun && priming) fetchOne().catch(e => console.error('priming failed', name, e)).finally(() => { priming = false }); begun ||= 1 })
   ctx.scene.add(t.group)
-  return { tiles: t, update() { t.setResolutionFromRenderer(ctx.camera, ctx.renderer); t.update(); if (begun && begun < 4) begun++ }, busy: () => priming || begun < 4 || t.loadProgress < 1 }
+  // detail changes at the same distance on every screen: 1 m of error = 130 m at the usual 6 px of a 900-line screen. A sharper screen must not load the city twice as far out.
+  return { tiles: t, update() { t.setResolutionFromRenderer(ctx.camera, ctx.renderer); t.errorTarget = errorTarget * ctx.renderer.domElement.height / 900; t.update(); if (begun && begun < 4) begun++ }, busy: () => priming || begun < 4 || t.loadProgress < 1 }
 }

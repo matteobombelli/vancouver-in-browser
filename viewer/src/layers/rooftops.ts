@@ -5,7 +5,7 @@ import { streamTiles } from '../core/tileset'
 import { day, share } from '../core/day'
 // Roof units and parapets from pipeline/rooftops/pack.py. Each 500 m leaf is one mesh: its parapet tile with the leaf's units baked in,
 // ordered parapets, big things, units, small things, so that a far leaf draws only a prefix.
-const BIG = 2500, MID = 900, SMALL = 250, LEAF = 500
+const BIG = 1800, MID = 900, SMALL = 250, LEAF = 500
 
 const paint = (g: BufferGeometry, hex: number) => {
   const c = new Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3)
@@ -111,7 +111,7 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
       s.update()
       for (const mesh of leaves) {
         const { end, offset } = mesh.userData, dist = mesh.geometry.boundingBox!.distanceToPoint(eye.copy(camera.position).sub(offset))
-        mesh.visible = dist < BIG + 300
+        mesh.visible = dist < BIG + 200
         mesh.geometry.setDrawRange(0, dist > MID ? end[0] : dist > SMALL ? end[1] : end[2])
       }
       lights.visible = day.u.uDayNight.value > .2; red.opacity = day.u.uDayNight.value

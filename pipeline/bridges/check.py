@@ -16,11 +16,12 @@ def run(src):
         for k, end in zip((0, -1), o['ends']):
             if end == 'ground' and inside[k]: steps.append(abs(z[k]-S.terrain(p[[k]])[0]))
         for q, r in o.get('piers', []):
+            if not ((q > 0) & (q < 1500)).all(): continue                       # the next tile's, and only half its roads are known here
             piers += 1
             if S.below.distance(shapely.Point(q)) < r: bad.append(q.round())
     size = sum(f.stat().st_size for s in '0r' for f in (OUT/'bridges'/s).glob('*.glb') if f.stem in leaves(src))
-    print(f"height error p50 {np.median(err):.3f} m p95 {np.percentile(err, 95):.3f} m ({len(err)} returns, {cut} excluded as vehicles/below)")
-    print(f"ground joins {len(steps)}: max step {max(steps):.3f} m, over 0.1 m: {sum(s > .1 for s in steps)}")
+    if err: print(f"height error p50 {np.median(err):.3f} m p95 {np.percentile(err, 95):.3f} m ({len(err)} returns, {cut} excluded as vehicles/below)")
+    if steps: print(f"ground joins {len(steps)}: max step {max(steps):.3f} m, over 0.1 m: {sum(s > .1 for s in steps)}")
     print(f"supports {piers}, in a road or track: {len(bad)} {bad}")
     print(f"{size/1e6:.2f} MB")
 if __name__ == '__main__': run(sys.argv[1])

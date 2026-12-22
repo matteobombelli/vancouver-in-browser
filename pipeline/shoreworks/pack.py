@@ -173,7 +173,7 @@ def run(src):
             e, n = np.subtract(parse(name), parse(src))//LEAF; m = M[e, n]
             if not m.P: continue
             p = m.prim(name, src); tiles.glb(out/'0'/f'{name}.glb', [p], name); o = np.array(corner(name)); tris += len(p['indices'])//3
-            kids.append(tiles.near(tiles.node(p['POSITION'].min(0)+o, p['POSITION'].max(0)+o, 0, f'0/{name}.glb')))
+            kids.append(tiles.within(tiles.node(p['POSITION'].min(0)+o, p['POSITION'].max(0)+o, 0, f'0/{name}.glb'), 4000))
         if not kids: return None
         lo = np.min([np.subtract(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)
         hi = np.max([np.add(k['boundingVolume']['box'][:3], np.array(k['boundingVolume']['box'])[[3, 7, 11]]) for k in kids], 0)

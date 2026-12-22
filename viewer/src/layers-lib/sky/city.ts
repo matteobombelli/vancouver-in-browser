@@ -129,8 +129,13 @@ void main() {
     for (const o of list) o.material = m
     scene.add(root); return () => { scene.remove(root); list.forEach(o => o.geometry.dispose()); m.dispose(); map.dispose() }
   })
-  uris('bridges', () => true, uri => add(uri, () => plain))
-  job(fetch('/tiles/landmarks/index.json').then(r => r.json()).then((l: { slug: string }[]) => l.forEach(x => add(`/tiles/landmarks/${x.slug}.glb`, m => m.geometry.getAttribute('color') ? plain : bare, survey))))
+  const nearby3d = (uri: string, x: number, z: number, roofed: boolean) => far.push({ uri, x, z, run: async uri => {
+    const { scene: root } = await gltf.loadAsync(uri), list = meshes(root), cells = new Set<number>()
+    for (const m of list) { m.material = m.geometry.getAttribute('color') ? plain : bare; if (roofed) await survey(m, cells) }
+    scene.add(root); return () => { scene.remove(root); list.forEach(m => m.geometry.dispose()); cells.forEach(k => roofs.delete(k)) }
+  } })
+  uris('bridges', uri => uri.startsWith('0/'), uri => { const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!; nearby3d(uri, +e + 250 - ORIGIN.e, ORIGIN.n - +n - 250, false) })
+  job(fetch('/tiles/landmarks/index.json').then(r => r.json()).then((l: { slug: string; x: number; z: number }[]) => l.forEach(x => nearby3d(`/tiles/landmarks/${x.slug}.glb`, x.x, x.z, true))))
   add('/tiles/backdrop/backdrop.glb', () => hills)
   const sea = new Mesh(new PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), tint(3, 1, 1, 1, false)); scene.add(sea)
   job(fetch('/tiles/water/index.json').then(r => r.json()).then(w => { sea.position.y = w.level }))

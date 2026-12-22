@@ -24,9 +24,13 @@ const make: LayerFactory = async ctx => {
 
   // data, not pictures: row 0 is the north edge, no colour conversion
   const picture = (bitmap: ImageBitmap) => { const t = new Texture(bitmap); t.flipY = false; t.generateMipmaps = false; return t }
-  const far = picture(await createImageBitmap(await get('far.png').then(r => r.blob()), DATA))
-  far.generateMipmaps = true; far.minFilter = LinearMipmapLinearFilter; far.magFilter = LinearFilter; far.needsUpdate = true
-  day.u.uDayLampFar.value = far
+  // the whole city's map, a megabyte, at the first dusk
+  let farMap: 'none' | 'coming' | 'here' = 'none'
+  const fetchFar = async () => {
+    farMap = 'coming'; const far = picture(await createImageBitmap(await get('far.png').then(r => r.blob()), DATA))
+    far.generateMipmaps = true; far.minFilter = LinearMipmapLinearFilter; far.magFilter = LinearFilter; far.needsUpdate = true
+    day.u.uDayLampFar.value = far; farMap = 'here'
+  }
   day.u.uDayLampFarBox.value.set(head.far.x, head.far.z, 1 / head.far.w, 1 / head.far.h)
 
   const near = new DataTexture(null, SIZE, SIZE); near.source.dataReady = false // storage only: it starts as zeros
@@ -189,10 +193,11 @@ void main() {
   let filled = false
   return {
     name: 'lamps',
-    busy: () => day.u.uDayNight.value > .01 && (!filled || pending > 0),
+    busy: () => day.u.uDayNight.value > .01 && (!filled || pending > 0 || farMap === 'coming'),
     update(_dt, camera) {
       glow.visible = day.u.uDayNight.value > .01
       if (!glow.visible) return // by day nothing is fetched or filled
+      if (farMap === 'none') fetchFar().catch(e => console.error('lamp map failed', e))
       ctx.renderer.getDrawingBufferSize(view)
       const p: Vector3 = camera.position, good = follow(p.x, p.z)
       day.u.uDayLampBox.value.set(p.x, p.z, good < 100 ? -1e6 : good, 1 / SPAN)

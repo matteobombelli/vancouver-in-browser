@@ -40,6 +40,9 @@ def node(lo, hi, error, uri=None, children=(), refine='REPLACE'):
 def near(n, size=None):
     """`n`, but only drawn while something `size` metres across (default: its own width) is more than about 18 pixels wide."""
     c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, (size or 2*float(np.hypot(h[0], h[2])))/3, None, [n], 'ADD')
+def within(n, metres):
+    """`n`, but only loaded and drawn within this distance of the camera (core/tileset.ts turns 1 m of error into 130 m)."""
+    c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, metres/130, None, [n], 'ADD')
 def tileset(path, root):
     path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': root}, separators=(',', ':')))
 def publish(layer, src, build):
