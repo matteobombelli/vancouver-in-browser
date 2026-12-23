@@ -8,23 +8,27 @@ from scipy.spatial import cKDTree
 import shapely
 from pipeline.common.ground import DIR, dtm, level
 from pipeline.retaining.mesh import active, triangles, turn, turned
-from pipeline.common.grid import ROOT, SRC, LEAF, parse, leaves, corner
+from pipeline.common.grid import ROOT, SRC, LEAF, WORK, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.water.mask import masks
 from pipeline.water.ponds import ponds
+from pipeline.water.rivers import bed
 from pipeline.shoreworks.shore import decks, floats, walls, raster, openwater, wet, terrace
 def shore(src):
-    """Signed distance to the coast (+ in the sea), its gradient, the distance to land, and the sea as the mask has it."""
-    w = known = masks(src)[0]
+    """Signed distance to the coast (+ in the sea), its gradient, the distance to land, and the sea as the masks have it (on an edge or corner that tiles share: where all of them do)."""
+    w = masks(src)[0]; known = w.copy(); e0, n0 = parse(src); own, other = {-1: 0, 0: slice(None), 1: -1}, {-1: -1, 0: slice(None), 1: 0}
+    for a, b in ((a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b):
+        t = f'{e0+a*SRC}_{n0+b*SRC}'
+        if (WORK/'water'/f'{t}.npz').exists(): known[own[b], own[a]] &= masks(t)[0][other[b], other[a]]
     # decks on piles are meshes, not land, and nothing under a floating dock is land either
     w = wet(w, src) | (raster([p for p, _ in floats(src)[0]]) & (dtm(src) < 1.6)); off = distance_transform_edt(w) if w.any() else np.zeros(w.shape); on = distance_transform_edt(~w) if not w.all() else np.zeros(w.shape)
     sd = gaussian_filter(np.where(w, off-.5, .5-on) if w.any() else np.full(w.shape, -99.), 1.2); return sd, np.gradient(sd), off, known
-def beds(src):
+def beds(src, G):
     """Where a lake or pond is, the height of its bed; elsewhere very high. Never below the drawn sea (0.29 m), or that would show in the low land around it, where a coarse triangle comes up from the bed."""
     e0, n0 = parse(src); B = np.full((SRC+1, SRC+1), 1e4)
     for p, level, pool in ponds(src):
         if not pool: B[raster([translate(p, -e0, -n0)])] = max(level-.9, .36)
-    return B
+    return np.minimum(B, bed(src, G))
 def grid(G, S, step, Z, B, land=None):
     """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it. land: known heights of the nodes. -> x, y, height, normals of the land, True where a node was slid."""
     n = int(round(SRC/step))+1; x = np.arange(n)*step; X, Y = np.meshgrid(x, x)
@@ -105,11 +109,11 @@ def far(src, H=None):
     f = DIR/'far'/f'{src}.npy'
     if H is None:
         if f.exists(): return np.load(f)
-        G = dtm(src); H = grid(G, shore(src), 12.5, wallzone(G, src), beds(src))[2]
+        G = dtm(src); H = grid(G, shore(src), 12.5, wallzone(G, src), beds(src, G))[2]
     f.parent.mkdir(parents=True, exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npy'); np.save(t, H.astype('f4')); os.replace(t, f); return H
 def run(src, out):
     if level(src) is None: raise SystemExit(f'{src}: no level file; run python -m pipeline.retaining.level {src} first')          # the mesh and what stands on it must split their cells alike
-    G = dtm(src); S = shore(src); kids = []; Z = wallzone(G, src); B = beds(src); e0, n0 = parse(src); A = near(src, G, S, Z, B); count = []
+    G = dtm(src); S = shore(src); kids = []; Z = wallzone(G, src); B = beds(src, G); e0, n0 = parse(src); A = near(src, G, S, Z, B); count = []
     for n in leaves(src):
         m = pack(*A, (parse(n)[0]-e0, parse(n)[1]-n0, LEAF), 5, n); tiles.glb(out/'0'/f'{n}.glb', [m], n); o = np.array(corner(n)); count.append(len(m['indices'])//3); kids.append(tiles.node(m['POSITION'].min(0)+o, m['POSITION'].max(0)+o, 0, f'0/{n}.glb'))
     subprocess.run(['node', str(ROOT/'pipeline/streets/compress.mjs'), str(out/'0')], check=True)          # 16-bit positions, as the streets that lie on them

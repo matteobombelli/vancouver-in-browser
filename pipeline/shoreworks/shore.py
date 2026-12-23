@@ -47,11 +47,12 @@ def walk(src):
 
 @lru_cache
 def mounds(src, wide=16):
-    """Jetties and breakwaters: heaps of rock, narrow land with water on both sides and nothing built on it. No seawall stands there."""
+    """Jetties and breakwaters: heaps of rock, narrow land with water on both sides or what the map calls so, and nothing built on it. No seawall stands there."""
     from pipeline.streets.ways import U, area, of
     land = ~openwater(src); far = nd.distance_transform_edt; core = far(land) > wide/2 if not land.all() else land; thin = land & (far(~core) > wide/2+.5 if core.any() else True)
+    i = vec('osm_infrastructure', src); thin |= land & raster(i.geometry[i['class'].isin(['breakwater', 'groyne']) & i.geom_type.str.contains('Polygon')])
     if not thin.any(): return thin
-    e0, n0 = parse(src); W = of(src); i = vec('osm_infrastructure', src); made = translate(area(U([W.closed, W.side, W.path, W.bike, W.plaza])), -e0, -n0)
+    e0, n0 = parse(src); W = of(src); made = translate(area(U([W.closed, W.side, W.path, W.bike, W.plaza])), -e0, -n0)
     thin &= ~raster([made, *vec('osm_buildings', src).geometry, *i.geometry[i['class'].isin(['pier', 'quay', 'bridge'])], *[p for p, _ in decks(src)]], 5)
     L, n = nd.label(thin); return (np.bincount(L.ravel(), minlength=n+1) > 120)[L] & thin          # not the corners of a quay
 @lru_cache

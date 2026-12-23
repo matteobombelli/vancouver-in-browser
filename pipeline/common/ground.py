@@ -24,8 +24,11 @@ def raw(src):
 @lru_cache(4)
 def fixed(src): return cut(src, raw(src), PAD)
 def lids(src):
-    """-> (old ground, True where it was a deck over a street), without the margin."""
-    L = level(src); return raw(src)[PAD:-PAD, PAD:-PAD], (fixed(src)[1] if L is None else L['over'])[PAD:-PAD, PAD:-PAD]
+    """-> (old ground, True where it was a deck over a street), without the margin. Past the deck's edge its own height goes on: the street below would pull its corners down to points."""
+    from scipy.ndimage import distance_transform_edt, maximum_filter
+    L = level(src); g, over = raw(src)[PAD:-PAD, PAD:-PAD], (fixed(src)[1] if L is None else L['over'])[PAD:-PAD, PAD:-PAD]
+    if not over.any(): return g, over
+    up = over & (g > maximum_filter(np.where(over, g, -99), 9)-1.5) & (g > fixed(src)[0][PAD:-PAD, PAD:-PAD]+2.5); up = up if up.any() else over; d, k = distance_transform_edt(~up, return_indices=True); return np.where(over | (d < 4), g[tuple(k)], g), over
 @lru_cache(3)
 def level(src): f = DIR/f'{src}.npz'; return dict(np.load(f)) if f.exists() else None
 def padded(src): L = level(src); return fixed(src)[0] if L is None else L['metre']

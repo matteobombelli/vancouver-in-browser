@@ -6,7 +6,7 @@ from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
-from scipy.ndimage import distance_transform_edt, gaussian_filter, label, zoom
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, zoom
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.streets.ways import HALF, SIDEWALK, LANE_HALF, U, flag, meet, minus, of, vectors, verge          # others import the first three from here
@@ -76,11 +76,20 @@ def layout(src):
     add(water.geometry[sea], 'sea'); add(water.geometry[~sea], 'pond')
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
     add(polys(pier).geometry, 'deck'); add(shapely.buffer(pier.geometry[line].values, 1.5), 'pier'); return layers
+def bars(src, lab):
+    """Gravel bars and rocks that stand out of a river, and a strip of gravel along its banks. Changes lab."""
+    from pipeline.common.ground import dtm
+    from pipeline.water.mask import burn
+    from pipeline.water.rivers import bed, surface
+    U, S = surface(src)
+    if U is None: return
+    k = len(lab)//SRC; up = lambda a: np.kron(zoom(np.flipud(a[:SRC, :SRC]).astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')) > .5; e0, n0 = parse(src); G = dtm(src); dry = burn([U.buffer(1)], e0, n0, SRC+1) & (S > .4) & ~(burn([U.buffer(-1)], e0, n0, SRC+1) & (gaussian_filter(G, 1.) < S+.15) & (bed(src, G) < 1e3)); bank = burn([U.buffer(1.8)], e0, n0, SRC+1) & (S > .4)
+    lab[up(dry) & (lab == C['pond']) | up(bank) & np.isin(lab, [C[c] for c in ('lot', 'yard', 'grass', 'rough', 'wood', 'dirt')])] = C['shingle']
 def shore(src, lab, rng):
     """What lies between a seawall or a bank and the sea is rock and boulders, with shingle in flat pockets, whatever park or lot the map says it belongs to: only mapped beaches and lawns stay. Changes lab;
     -> how wet it is (1 m, north up): dark below the usual high tide."""
     from pipeline.common.ground import dtm
-    from pipeline.shoreworks.shore import openwater, walk
+    from pipeline.shoreworks.shore import mounds, openwater, walk
     M = SRC; up = lambda a: np.flipud(a[:M, :M]); sea = up(openwater(src)); far = np.zeros((M, M), 'f4')
     if not sea.any(): return far
     e0, n0 = parse(src); z = up(dtm(src)); k = len(lab)//M; L = lab[k//2::k, k//2::k]; d = distance_transform_edt(~sea); gy, gx = np.gradient(gaussian_filter(z, 1.5)); slope = np.hypot(gx, gy)
@@ -95,7 +104,12 @@ def shore(src, lab, rng):
     wide = lambda a: np.kron(zoom(a.astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')); noise = lambda r: (lambda a: a/a.std())(gaussian_filter(rng.standard_normal((M, M)).astype('f4'), r))
     A = wide(gaussian_filter(np.where(s, 1., 0), .5)) > .12; A &= np.isin(lab, WILD); flat = wide(np.minimum(.17-gaussian_filter(slope, 1), 0.1*(noise(5)+.4*noise(2)-1.1))) > 0; high = wide(z-3-.8*noise(3)) > 0;
     lab[A] = C['rock']; lab[A & high] = C['moss']; lab[A & flat] = C['shingle']
-    return np.clip((2-z)/.6, 0, 1).astype('f4')*(s | beach)
+    # dry ground that the map has as sea: a breakwater is rock, the lower part of a beach is sand; both go on a little way under the water
+    heap = up(mounds(src)); ghost = (L == C['sea']) & ~sea & ~heap
+    if ghost.any(): dn, (i, j) = distance_transform_edt(L == C['sea'], return_indices=True); ghost &= beach | (dn < 60) & (L[i, j] == C['sand']); n, m = label(ghost, np.ones((3, 3))); by = lambda q: np.isin(np.arange(m+1), n[binary_dilation(q, iterations=3)]); odd = (by(heap) & ~by(L == C["sand"]))[n] & ghost; heap |= odd; ghost &= ~odd          # the wider middle of a breakwater is rock like its arms
+    for m, c in ((ghost, 'sand'), (heap, 'rock')):
+        if m.any(): lab[(wide(gaussian_filter(np.where(binary_dilation(m, iterations=4), 1., 0), .5)) > .5) & np.isin(lab, [C['sea']]+[C['sand'], C['rough']]*(c == 'rock'))] = C[c]
+    return np.clip((2-z)/.6, 0, 1).astype('f4')*(s | beach | heap | ghost)
 def paved(src, lab):
     """Town ground nobody mapped, in a gap of a few metres between a road and its sidewalk, is more sidewalk. Changes lab; -> where the land-cover map sees roofs and paving, 0 to 1 (1 m, north up)."""
     e0, n0 = parse(src); M = SRC; k = len(lab)//M; L = lab[k//2::k, k//2::k]; road, side = L == C['asphalt'], L == C['sidewalk']; near = lambda a, d: distance_transform_edt(~a) < d
@@ -107,7 +121,7 @@ def paint(src):
     e0, n0 = parse(src); layers = layout(src)
     N = int(SRC/RES); lab = rasterize(layers, (N*SS, N*SS), fill=C['lot'], transform=from_origin(e0, n0+SRC, RES/SS, RES/SS), dtype='uint8')
 
-    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng); hard = paved(src, lab)
+    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng); bars(src, lab); hard = paved(src, lab)
     # LiDAR ground intensity at 1 m, north up
     f = scan_read(src, only=(2,)); m = np.asarray(f.classification) == 2; M = SRC
     i = np.clip((n0+SRC-np.asarray(f.y)[m]).astype(int), 0, M-1); j = np.clip((np.asarray(f.x)[m]-e0).astype(int), 0, M-1); ix = i*M+j

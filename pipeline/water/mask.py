@@ -74,4 +74,7 @@ def find(src):
     water &= ~dry(water, src, i, j, c, z, e0, n0)
     low = np.full((N, N), np.inf); m = (c == 0) & (z < 1.6) & (z > .4); np.minimum.at(low, (i[m], j[m]), z[m])
     cut = lambda a: a[PAD:-PAD, PAD:-PAD]
+    from pipeline.water.rivers import TIDE, padded, PAD as Q
+    U, S = padded(src)          # a river above the tide is no sea, though its water joins it
+    if S is not None: o = PAD-Q; water[o:N-o, o:N-o] &= ~(S > TIDE)
     return cut(water), cut(low), float(np.median(z[sea])) if sea.any() else None

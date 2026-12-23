@@ -4,7 +4,7 @@ From the scan's bare ground: lumps taken off the carriageway, the sidewalk's tru
 import sys, os, time, numpy as np, pandas as pd, shapely, geopandas as gpd
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, map_coordinates, median_filter
+from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, find_objects, gaussian_filter, label, map_coordinates, median_filter
 from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import DIR, PAD, STEP, N, fixed
@@ -42,18 +42,18 @@ def ground(g, road, walk, low, drive, L, dug, src):
         e0, n0 = parse(src); p, h, m = [], [], []
         for l, t in zip(R.geometry, R.top): c = shapely.get_coordinates(l); s = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]; u = np.arange(0, s[-1]+.5, .5).clip(0, s[-1]); p.append(np.c_[np.interp(u, s, c[:, 0]), np.interp(u, s, c[:, 1])]-[e0-PAD, n0-PAD]); h.append(np.interp(u, s, t)); v = c[-1]-c[0]; m.append(np.tile([-v[1], v[0]]/np.hypot(*v), (len(u), 1)))          # to the high side
         p, h, m = (np.concatenate(v) for v in (p, h, m)); i, j = np.nonzero(paved); d, k = cKDTree(p).query(np.c_[j, i], distance_upper_bound=4.); q = np.isfinite(d); q[q] = ((np.c_[j, i][q]-p[k[q]])*m[k[q]]).sum(1) > 0; i, j, t = i[q], j[q], h[k[q]]; q = g[i, j] < t-.2; g = g.copy(); g[i[q], j[q]] = t[q]
-    return pavement(g, road, walk, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & ~L.rim].values, 1.3)), src), dug)
-def pavement(g, road, walk, low, drive, dock, dug):
-    """-> ground with an even carriageway and room for the sidewalk slab, and the level the slab is lifted from (its surface less KERB). dock: where a wall stands on the edge of the road; the sidewalk behind it keeps its own height."""
+    return pavement(g, road, walk, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & ~L.rim].values, 1.3)), src), dug, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & (L.height > 2)].values, 8)), src))
+def pavement(g, road, walk, low, drive, dock, dug, cliff):
+    """-> ground with an even carriageway and room for the sidewalk slab, and the level the slab is lifted from (its surface less KERB). dock: where a wall stands on the edge of the road; the sidewalk behind it keeps its own height. cliff: near a high one; an even sidewalk at its foot is no part of the street above (a ledge in a building pit is)."""
     if not drive.any(): return g, g
     g = filled(g, road & ~dug); d = distance_transform_edt(drive); med = median_filter(g, 5); g = np.where((d >= 2) & (np.abs(g-med) > .06), med, g); s = soft(g, drive, .8); g = g+np.where(drive, (s-g)*np.clip(d-1, 0, 2)/2, 0)
     if not road.any() or not walk.any(): return g, g
     d = distance_transform_edt(road)
-    inner = road & (d >= 1); far, k = distance_transform_edt(~(inner if inner.any() else road), return_indices=True); street = g[tuple(k)]; dk = distance_transform_edt(~road)
-    back = walk & (dk >= 1.6) & (distance_transform_edt(walk | road) >= 1); b = np.full(g.shape, np.nan)
-    if back.any(): db, k = distance_transform_edt(~back, return_indices=True); b = np.where(db < 6, soft(g, walk, .8)[tuple(k)], np.nan)
+    inner = road & (d >= 1); far, k = distance_transform_edt(~(inner if inner.any() else road), return_indices=True); street = g[tuple(k)]; dk = distance_transform_edt(~road); foot = walk & cliff & (g < street-2); foot = binary_opening(foot, iterations=1); foot_, n = label(foot); foot &= np.array([False]+[len(v := g[b][foot_[b] == i+1]) >= 30 and np.ptp(np.percentile(v, (10, 80))) < .8 for i, b in enumerate(find_objects(foot_))])[foot_]; walk_ = walk & ~foot
+    back = walk_ & (dk >= 1.6) & (distance_transform_edt(walk_ | road) >= 1); b = np.full(g.shape, np.nan)
+    if back.any(): db, k = distance_transform_edt(~back, return_indices=True); b = np.where(db < 6, soft(g, walk_, .8)[tuple(k)], np.nan)
     up = np.nan_to_num(b-KERB-street); strip = distance_transform_edt(~walk)[tuple(distance_transform_edt(~road, return_distances=False, return_indices=True))]; least = -.08-.06*dk-.25*np.clip(strip-1, 0, None); up = np.maximum(np.where(dk < 3, np.minimum(up, .3+.25*dk), up), least); top = street+KERB+up*np.clip(dk/1.6, 0, 1); top = np.where(far > 9, g+.02, top); own = walk & (dock & road)[tuple(distance_transform_edt(~road, return_distances=False, return_indices=True))] & np.isfinite(b); top = np.where(own, b, top)            # level across, from the kerb to the height measured behind it
-    dw, k = distance_transform_edt(~walk, return_indices=True); top = np.where(dw < 5, soft(top, walk, .6)[tuple(k)], g+KERB); slab = top-KERB
+    top = soft(top, walk_, .6) if not foot.any() else np.where(foot, soft(g, foot, .8), soft(top, walk_, .6)); dw, k = distance_transform_edt(~walk, return_indices=True); top = np.where(dw < 5, top[tuple(k)], g+KERB); slab = top-KERB
     g = np.where(~walk & (dw < 2), np.minimum(g, top+.05+np.maximum(dw-1, 0)), g)          # a bank behind the sidewalk begins at its edge
     return np.where(walk, np.clip(g, slab-.25, np.where(low, slab-.07, slab+.08*np.clip(dk/1.5-1.7, 0, 1))), g), slab          # 15 cm down by the kerb (grass strips count on that), lower where cars and wheelchairs cross, nearly up to the surface at the back, so that yards meet it
 def indoors(src):

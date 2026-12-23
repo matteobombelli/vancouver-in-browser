@@ -153,6 +153,23 @@ def joined(W, gap=4.):
             h = W[i][2][-1]-W[i][1][-1], W[j][2][0]-W[j][1][0]
             if min(h) > .5*max(h): more.append((np.array([b[i], a[j]]), np.array([W[i][1][-1], W[j][1][0]]), np.array([W[i][2][-1], W[j][2][0]])))
     return W+more
+def linked(P, z, W, gap=10.):
+    """High street edges (over 2 m) that break off and go on within a few metres, where the edge changes from the road's side to the sidewalk's: what lies between, as the points have it. -> the pieces to add"""
+    T = [w for w in W if np.median(w[2]-w[1]) > 2]
+    if len(T) < 2: return []
+    a, b = (np.array([w[0][k] for w in T]) for k in (0, -1)); t = b-a; t /= np.hypot(*t.T)[:, None]; more = []
+    for i in range(len(T)):
+        d = a-b[i]; l = np.hypot(*d.T); ok = (l < gap) & (t@t[i] > .5) & (d@t[i] > .4*l); ok[i] = False
+        if l[np.arange(len(T)) != i].min() < .3 or not ok.any(): continue          # it goes on
+        j = np.flatnonzero(ok)[np.argmin(l[ok])]; n = np.array([d[j][1], -d[j][0]])/l[j]; mean = lambda q, r=.8: np.median(z[k]) if (k := np.hypot(*(P-q).T) < r).sum() > 1 else np.nan
+        lo, hi = (np.array([np.median(T[k][m]) for k in (i, j)]) for m in (1, 2)); mid = (lo.mean()+hi.max())/2; path = [b[i]]
+        for f in ((.2, .5, .8) if l[j] > 5 else (.5,)):          # the outermost place that is still up
+            q = b[i]+f*d[j]; up = [o for o in np.arange(-3, 3.1, .25) if mean(q+n*o) > mid]
+            if l[j] <= 6 and (not up or mean(q+n*3.4) > mid): path.append(q); continue          # a deck above, or a neighbour's wall: straight across
+            if not up or mean(q+n*3.4) > mid: break
+            path.append(q+n*(max(up)+.4 if l[j] > 5 else 0))
+        else: path = np.array([*path, a[j]]); more += [(path[k:k+2], np.repeat(lo.min(), 2), np.repeat(hi.max(), 2)) for k in range(len(path)-1)]
+    return more
 def free(P, z, e0, n0, taken):
     """Walls the lot lines don't know of: trace, check with the points, then follow each one as far as it goes."""
     A, B = trace(P, z, e0, n0, taken); w = once(search(P, z, A, B)); out = []
@@ -197,8 +214,13 @@ def walls(src):
         for d in np.arange(0, 2.7, .2):
             if shapely.contains_xy(road, *(s+n*d).T).mean() < .15: return (w[0]+n*(d+.08), *w[1:])
         return w
+    def even(w):
+        """The top of a high street edge is the road's own height a few metres in, not what the scan saw where only the drawing has road."""
+        a, b = w[0][0], w[0][-1]; t = (b-a)/np.hypot(*(b-a)); n = np.array([t[1], -t[0]])
+        if np.median(w[2]-w[1]) < 2: return w
+        up = [np.median(z[k]) if (k := np.hypot(*(P-q+n*3.5).T) < 1.2).sum() > 2 and shapely.contains_xy(road, *(q-n*3.5)) else -99 for q in w[0]]; return w[0], w[1], np.where(np.array(up) > w[2]+.5, up, w[2])
     def dock(w):
-        w = high(w)
+        w = even(high(w))
         for v in keep(place(w, road, 1.), lambda q: shapely.contains_xy(rim, *q.T) & ~roof[tuple(np.clip(((q[:, a]-o)/.5).astype(int), 0, 2*SRC-1) for a, o in ((1, n0), (0, e0)))]):
             if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .36: yield v
     docks = joined(once([v for w in search(P, z, *pieces(kerb)) for v in dock(w)]))
@@ -213,7 +235,7 @@ def walls(src):
         if shapely.contains_xy(ways.walk, *(q-n*.8).T).mean() < .6 or shapely.contains_xy(street, *(q+n*2).T).mean() > .3: return
         for v in keep((w[0]+n*(d+.08), *w[1:]), lambda q: shapely.contains_xy(near, *q.T)):
             if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .6: yield v
-    rims = joined(once([v for w in search(P, z, *pieces(line)) for v in rim(w)])); held = shapely.union_all([shapely.LineString(d[0]).buffer(1.) for d in docks]); shapely.prepare(held); rims = [x for v in rims for x in (keep(v, lambda q: ~shapely.contains_xy(held, *q.T)) if docks else [v])]; count = len(docks); docks = docks+rims
+    rims = joined(once([v for w in search(P, z, *pieces(line)) for v in rim(w)])); held = shapely.union_all([shapely.LineString(d[0]).buffer(1.) for d in docks]); shapely.prepare(held); rims = [x for v in rims for x in (keep(v, lambda q: ~shapely.contains_xy(held, *q.T)) if docks else [v])]; count = len(docks); docks = docks+rims; docks += linked(P, z, docks)
     old = vec('osm_infrastructure', box); old = old[old['class'].isin(['retaining_wall', 'wall'])].geometry.values
     L = shapely.get_parts(shapely.line_merge(U(shapely.set_precision(shapely.boundary(lots), .05)))) if len(lots) else np.zeros(0, object)
     old = shapely.intersection(np.r_[old, vec('dnv_retaining_walls', box).geometry.values], box); A, B = (np.concatenate(v) for v in zip(pieces(L), pieces(old[~shapely.is_empty(old)])))

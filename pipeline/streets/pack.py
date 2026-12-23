@@ -1,7 +1,9 @@
 """What streets/ways.py decides + terrain heights -> raised sidewalks, grass strips, kerbs, park drives, paths, steps and road paint, one mesh per 500 m leaf.
 usage: python -m pipeline.streets.pack 490500_5458500      (after buildings.build and trees.pack)
 COLOR_0: linear colour, and in its alpha the ground class (index into ground.paint.NAMES), which tells the shader what the surface is."""
-import sys, subprocess, time, numpy as np, pandas as pd, geopandas as gpd, shapely
+import sys, subprocess, time
+from functools import lru_cache, partial
+import numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 from shapely import LineString, Point
@@ -41,15 +43,41 @@ def cross_sections(lines, road, zone):
         smooth = lambda a: gaussian_filter1d(median_filter(np.interp(s, s[ok], a[ok]), 9, mode='nearest'), 3, mode='nearest')      # 12 m: no wobble in the paint
         l.W, l.c = smooth(W), smooth((hi+lo)/2); l.hw = float(np.median(l.W[ok]))/2
 
-def ribbon(l, off, width, dash=False):
-    """A painted line at lateral offset off(s) from the true centre."""
+def splits(lines, first, near=.82):
+    """Carriageways that part or join at a small angle lie on top of each other there. l.rivals: whose lanes l must not paint on, as (o, k, m): the points nearer to o than k times their distance from l, plus m.
+    first(l, o, through): above 0 if l goes before o and keeps all its lines, below 0 if o does, 0 if the middle divides them, None if they are no such pair."""
+    tree = shapely.STRtree([l.g for l in lines]); seen = set(); xy = lambda l, d: shapely.get_coordinates(l.g.interpolate(min(max(d, 0), l.L)))[0]; unit = lambda v: v/max(np.hypot(*v), .1)
+    for l in lines: l.rivals = []
+    for i, l in enumerate(lines):
+        for d, sg in ((0, 1), (l.L, -1)):
+            q = l.g.interpolate(d); u = unit(xy(l, d+30*sg)-xy(l, d))          # the way on over 30 m: on the map halves often part with a sharp bend
+            for j in tree.query(q, predicate='dwithin', distance=.5):
+                o = lines[j]; a = o.g.project(q)
+                if i == j or (i, j) in seen or max(u@unit(xy(o, a+b)-xy(o, a)) for b in (-30, 30)) < near: continue          # the same way on from here, not one behind the other
+                k = first(l, o, 5 < a < o.L-5); seen |= {(i, j), (j, i)}
+                if k is None: continue
+                if k <= 0: l.rivals.append((o, 1, o.half-l.half) if k == 0 else (o, 0, o.hw))
+                if k >= 0: o.rivals.append((l, 1, l.half-o.half) if k == 0 else (l, 0, l.hw))
+
+def mine(l, q):
+    """Which points of l's paint are not on the lanes of a rival."""
+    ok = np.ones(len(q), bool); q = shapely.points(q)
+    for o, k, m in l.rivals: a = shapely.line_locate_point(o.g, q); ok &= (shapely.distance(o.g, q) > k*shapely.distance(l.g, q)+m-.05) | (a <= 0) | (a >= o.L)
+    return ok
+
+def ribbon(l, off, width, dash=False, rivals=()):
+    """A painted line at lateral offset off(s) from the true centre. With rivals=l.rivals: without what lies on their lanes."""
     d = np.arange(0, l.L+1.5, 1.5).clip(max=l.L); p, t, n = l.at(d); q = p+n*(np.interp(d, l.s, l.c+off))[:, None]
     if len(d) < 2: return []
     g = LineString(q)
-    if not dash: return [g.buffer(width/2, cap_style='flat', join_style='round', quad_segs=2)]
+    if not dash:
+        runs = [q]
+        if rivals: ok = mine(l, q); runs = [x for x in np.split(q, np.flatnonzero(np.diff(ok))+1) if len(x) > 1 and mine(l, x[:1])[0]]
+        return [LineString(x).buffer(width/2, cap_style='flat', join_style='round', quad_segs=2) for x in runs]
     s = np.arange(1, g.length-3, 9.)                                 # 3 m on, 6 m off
     if not len(s): return []
     pts = shapely.get_coordinates(shapely.line_interpolate_point(g, np.stack([s, s+1.5, s+3], 1).ravel())).reshape(-1, 3, 2)
+    if rivals: pts = pts[mine(l, pts.reshape(-1, 2)).reshape(-1, 3).all(1)]
     return list(shapely.buffer(shapely.linestrings(pts), width/2, cap_style='flat'))
 
 def across(c, t, n, lo, hi, along, width):
@@ -66,7 +94,7 @@ def highway(r):
     for lines, others in ((main, ramps), (ramps, main)):
         block = U([shapely.buffer(o.g, 5.2 if others is main else 2.1, cap_style='flat') for o in others])       # an edge line stops where the other joins
         for l in lines:
-            l.s = np.arange(0, l.L+4, 4).clip(max=l.L); l.c = np.zeros(len(l.s)); half = 2.3
+            l.s = np.arange(0, l.L+4, 4).clip(max=l.L); l.c = np.zeros(len(l.s)); half = 2.3; l.lanes = 1
             if lines is main:
                 p, t, n = l.at(l.s); gap = np.full(len(p), np.nan)
                 for k in range(len(p)):                               # the other direction, on the left
@@ -80,9 +108,13 @@ def highway(r):
                 if np.median(t[:, 0]+.01*t[:, 1]) > 0:                # once, not from both sides
                     for run in np.split(np.arange(len(p)), np.flatnonzero(np.diff(near.astype(int)))+1):
                         if near[run[0]] and len(run) > 3: wall.append(LineString(median_filter(q[run], (5, 1), mode='nearest')).buffer(.3, cap_style='flat'))
-                lanes = 3 if half > 4.8 else 2
-                for k in range(1, lanes): white += ribbon(l, half-2*half*k/lanes, .12, dash=True)
-            yellow += [g.difference(block) for g in ribbon(l, half, .13)]; white += [g.difference(block) for g in ribbon(l, -half, .13)]
+                l.lanes = 3 if half > 4.8 else 2
+            l.half = l.hw = half
+        splits(lines, lambda l, o, through: 0, .5)                 # ramps fork wider than streets
+        for l in lines:
+            half = l.half
+            for k in range(1, l.lanes): white += ribbon(l, half-2*half*k/l.lanes, .12, dash=True, rivals=l.rivals)
+            yellow += [g.difference(block) for g in ribbon(l, half, .13, rivals=l.rivals)]; white += [g.difference(block) for g in ribbon(l, -half, .13, rivals=l.rivals)]
     return U(yellow), U(white), U(wall)
 
 def paint(load, r, road, closed):
@@ -168,10 +200,17 @@ def paint(load, r, road, closed):
         crosswalk(p, t[0], n[0], l.hw, is_zebra(p))
 
     # --- lines
+    for l in lines: l.half = 0
+    one = lru_cache(None)(lambda l: int(np.abs(flow(l, np.linspace(0, l.L, 9))).mean() > .6)); rank = lambda l: -list(HALF).index(l.cls)
+    def first(l, o, through):
+        """A one-way half against what it parts from: a street that goes on, or one with two directions, or a bigger one keeps its lines."""
+        if not (one(l) or one(o)): return None
+        return -1 if through else one(o)-one(l) or np.sign(rank(l)-rank(o))
+    splits(lines, first)
     for l in lines:
         arts = shapely.contains_xy(arterial, *l.at(np.linspace(0, l.L, 9))[0].T).mean() > .6
         if not (l.cls in MAIN or (arts and l.cls != 'living_street')) or l.L < 12: continue
-        mid = l.at(np.linspace(0, l.L, 9))[0]; is_one = np.abs(flow(l, np.linspace(0, l.L, 9))).mean() > .6
+        mid = l.at(np.linspace(0, l.L, 9))[0]; is_one = one(l)
         W = l.W; lo, hi = -W/2, W/2                                   # right and left kerbs about the centre
         hit = bikes[bikes.distance(l.g) < 9]
         if len(hit):                                                 # the city stores one record per block; ignore routes that only cross
@@ -203,18 +242,19 @@ def paint(load, r, road, closed):
         two = max(lanes//2, 1); mid = (lo+hi)/2; at = [mid-1.5, mid+1.5] if quiet else [lo+(hi-lo)*(k+.5)/lanes for k in range(lanes)] if is_one or (l.cls == 'trunk' and lanes == 3) else [mid+(e-mid)*(k+.5)/two for e in (lo, hi) for k in range(two)]
         for o in at: worn['track'] += ribbon(l, o-.78, .5)+ribbon(l, o+.78, .5); worn['oil'] += ribbon(l, o, .5)
         if quiet or arts: worn['parked'] += ribbon(l, lo+1.1, 1.1)+ribbon(l, hi-1.1, 1.1)
+        line = partial(ribbon, l, rivals=l.rivals)
         if is_one:
-            for k in range(1, lanes): white += ribbon(l, lo+(hi-lo)*k/lanes, .12, dash=True)
+            for k in range(1, lanes): white += line(lo+(hi-lo)*k/lanes, .12, dash=True)
         elif l.cls == 'trunk' and lanes == 3:                       # one lane each way and one in the middle that changes direction
-            for k in (1, 2): yellow += ribbon(l, lo+(hi-lo)*k/3, .12, dash=True)
-            for e in (lo+.35, hi-.35): white += ribbon(l, e, .12)
+            for k in (1, 2): yellow += line(lo+(hi-lo)*k/3, .12, dash=True)
+            for e in (lo+.35, hi-.35): white += line(e, .12)
         else:
             half = max(lanes//2, 1); mid_off = (lo+hi)/2
             if arts or l.cls in ('trunk', 'primary', 'secondary'):
-                for d in (-.14, .14): yellow += ribbon(l, mid_off+d, .11)
-            else: yellow += ribbon(l, mid_off, .12)
+                for d in (-.14, .14): yellow += line(mid_off+d, .11)
+            else: yellow += line(mid_off, .12)
             for k in range(1, half):
-                white += ribbon(l, mid_off+(hi-mid_off)*k/half, .12, dash=True)+ribbon(l, mid_off+(lo-mid_off)*k/half, .12, dash=True)
+                white += line(mid_off+(hi-mid_off)*k/half, .12, dash=True)+line(mid_off+(lo-mid_off)*k/half, .12, dash=True)
     # nothing runs through junctions, crosswalks or onto the pavement
     stop = U(stops) if stops else shapely.Polygon(); cw = U(cross)
     excl = U([U(Z).buffer(1, quad_segs=2), cw.buffer(1.4, quad_segs=2), stop.buffer(.2)])
@@ -257,7 +297,7 @@ def drawn(G, src):
     land = G.land
     if level(src) is None: return land
     from pipeline.terrain import pack as t
-    d = dtm(src); X, Y, H, _, W, T = t.near(src, d, t.shore(src), t.wallzone(d, src), t.beds(src)); T = T[(W[T, 0] == 0).all(1)]; P = np.c_[X+G.e0, Y+G.n0, H]; Q = P[T]; T = T[np.any([(m := Q[:, u].mean(1))[:, 2]-land(m[:, :2]) > .01 for u in ([0], [1], [2], [0, 1], [1, 2], [2, 0], [0, 1, 2])], 0)]; A, B, C_ = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]; b, c = B-A, C_-A
+    d = dtm(src); X, Y, H, _, W, T = t.near(src, d, t.shore(src), t.wallzone(d, src), t.beds(src, d)); T = T[(W[T, 0] == 0).all(1)]; P = np.c_[X+G.e0, Y+G.n0, H]; Q = P[T]; T = T[np.any([(m := Q[:, u].mean(1))[:, 2]-land(m[:, :2]) > .01 for u in ([0], [1], [2], [0, 1], [1, 2], [2, 0], [0, 1, 2])], 0)]; A, B, C_ = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]; b, c = B-A, C_-A
     w = b[:, 0]*c[:, 1]-b[:, 1]*c[:, 0]; k = np.abs(w) > 1e-3; A, b, c, w, T = A[k], b[k], c[k], w[k], T[k]; tree = shapely.STRtree(shapely.polygons(P[T][:, :, :2]))
     def f(xy):
         xy = np.asarray(xy, float).reshape(-1, 2); z = land(xy); i, k = tree.query(shapely.points(xy), predicate='intersects')

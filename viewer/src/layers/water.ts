@@ -37,12 +37,13 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
 ` + s.fragmentShader.replace('#include <opaque_fragment>', `
       vec2 dx = dFdx(vSea), dz = dFdy(vSea);
       float px = max(length(abs(dx) + abs(dz)), 1e-3), lost = 0.; vec2 g = vec2(0.);
-      mat2 R = mat2(.8, .6, -.6, .8), M = mat2(1.);
+      mat2 R = mat2(.8, .6, -.6, .8), M = mat2(1.), M0 = mat2(.6, -.8, .8, .6);
       // wind patches: slicks (0) and ruffled water (1), on two scales
       float ruffle = clamp(.5 + 1.3 * slope(R * vSea / 190. + uTime * .004).x + 1.1 * slope(vSea / 670.).y, 0., 1.);
       float len = 23., amp = .045;
 #ifdef POND
-      len = 7.; amp = vColor.a > .75 ? .016 : .009; // sheltered
+      float rapid = vColor.a > .75 ? clamp((1. - vColor.a) * 4.25, 0., 1.) : 0.; // a river, the steeper the wilder
+      len = 7.; amp = vColor.a > .75 ? .016 + .05 * rapid : .009; // sheltered
 #endif
       for (int k = 0; k < 5; k++) {
         float keep = 1. - smoothstep(.12, .45, px / len);
@@ -66,6 +67,12 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       body = vColor.rgb * (vColor.a > .75 ? .16 : .75) * uLit;
 #endif
       vec3 col = mix(body, sky, F) * (1.07 - .14 * ruffle);
+#ifdef POND
+      if (rapid > .02) { // white water: torn patches that churn in place, finer ones only near by
+        vec2 q = vSea + .5 * slope(vSea / 3. + uTime * .3); float f = .5 + .28 * slope(q / 2.3 + vec2(uTime * .5, 0.)).x + .22 * slope(R * q / .9 - vec2(0., uTime * .8)).y * (1. - smoothstep(.2, .6, px)) + .14 * slope(M0 * q / .35 + uTime).x * (1. - smoothstep(.08, .25, px));
+        col = mix(col, vec3(.5, .54, .54) * uLit, smoothstep(1.02 - .8 * rapid, 1.5 - .8 * rapid, f + .25) * .85);
+      }
+#endif
 #ifdef POND
       if (vColor.a < .25) { outgoingLight = vColor.rgb * .8 * uLit + vColor.rgb * lampLight(vec3(vSea.x, vLevel, vSea.y)); } else {
 #endif
