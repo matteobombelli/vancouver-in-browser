@@ -203,7 +203,7 @@ def walls(src):
             if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .36: yield v
     docks = joined(once([v for w in search(P, z, *pieces(kerb)) for v in dock(w)]))
     # a drop at the back of a sidewalk: the paving keeps its level up to its drawn edge and the wall stands there, though the real edge may lie a step or two inside
-    back = shapely.boundary(U([road, ways.walk])); shapely.prepare(back); line = shapely.intersection(back, box); near = back.buffer(1.2); shapely.prepare(near)
+    back = shapely.boundary(U([road, ways.walk])) or shapely.LineString(); shapely.prepare(back); line = shapely.intersection(back, box); near = back.buffer(1.2); shapely.prepare(near)
     def rim(w):
         a, b = w[0][0], w[0][-1]; t = (b-a)/np.hypot(*(b-a)); n = np.array([t[1], -t[0]]); m = (a+b)/2          # n: to the low side
         for d in np.arange(-.5, 2.8, .25):
