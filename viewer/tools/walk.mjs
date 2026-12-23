@@ -9,7 +9,7 @@ const WALKS = [
   ['into a wall', '491190,5458950,8,45,0', 8, 'held'],
   ['along a street', '495300,5456100,30,0,0', 6, 'moves'],
   ['over a bridge', '489926,5458032,80,64,-88', 6, 'bridge'],
-  ['up a hill', '491500,5454600,140,0,0', 6, 'moves'],
+  ['up a hill', '495652.7,5463850,161,0,0', 6, 'moves'],          // Moody Avenue, 11 %
 ]
 const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })); let bad = 0
 try {
