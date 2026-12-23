@@ -7,18 +7,18 @@ from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filt
 from scipy.spatial import cKDTree
 import shapely
 from pipeline.common.ground import DIR, dtm, level
-from pipeline.retaining.mesh import active, triangles
+from pipeline.retaining.mesh import active, triangles, turn, turned
 from pipeline.common.grid import ROOT, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
 from pipeline.water.mask import masks
 from pipeline.water.ponds import ponds
 from pipeline.shoreworks.shore import decks, floats, walls, raster, openwater, wet, terrace
 def shore(src):
-    """Signed distance to the coast (+ in the sea), its gradient, and the distance to land."""
-    w = masks(src)[0]
+    """Signed distance to the coast (+ in the sea), its gradient, the distance to land, and the sea as the mask has it."""
+    w = known = masks(src)[0]
     # decks on piles are meshes, not land, and nothing under a floating dock is land either
     w = wet(w, src) | (raster([p for p, _ in floats(src)[0]]) & (dtm(src) < 1.6)); off = distance_transform_edt(w) if w.any() else np.zeros(w.shape); on = distance_transform_edt(~w) if not w.all() else np.zeros(w.shape)
-    sd = gaussian_filter(np.where(w, off-.5, .5-on) if w.any() else np.full(w.shape, -99.), 1.2); return sd, np.gradient(sd), off
+    sd = gaussian_filter(np.where(w, off-.5, .5-on) if w.any() else np.full(w.shape, -99.), 1.2); return sd, np.gradient(sd), off, known
 def beds(src):
     """Where a lake or pond is, the height of its bed; elsewhere very high."""
     e0, n0 = parse(src); B = np.full((SRC+1, SRC+1), 1e4)
@@ -29,7 +29,7 @@ def grid(G, S, step, Z, B, land=None):
     """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it. land: known heights of the nodes. -> x, y, height, normals of the land, True where a node was slid."""
     n = int(round(SRC/step))+1; x = np.arange(n)*step; X, Y = np.meshgrid(x, x)
     at = lambda A, X, Y: map_coordinates(A, [Y, X], order=1, mode='nearest')
-    sd, (gy, gx), off = S; s, dx, dy = at(sd, X, Y), at(gx, X, Y), at(gy, X, Y)
+    sd, (gy, gx), off, known = S; s, dx, dy = at(sd, X, Y), at(gx, X, Y), at(gy, X, Y)
     snap = np.abs(s) < .48*step; t = np.where(snap, s/np.maximum(dx*dx+dy*dy, .25), 0); mx, my = -t*dx, -t*dy; ex, ey = (X < .1) | (X > SRC-.1), (Y < .1) | (Y > SRC-.1)      # tile edges stay straight
     mx[ex] = 0; my[ey] = 0; k = np.minimum(1, .48*step/np.maximum(np.hypot(mx, my), 1e-9)); PX, PY = X+mx*k, Y+my*k
     sea = (s > 0) & ~snap; u = np.clip(at(off, PX, PY)/15, 0, 1); L = np.maximum(at(G, PX, PY), .45)
@@ -37,22 +37,24 @@ def grid(G, S, step, Z, B, land=None):
     H = np.where(sea, -1-5*u*u*(3-2*u), L)
     # at a seawall: land beside it snaps just behind the wall at the top height, what is below it drops straight down there too
     Z, sw, (wy, wx), top, foot, ledge, deck, roof = Z; w, ux, uy = at(sw, X, Y), at(wx, X, Y), at(wy, X, Y); zone = at(Z, X, Y) > .2 if step < 5 else at(Z, X, Y) > .01
-    high = zone & (np.abs(w) < .48*step); under = zone & (w >= .48*step) & (w < 1.5*step+2.5)
-    g2 = np.maximum(ux*ux+uy*uy, .25); t = np.where(high | under, (w+np.where(high, .5, .4))/g2, 0); hx, hy = np.where(ex, X, X-t*ux), np.where(ey, Y, Y-t*uy)
+    high = zone & (np.abs(w) < .48*step); under = zone & (w >= .48*step) & (w < min(1.9*step, 1.5*step+2.5))          # one row of nodes, also across a cell's corner
+    g2 = np.maximum(ux*ux+uy*uy, .25); t = np.where(high | under, (w+np.where(high, .5, .4))/g2, 0); t = np.where(under, np.minimum(t, (w+1)/np.sqrt(g2)), t); hx, hy = np.where(ex, X, X-t*ux), np.where(ey, Y, Y-t*uy)
     PX = np.where(high | under, hx, PX); PY = np.where(high | under, hy, PY); k = 1/np.sqrt(g2)
-    H = np.where(high, at(top, PX, PY), np.where(under, at(foot, PX+2*ux*k, PY+2*uy*k), H)); low = (at(ledge, X, Y) > .2) & (w > -.1) & (H < 1.3)
+    H = np.where(high, at(top, PX, PY), np.where(under, np.where(s > 0, np.minimum(at(foot, PX+2*ux*k, PY+2*uy*k), .17), at(foot, PX+2*ux*k, PY+2*uy*k)), H)); low = (at(ledge, X, Y) > .2) & (w > -.1) & (H < 1.3)
     H = np.where(low, .17, H)      # the low shelf at a wall's foot dips just under the sea, or its edge shows as teeth
     i, j = (np.clip(np.round(v), 0, SRC).astype(int) for v in (PY, PX)); H = np.minimum(H, B[i, j])
     if step < 5:        # under a deck nothing stands, and nothing pokes up through the landmark's terrace
         H = np.where((at(deck, PX, PY) > .99) & ~high, np.minimum(H, -1.), H); H = np.minimum(H, at(roof, PX, PY))
+    # on the tile's own edge what both tiles know: the ground where it is, or the sea; a slid shore or a wall's foot would be another one on the other side
+    rim = ex | ey; low &= ~rim; wet_ = known[np.round(Y).astype(int), np.round(X).astype(int)]; PX, PY = np.where(rim, X, PX), np.where(rim, Y, PY); sea = np.where(rim, wet_, sea); H = np.where(rim, np.minimum(np.where(wet_, -1., np.maximum(at(G, X, Y), .45) if land is None else land), B[np.round(Y).astype(int), np.round(X).astype(int)]), H)
     gy, gx = np.gradient(at(G, PX, PY), step); Nn = np.stack([-gx, -gy, np.ones_like(H)], -1); return PX, PY, H, Nn/np.linalg.norm(Nn, axis=2)[..., None], snap | high | under | low, sea
-def mesh(g, tol, must, cut=None):
+def mesh(g, tol, must, cut=None, turns=None):
     """-> node triangles of an error-bounded mesh over grid()'s result, without the cells in `cut`."""
     X, Y, H, _, slid, sea = g; n = len(H)-1; t = np.where(sea, 6*tol.max(), tol); near = must | binary_dilation(slid, np.ones((3, 3)))
     T, C = triangles(active(H, t, near)); h = H.ravel()
-    # a small square on a steep step is split along the step, or its edge comes out as teeth
-    o = np.argsort(C, kind='stable'); c = C[o]; k = np.flatnonzero((c[1:] == c[:-1]) & (c[1:] >= 0)); a = c[k]+c[k]//n; q = np.stack([a, a+1, a+n+2, a+n+1]); z = h[q]; even = (c[k]//n+c[k] % n) % 2 == 0; other = np.where(even, np.abs(z[1]-z[3]) < np.abs(z[0]-z[2]), np.abs(z[0]-z[2]) < np.abs(z[1]-z[3])); f = (np.ptp(z, 0) > 2) & other
-    e = even[f]; p = q[:, f]; T[o[k[f]]] = np.where(e[:, None], np.stack([p[0], p[1], p[3]], 1), np.stack([p[0], p[1], p[2]], 1)); T[o[k[f]+1]] = np.where(e[:, None], np.stack([p[1], p[2], p[3]], 1), np.stack([p[0], p[2], p[3]], 1))
+    K = turned(H, C)
+    if turns is not None: own = slid | sea; K = np.where(own[:-1, :-1] | own[:-1, 1:] | own[1:, 1:] | own[1:, :-1], K, turns)          # as the ground file has them; at the shore, where nodes moved, its own
+    T = turn(T, C, K)
     return T if cut is None else T[(C < 0) | ~cut.ravel()[C]]
 THICK, PROUD, SINK = .26, .05, .6          # of a wall, metres; how far it stands above the ground it holds; how deep its face goes into the ground at its foot
 def solids(S, V, kind):
@@ -83,13 +85,15 @@ def wallzone(G, src):
     top = np.maximum(G, .45); P = [shapely.get_coordinates(shapely.segmentize(l, .5)) for l in lines]
     if not P: return zone.astype('f4'), sd, np.gradient(sd), top, np.where(water, -1., top), zone.astype('f4'), raster([p.buffer(-.3) for p, _ in decks(src)]).astype('f4'), np.where(raster([T[0]]), T[1]-.1, 1e4)
     V = np.concatenate(P); h = np.concatenate([np.interp([l.project(shapely.Point(p)) for p in v], np.r_[0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))], t) for l, v, (Q, _, t) in zip(lines, P, W)])
-    i, j = np.nonzero(zone); top[i, j] = h[cKDTree(V).query(np.c_[j, i], workers=2)[1]]
+    tip = np.concatenate([np.isin(np.arange(len(p)), [] if np.allclose(p[0], p[-1]) else [0, len(p)-1]) for p in P]); ledge = raster(lines, 10); i, j = np.nonzero(ledge); d, k = cKDTree(V).query(np.c_[j, i], workers=2)
+    past = tip[k] & (d > 1.5); zone[i[past], j[past]] = ledge[i[past], j[past]] = False          # beyond a wall's end the shore is its own again
+    top[i, j] = np.where(zone[i, j], h[k], top[i, j])
     deck = raster([p.buffer(-.3) for p, _ in decks(src)]).astype('f4'); roof = np.where(raster([T[0]]), T[1]-.1, 1e4)
-    return zone.astype('f4'), sd, np.gradient(sd), top, np.where(water, -1., np.maximum(G, .45)), raster(lines, 10).astype('f4'), deck, roof
+    return zone.astype('f4'), sd, np.gradient(sd), top, np.where(water, -1., np.maximum(G, .45)), ledge.astype('f4'), deck, roof
 def near(src, G, S, Z, B):
     """Level 0 of the whole tile -> flat arrays x, y, height, normal, (wall: 1-4 face, 17-20 coping | darkness of the corner, or height above the foot | 1 = ground, but no node of the grid), triangles."""
-    L = level(src) or dict(nodes=None, must=np.zeros((601, 601), bool), tol=np.full((601, 601), .05), cut=None, tri=np.zeros((0, 3, 3)))
-    g = grid(G, S, 2.5, Z, B, L['nodes']); T = mesh(g, L['tol'], L['must'], L['cut']); X, Y, H, Nn, slid, sea = (v.reshape(-1, 3) if v.ndim == 3 else v.ravel() for v in g); shore = binary_dilation((slid | sea).reshape(601, 601), iterations=2).ravel(); W = np.zeros(len(X), 'u1'); deep = np.zeros(len(X), 'u1')
+    L = level(src) or dict(nodes=None, must=np.zeros((601, 601), bool), tol=np.full((601, 601), .05), cut=None, turn=None, tri=np.zeros((0, 3, 3)))
+    g = grid(G, S, 2.5, Z, B, L['nodes']); T = mesh(g, L['tol'], L['must'], L['cut'], L['turn']); X, Y, H, Nn, slid, sea = (v.reshape(-1, 3) if v.ndim == 3 else v.ravel() for v in g); shore = binary_dilation((slid | sea).reshape(601, 601), iterations=2).ravel(); W = np.zeros(len(X), 'u1'); deep = np.zeros(len(X), 'u1')
     c = L['tri'].reshape(-1, 3); node = np.isclose(c[:, 0] % 2.5, 0) & np.isclose(c[:, 1] % 2.5, 0); at = np.round(c[:, 1]/2.5).astype(int)*601+np.round(c[:, 0]/2.5).astype(int); node &= np.abs(H[at]-c[:, 2]) < .002          # the cells' own corners are the grid's
     u, inv = np.unique(np.round(c[~node]*1000).astype('i8'), axis=0, return_inverse=True); i = np.zeros(len(c), int); i[node] = at[node]; i[~node] = len(X)+inv.ravel(); n = len(X); X, Y, H, W = np.r_[X, u[:, 0]/1000], np.r_[Y, u[:, 1]/1000], np.r_[H, u[:, 2]/1000], np.r_[W, np.zeros(len(u), 'u1')]
     _, k = np.unique(u[:, :2], axis=0, return_inverse=True); k = k.ravel(); top = np.full(k.max()+1 if len(k) else 0, -1e9); np.maximum.at(top, k, u[:, 2]); own = np.r_[np.zeros(n, 'u1'), np.ones(len(u), 'u1')]; deep = np.r_[deep, (np.clip((top[k]-u[:, 2])/900, 0, 1)*255).astype('u1')]          # in the corner under a wall it is darker

@@ -114,10 +114,10 @@ def trace(P, z, e0, n0, taken):
         s = np.nan_to_num(np.where(np.isfinite(u2-l2) & (np.sign(u2-l2)*s < .55*np.abs(s)*np.minimum(1, np.abs(s)/np.maximum(np.abs(u2-l2), .01))), 0, s)); k = np.abs(s) > np.abs(best); best[k] = s[k]; turn[k] = m
     S = np.zeros(w*w, 'f4'); S[q] = np.abs(best); keep = S[q] > LOW+.04; o = np.round(np.c_[np.cos(A), -np.sin(A)]*1.2).astype(int); o = (o[:, 0]*w+o[:, 1])[turn]
     keep &= (S[q] >= S[q+o]*.999) & (S[q] >= S[q-o]*.999)
-    E = np.zeros(w*w, bool); E[q[keep]] = True; L, m = label(binary_dilation(E.reshape(w, w), np.ones((2, 2))), np.ones((3, 3))); L = L.ravel()[q[keep]]; X = np.c_[q[keep] % w, q[keep]//w]-pad+.5; o = np.argsort(L); out = []
+    E = np.zeros(w*w, bool); E[q[keep]] = True; L, m = label(binary_dilation(E.reshape(w, w), np.ones((2, 2))), np.ones((3, 3))); L = L.ravel()[q[keep]]; X = np.c_[q[keep] % w, q[keep]//w]-pad+.5; o = np.argsort(L, kind='stable'); out = []
     def cut(x, deep=0):                                              # a run of cells -> chords no more than 0.3 m off it
         if len(x) < 5: return
-        c = x.mean(0); v = np.linalg.svd(x-c, full_matrices=False)[2][0]; s = (x-c)@v; d = np.abs((x-c)@[-v[1], v[0]])*r; long = np.ptp(s)*r
+        c = x.mean(0); v = np.linalg.svd(x-c, full_matrices=False)[2][0]; v = v*(1 if tuple(v.round(6)) > (0, 0) else -1); s = (x-c)@v; d = np.abs((x-c)@[-v[1], v[0]])*r; long = np.ptp(s)*r
         if long < 2.5: return
         if np.percentile(d, 85) > .4 and deep < 5: m = np.median(s) if deep else (s.min()+s.max())/2; cut(x[s <= m], deep+1); cut(x[s > m], deep+1); return
         if len(x) >= .7*long/r: out.append((c+v*s.min(), c+v*s.max()))
@@ -166,12 +166,12 @@ def raster(geoms, e0, n0, r=.5, pad=0):
     n = int((SRC+2*pad)/r); g = [x for x in np.atleast_1d(np.asarray(geoms, object)) if x is not None and not x.is_empty]
     return np.flipud(rasterize(g, (n, n), transform=from_origin(e0-pad, n0+SRC+pad, r, r), dtype='uint8')).astype(bool) if g else np.zeros((n, n), bool)
 def seawall(src):
-    """3 m round the walls at the water, which pipeline/shoreworks builds."""
+    """3 m round the walls at the water, which pipeline/shoreworks builds, and the jetties of loose rock."""
     from pipeline.common.ground import PAD, fixed
-    from pipeline.shoreworks.shore import masks, openwater, terrace, walls as shore
+    from pipeline.shoreworks.shore import masks, openwater, terrace, trace, walls as shore
     e0, n0 = parse(src); W = openwater(src)
     if not W.any(): return shapely.Polygon()
-    L = shore(fixed(src)[0][PAD:-PAD, PAD:-PAD].astype(float), W, masks(src)[3], terrace(src))[0]; return shapely.union_all([shapely.LineString(p+[e0, n0]).buffer(3) for p, *_ in L if len(p) > 1])
+    T = terrace(src); L = shore(fixed(src)[0][PAD:-PAD, PAD:-PAD].astype(float), W, masks(src)[3], T)[0]; heap = [shapely.affinity.translate(p, e0, n0).buffer(4) for p in trace(T[5])]; return shapely.union_all([shapely.LineString(p+[e0, n0]).buffer(3) for p, *_ in L if len(p) > 1]+heap)
 def walls(src):
     from pipeline.streets.ways import of
     e0, n0 = parse(src); inside = shapely.box(e0+3, n0+3, e0+SRC-3, n0+SRC-3); box = shapely.box(e0, n0, e0+SRC, n0+SRC); p = read(src, only=(2, 6)); k = p.classification == 2; P, z = np.c_[p.x[k], p.y[k]], p.z[k]
@@ -190,10 +190,30 @@ def walls(src):
         return w
     # a step at the edge of a carriageway: the road keeps its level up to its edge and the wall stands there
     road = ways.closed; shapely.prepare(road); kerb = shapely.intersection(shapely.boundary(road), box); rim = shapely.boundary(road).buffer(.6); shapely.prepare(rim)
+    def high(w):
+        """A road that ends at a drop, a bridge's or a terrace's edge: the wall goes out to its drawn edge, up to 2.6 m."""
+        a, b = w[0][0], w[0][-1]; t = (b-a)/np.hypot(*(b-a)); n = np.array([t[1], -t[0]]); s = a+np.linspace(0, 1, 9)[:, None]*(b-a)
+        if np.median(w[2]-w[1]) < 2 or shapely.contains_xy(road, *(s-n*1.5).T).mean() < .7 or shapely.contains_xy(road, *(s+n*3.5).T).mean() > .2: return w
+        for d in np.arange(0, 2.7, .2):
+            if shapely.contains_xy(road, *(s+n*d).T).mean() < .15: return (w[0]+n*(d+.08), *w[1:])
+        return w
     def dock(w):
+        w = high(w)
         for v in keep(place(w, road, 1.), lambda q: shapely.contains_xy(rim, *q.T) & ~roof[tuple(np.clip(((q[:, a]-o)/.5).astype(int), 0, 2*SRC-1) for a, o in ((1, n0), (0, e0)))]):
             if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .36: yield v
     docks = joined(once([v for w in search(P, z, *pieces(kerb)) for v in dock(w)]))
+    # a drop at the back of a sidewalk: the paving keeps its level up to its drawn edge and the wall stands there, though the real edge may lie a step or two inside
+    back = shapely.boundary(U([road, ways.walk])); shapely.prepare(back); line = shapely.intersection(back, box); near = back.buffer(1.2); shapely.prepare(near)
+    def rim(w):
+        a, b = w[0][0], w[0][-1]; t = (b-a)/np.hypot(*(b-a)); n = np.array([t[1], -t[0]]); m = (a+b)/2          # n: to the low side
+        for d in np.arange(-.5, 2.8, .25):
+            q = a+np.linspace(0, 1, 9)[:, None]*(b-a)+n*d
+            if shapely.contains_xy(street, *(q+n*.3).T).mean() < .2: break
+        else: return
+        if shapely.contains_xy(ways.walk, *(q-n*.8).T).mean() < .6 or shapely.contains_xy(street, *(q+n*2).T).mean() > .3: return
+        for v in keep((w[0]+n*(d+.08), *w[1:]), lambda q: shapely.contains_xy(near, *q.T)):
+            if shapely.LineString(v[0]).within(inside) and np.median(v[2]-v[1]) > .6: yield v
+    rims = joined(once([v for w in search(P, z, *pieces(line)) for v in rim(w)])); held = shapely.union_all([shapely.LineString(d[0]).buffer(1.) for d in docks]); shapely.prepare(held); rims = [x for v in rims for x in (keep(v, lambda q: ~shapely.contains_xy(held, *q.T)) if docks else [v])]; count = len(docks); docks = docks+rims
     old = vec('osm_infrastructure', box); old = old[old['class'].isin(['retaining_wall', 'wall'])].geometry.values
     L = shapely.get_parts(shapely.line_merge(U(shapely.set_precision(shapely.boundary(lots), .05)))) if len(lots) else np.zeros(0, object)
     old = shapely.intersection(np.r_[old, vec('dnv_retaining_walls', box).geometry.values], box); A, B = (np.concatenate(v) for v in zip(pieces(L), pieces(old[~shapely.is_empty(old)])))
@@ -201,7 +221,7 @@ def walls(src):
     w = once(fix(search(P, z, A, B))); taken = raster(shapely.buffer([shapely.LineString(v[0]) for v in w+docks], 1.1), e0, n0) | hard | roof
     wild = vec('osm_land', box); wild = raster(wild.geometry[wild['class'].isin(['wood', 'forest', 'scrub', 'wetland', 'cliff', 'beach', 'shingle', 'bare_rock', 'rock', 'stone', 'scree'])].buffer(2).values, e0, n0)      # the banks and cliffs of a wood are no walls
     v = once(w+fix(free(P, z, e0, n0, taken | wild))); near = shapely.union_all([shapely.LineString(d[0]).buffer(1.2) for d in docks]); shapely.prepare(near); lot = [any(x[0] is y[0] for y in w) for x in v]
-    out = [(*x, False, True) for x in docks]+[(*x, l, False) for v_, l in zip(v, lot) for x in ([v_] if not docks else keep(v_, lambda q: ~shapely.contains_xy(near, *q.T)))]
+    out = [(*x, False, True, k >= count) for k, x in enumerate(docks)]+[(*x, l, False, False) for v_, l in zip(v, lot) for x in ([v_] if not docks else keep(v_, lambda q: ~shapely.contains_xy(near, *q.T)))]
     sea = seawall(src); shapely.prepare(sea); return out if sea.is_empty else [(*x, *w[3:]) for w in out for x in keep(w[:3], lambda q: ~shapely.contains_xy(sea, *q.T))]
 KINDS = ['concrete', 'stone', 'block', 'timber']
 STUFF = {'concrete - cast in place': 'concrete', 'concrete - pre fab block': 'block', 'mse': 'block', 'rock': 'stone', 'gabien': 'stone', 'wood': 'timber'}
@@ -216,7 +236,7 @@ def kind(p, h, lot):
     c = np.floor(p.mean(0)/18).astype(int); u = np.random.default_rng([int(c[0]), int(c[1])]).random(); return 'concrete' if u < .42 else 'stone' if u < .74 else 'block' if u < .9 or h > 1.1 else 'timber'
 def main(src):
     t = time.time(); W = walls(src); h = np.array([np.median(w[2]-w[1]) for w in W]); told = known(src, W)
-    g = gpd.GeoDataFrame(dict(bottom=[w[1].round(2).tolist() for w in W], top=[w[2].round(2).tolist() for w in W], height=h.round(2), kind=[told.get(i) or kind(w[0], x, w[3]) for i, (w, x) in enumerate(zip(W, h))], lot=[bool(w[3]) for w in W], edge=[bool(w[4]) for w in W]), geometry=[shapely.LineString(w[0]) for w in W], crs=CRS)
+    g = gpd.GeoDataFrame(dict(bottom=[w[1].round(2).tolist() for w in W], top=[w[2].round(2).tolist() for w in W], height=h.round(2), kind=[told.get(i) or kind(w[0], x, w[3]) for i, (w, x) in enumerate(zip(W, h))], lot=[bool(w[3]) for w in W], edge=[bool(w[4]) for w in W], rim=[bool(w[5]) for w in W]), geometry=[shapely.LineString(w[0]) for w in W], crs=CRS)
     OUT.mkdir(parents=True, exist_ok=True); g.to_parquet(OUT/f'{src}.parquet'); L = g.length
-    print(src, f'{len(g)} walls, {L.sum()/1000:.1f} km ({L[g.lot].sum()/1000:.1f} on lot lines, {L[g.edge].sum()/1000:.1f} on road edges), median height {np.median(h) if len(h) else 0:.2f} m, {time.time()-t:.0f} s')
+    print(src, f'{len(g)} walls, {L.sum()/1000:.1f} km ({L[g.lot].sum()/1000:.1f} on lot lines, {L[g.edge].sum()/1000:.1f} on road edges, {L[g.rim].sum()/1000:.1f} of them behind a sidewalk), median height {np.median(h) if len(h) else 0:.2f} m, {time.time()-t:.0f} s')
 if __name__ == '__main__': main(sys.argv[1])

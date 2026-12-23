@@ -53,6 +53,10 @@ def slab(M, poly, h, thick, top, side, under=None, step=0):
                 p, q = a+(b-a)*k/n, a+(b-a)*(k+1)/n; m = leaf(M, (p+q)/2); o = (q[1]-p[1], p[0]-q[0], 0)      # orient(): land of the slab is left of the edge
                 m.quad((*p, h(*p)-thick), (*q, h(*q)-thick), (*q, h(*q)), (*p, h(*p)), o, side)
 
+def rough(src, poly):
+    """How uneven the top of a float is over 2 m, metres: the boards of a dock .03 at most, logs .07 and more."""
+    x, y, z, c = scan(src); k = np.flatnonzero((c == 0) & (z > .3) & (z < 2.5)); k = k[shapely.contains_xy(poly.buffer(-.3), x[k], y[k])]; q = (x[k]//2).astype(int)*10000+(y[k]//2).astype(int); o = np.argsort(q)
+    d = [np.std(z[k][i]) for i in np.split(o, np.flatnonzero(np.diff(q[o]))+1) if len(i) > 5]; return float(np.median(d)) if d else 0.
 def logs(M, poly, level):
     """A log boom: rafts of logs along its length. -> how many"""
     rng = np.random.default_rng(int(poly.area)); whole = poly.buffer(3).buffer(-3); x0, y0, x1, y1 = whole.bounds; n = 0; shapely.prepare(whole)
@@ -163,9 +167,14 @@ def run(src):
             o = (p+3*n).round().astype(int)
             if not (0 <= o[0] <= SRC and 0 <= o[1] <= SRC and water[o[1], o[0]]): continue       # piles only where the edge is over open water
             q = p-.6*n; box(leaf(M, q), *q, t, [(-.4, -.4), (.4, -.4), (.4, .4), (-.4, .4)], -1.5, h(*q)-thick, PILE); piles += 1
-    inf = vec('osm_infrastructure', src); pier = shapely.union_all(inf.geometry[inf['class'] == 'pier'].values).buffer(1); boom = 0
+    inf = vec('osm_infrastructure', src); pier = shapely.union_all(inf.geometry[inf['class'] == 'pier'].values).buffer(1); boom = 0; rafts = []
+    # a float that no map has: on the Fraser always logs; elsewhere only in a field of many rafts as uneven as logs (one uneven deck alone is a barge)
+    south = parse(src)[1] < 5452000; loose = [p for p, _ in F if p.area > 80 and not p.intersects(pier) and (south or not p.distance(pier) <= 40)]
+    def beached(p): q = shapely.get_coordinates(shapely.segmentize(p.exterior, 1.)).round().astype(int).clip(0, SRC-1); return (S[0][q[:, 1], q[:, 0]] < 4).mean() > .25
+    if not south: strips = [p for p in loose if beached(p)]; F = [f for f in F if not any(f[0] is p for p in strips)]; loose = [p for p in loose if not any(p is q for q in strips)]          # a strip of wet beach is no float
+    if not south: logs_ = [p for p in loose if rough(src, p) > .05]; field = [g for g in shapely.get_parts(shapely.union_all(logs_).buffer(60)) if sum(p.area for p in logs_ if p.intersects(g)) > 2000]; loose = [p for p in loose if any(p.intersects(g) for g in field)]
     for poly, z in F:
-        if parse(src)[1] < 5452000 and poly.area > 80 and not poly.intersects(pier): boom += logs(M, poly, level)      # no float on the map, on the Fraser
+        if any(poly is p for p in loose): boom += logs(M, poly, level); rafts.append(poly.buffer(2))
         else: slab(M, poly, lambda x, y, z=z: z, z-level+.25, TIMBER, TIMBER_SIDE)
     W, err, _ = walls(G, openwater(src), level, terrace(src)); wall_m = 0; near_deck = raster([all_decks], 2.5)
     parks = vec('city_parks_polygon_representation', src); stone = shapely.union_all(parks.geometry[parks.park_name.isin(STONE)].values).buffer(30); rim = path.buffer(.12); shapely.prepare(stone); shapely.prepare(rim); capped = 0
@@ -183,7 +192,10 @@ def run(src):
     arches = gantries(src)
     for c, u, z, half in arches: arch(leaf(M, c), c, u, z, half, ground)
     B = boats(src, [p for p, _ in F]); rng = np.random.default_rng(1)
-    for p, u, length in B: hull(leaf(M, p), p, u, length, rng)
+    raft = shapely.union_all(rafts)
+    for p, u, length in B:
+        if raft.contains(shapely.Point(p)): continue          # logs that stick out, no boat
+        hull(leaf(M, p), p, u, length, rng)
     tris = 0
     def write(out):
         nonlocal tris; kids = []

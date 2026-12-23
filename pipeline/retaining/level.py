@@ -1,16 +1,17 @@
 """The ground as it is drawn and stood on, for one source tile -> data/work/ground/SRC.npz, which pipeline/common/ground.py reads.
 From the scan's bare ground: lumps taken off the carriageway, the sidewalk's true level (the scan already sees it 15 cm above the gutter), crisp steps at walls
 (find.py), and the triangles of the near mesh. usage: python -m pipeline.retaining.level SRC      run it again when surfaces(), find.py or this changes"""
-import sys, os, time, numpy as np, shapely, geopandas as gpd
+import sys, os, time, numpy as np, pandas as pd, shapely, geopandas as gpd
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, map_coordinates, median_filter
+from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import DIR, PAD, STEP, N, fixed
 from pipeline.common.scan import read
 from pipeline.common.footprints import footprints
 from pipeline.retaining import find, net, under
-from pipeline.retaining.mesh import active, surface
+from pipeline.retaining.mesh import active, surface, triangles, turned
 KERB = .15                              # sidewalk above the road
 YARD, EDGE, ROAD, HIDDEN, WILD = .08, .06, .04, .3, .2     # how far the near mesh may be from the ground: anywhere, within 4 m of a sidewalk, on a carriageway, under a sidewalk slab, in a wood
 def mask(geom, src):
@@ -34,6 +35,14 @@ def filled(g, road):
     far, k = distance_transform_edt(~big, return_indices=True); off = road & ~big & (far < 25) & (g < g[tuple(k)]-1.5)
     if not off.any(): return g
     off = binary_dilation(off, iterations=2) & road; near = distance_transform_edt(~(road & ~off), return_distances=False, return_indices=True); h = np.where(off, g[tuple(near)], g); return np.where(off, soft(h, road, 2.5), g)
+def ground(g, road, walk, low, drive, L, dug, src):
+    """pavement(), with the paving level out to the walls behind it (find.py's rims): what the scan saw at their foot inside the drawn sidewalk is not the sidewalk."""
+    R = L[L.edge & (L.rim | (L.height > 2))]; paved = walk | road
+    if len(R):
+        e0, n0 = parse(src); p, h, m = [], [], []
+        for l, t in zip(R.geometry, R.top): c = shapely.get_coordinates(l); s = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]; u = np.arange(0, s[-1]+.5, .5).clip(0, s[-1]); p.append(np.c_[np.interp(u, s, c[:, 0]), np.interp(u, s, c[:, 1])]-[e0-PAD, n0-PAD]); h.append(np.interp(u, s, t)); v = c[-1]-c[0]; m.append(np.tile([-v[1], v[0]]/np.hypot(*v), (len(u), 1)))          # to the high side
+        p, h, m = (np.concatenate(v) for v in (p, h, m)); i, j = np.nonzero(paved); d, k = cKDTree(p).query(np.c_[j, i], distance_upper_bound=4.); q = np.isfinite(d); q[q] = ((np.c_[j, i][q]-p[k[q]])*m[k[q]]).sum(1) > 0; i, j, t = i[q], j[q], h[k[q]]; q = g[i, j] < t-.2; g = g.copy(); g[i[q], j[q]] = t[q]
+    return pavement(g, road, walk, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & ~L.rim].values, 1.3)), src), dug)
 def pavement(g, road, walk, low, drive, dock, dug):
     """-> ground with an even carriageway and room for the sidewalk slab, and the level the slab is lifted from (its surface less KERB). dock: where a wall stands on the edge of the road; the sidewalk behind it keeps its own height."""
     if not drive.any(): return g, g
@@ -43,7 +52,7 @@ def pavement(g, road, walk, low, drive, dock, dug):
     inner = road & (d >= 1); far, k = distance_transform_edt(~(inner if inner.any() else road), return_indices=True); street = g[tuple(k)]; dk = distance_transform_edt(~road)
     back = walk & (dk >= 1.6) & (distance_transform_edt(walk | road) >= 1); b = np.full(g.shape, np.nan)
     if back.any(): db, k = distance_transform_edt(~back, return_indices=True); b = np.where(db < 6, soft(g, walk, .8)[tuple(k)], np.nan)
-    up = np.nan_to_num(b-KERB-street); up = np.where(dk < 3, np.clip(up, -.3-.25*dk, .3+.25*dk), np.maximum(up, -.3-.25*dk)); top = street+KERB+up*np.clip(dk/1.6, 0, 1); top = np.where(far > 9, g+.02, top); own = walk & (dock & road)[tuple(distance_transform_edt(~road, return_distances=False, return_indices=True))] & np.isfinite(b); top = np.where(own, b, top)            # level across, from the kerb to the height measured behind it
+    up = np.nan_to_num(b-KERB-street); strip = distance_transform_edt(~walk)[tuple(distance_transform_edt(~road, return_distances=False, return_indices=True))]; least = -.08-.06*dk-.25*np.clip(strip-1, 0, None); up = np.maximum(np.where(dk < 3, np.minimum(up, .3+.25*dk), up), least); top = street+KERB+up*np.clip(dk/1.6, 0, 1); top = np.where(far > 9, g+.02, top); own = walk & (dock & road)[tuple(distance_transform_edt(~road, return_distances=False, return_indices=True))] & np.isfinite(b); top = np.where(own, b, top)            # level across, from the kerb to the height measured behind it
     dw, k = distance_transform_edt(~walk, return_indices=True); top = np.where(dw < 5, soft(top, walk, .6)[tuple(k)], g+KERB); slab = top-KERB
     g = np.where(~walk & (dw < 2), np.minimum(g, top+.05+np.maximum(dw-1, 0)), g)          # a bank behind the sidewalk begins at its edge
     return np.where(walk, np.clip(g, slab-.25, np.where(low, slab-.07, slab+.08*np.clip(dk/1.5-1.7, 0, 1))), g), slab          # 15 cm down by the kerb (grass strips count on that), lower where cars and wheelchairs cross, nearly up to the surface at the back, so that yards meet it
@@ -71,10 +80,12 @@ def build(src):
     if not (WORK/'ways'/f'{src}_levels.parquet').exists(): raise SystemExit(f'{src}: no way heights; run python -m pipeline.streets.level {src} first')          # shoreworks would quietly put the seawall elsewhere
     e0, n0 = parse(src); g0, over = fixed(src); g0, below, abut, lid = under.dig(src, g0.astype('f8')); dug = mask(shapely.transform(below.buffer(6), lambda c: c+[e0, n0]), src); over = over | lid; W = of(src); walk = W.walk; road, pave, low = mask(W.closed, src), mask(walk, src), mask(shapely.buffer(W.low, 1.6, quad_segs=2), src); drive = road | mask(shapely.geometrycollections([W.lanes, W.service, W.apron, W.drive]), src); f = find.OUT/f'{src}.parquet'
     if not f.exists() or f.stat().st_mtime < max((WORK/'ways'/f'{src}.parquet').stat().st_mtime, os.path.getmtime(find.__file__)): find.main(src)
-    L = gpd.read_parquet(f); g, slab = pavement(calm(g0), road, pave, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge].values, 1.3)), src), dug)
+    L = gpd.read_parquet(f); g, slab = ground(calm(g0), road, pave, low, drive, L, dug, src)
     # both tiles along an edge must get the same: there, only what the scan says
     a = np.arange(SRC+1+2*PAD)-PAD; e = np.clip(np.minimum(np.abs(a), np.abs(a-SRC))/7.5, 0, 1); e = np.minimum(e[:, None], e[None]); g = g0+(g-g0)*e; slab = g0-.1+(slab-g0+.1)*e
-    whole = L; L = opened(L, shapely.union(clear(src), shapely.transform(below, lambda c: c+[e0, n0]))); abut = np.array([w for w in abut if (w > 2.5).all() and (w < SRC-2.5).all()]).reshape(-1, 2, 2)
+    # a high edge of a street stays closed though a sidewalk is drawn at its foot; only what crosses it opens it
+    pit = shapely.transform(below, lambda c: c+[e0, n0]); tall = (L.edge & (L.height > 2)).to_numpy(); cross = shapely.union_all([W.lanes, W.service, W.apron, W.path, W.bike, W.gravel, W.board, W.trail, W.track, *[l.buffer(w) for l, w in W.steps], pit])
+    whole = L; L = pd.concat([opened(L[~tall].reset_index(drop=True), shapely.union(clear(src), pit)), opened(L[tall].reset_index(drop=True), cross)], ignore_index=True); abut = np.array([w for w in abut if (w > 2.5).all() and (w < SRC-2.5).all()]).reshape(-1, 2, 2)
     at = lambda q, A=g: map_coordinates(A, [q[:, 1]+PAD, q[:, 0]+PAD], order=1, mode='nearest'); x = np.arange(N+1)*STEP; X, Y = np.meshgrid(x, x); Q = np.c_[X.ravel(), Y.ravel()]
     S, V = np.zeros((0, 2, 2)), np.zeros((0, 4)); H = np.maximum(at(Q), .45); T, C = np.zeros((0, 3, 3)), np.zeros((0, 2), int); mat = np.zeros(0, 'u1')
     if len(L)+len(abut):
@@ -84,7 +95,7 @@ def build(src):
         if not below.is_empty: solid = below.buffer(.4); shapely.prepare(solid); k = ~shapely.contains_xy(solid, *P.T)          # the scan's points there lie on the deck
         V = net.heights(S, P[k], p.z[k], at, measured(whole, S, abut, e0, n0)); d = S[:, 1]-S[:, 0]; d /= np.hypot(*d.T)[:, None]; shapely.prepare(walk)
         for i, (e, sign) in enumerate(((0, 1), (1, 1), (0, -1), (1, -1))):          # foot of a wall on a sidewalk: under the slab
-            q = S[:, e]+(d*[.3, .3]*(1-2*e))+np.c_[-d[:, 1], d[:, 0]]*.3*sign; on = shapely.contains_xy(walk, q+[e0, n0]); V[on, i] = np.minimum(V[on, i], at(q[on], slab)+.07)
+            q = S[:, e]+(d*[.3, .3]*(1-2*e))+np.c_[-d[:, 1], d[:, 0]]*.3*sign; on = shapely.contains_xy(walk, q+[e0, n0]); foot = at(q[on], slab)+.07; V[on, i] = np.where(V[on, i] < foot+1.5, np.minimum(V[on, i], foot), V[on, i])          # a sidewalk far below is not the one up here
         V = np.maximum(V, .45); H0, before = H.copy(), g.copy()
         near = shapely.STRtree(shapely.linestrings(np.stack([A, B], 1))).nearest(shapely.points(S.mean(1))); mat = np.array([find.KINDS.index(k) for k in L.kind]+[0]*len(abut), 'u1')[near]
         # beside a wall the grid takes the ground of its own side
@@ -93,7 +104,7 @@ def build(src):
             z, dist = net.beside(S, V, q, hi); k = np.isfinite(z); w = np.clip((hi-dist[k])/(hi-lo), 0, 1)
             if q is Q: H[k] = H[k]*(1-w)+z[k]*w
             else: i, j = q[k, 1].astype(int)+PAD, q[k, 0].astype(int)+PAD; g[i, j] = g[i, j]*(1-w)+z[k]*w
-        k = shapely.contains_xy(walk, Q+[e0, n0]); H[k] = np.minimum(H[k], H0[k]); g = np.where(pave, np.minimum(g, before), g)
+        k = shapely.contains_xy(walk, Q+[e0, n0]); H[k] = np.where(H[k] < H0[k]+1.5, np.minimum(H[k], H0[k]), H[k]); g = np.where(pave & (g < before+1.5), np.minimum(g, before), g)
     H = H.reshape(N+1, N+1)
     if len(S): T, C, V = net.cells(S, V, H)
     cut = np.zeros((N, N), bool); cut[C[:, 0], C[:, 1]] = True; must = np.zeros(H.shape, bool); must[[0, -1]] = must[:, [0, -1]] = True
@@ -107,7 +118,8 @@ def build(src):
         seen = surface(H, active(H, tol, must)); up = hid & (seen > top) & ~must
         if not up.any(): break
         must |= up
+    act = active(H, tol, must); seen = surface(H, act); turn = turned(H, triangles(act)[1]) & ~cut
     out = DIR/f'{src}.npz'; DIR.mkdir(exist_ok=True); t = out.with_suffix(f'.{os.getpid()}.npz'); order = np.lexsort((C[:, 1], C[:, 0]))
-    np.savez_compressed(t, metre=g.astype('f4'), nodes=H, tol=tol.astype('f4'), must=must, seen=seen, slab=base, over=over, cut=cut, tri=T[order], cell=C[order], wall=S, side=V, kind=mat, walk=np.frombuffer(shapely.to_wkb(walk), 'u1')); os.replace(t, out)
+    np.savez_compressed(t, metre=g.astype('f4'), nodes=H, tol=tol.astype('f4'), must=must, seen=seen, turn=turn, slab=base, over=over, cut=cut, tri=T[order], cell=C[order], wall=S, side=V, kind=mat, walk=np.frombuffer(shapely.to_wkb(walk), 'u1')); os.replace(t, out)
     return dict(stretches=len(S), km=round(float(np.hypot(*(S[:, 1]-S[:, 0]).T).sum()/1000), 1), cut_cells=int(cut.sum()), bad=int(np.isnan(T).any((1, 2)).sum()), moved_5cm=round(float((np.abs(g-g0)[PAD:-PAD, PAD:-PAD] > .05).mean()*100), 1))
 if __name__ == '__main__': t = time.time(); print(sys.argv[1], build(sys.argv[1]), f'{time.time()-t:.0f} s')

@@ -46,11 +46,20 @@ def walk(src):
     g = area(U([W.path, W.bike, W.gravel, W.plaza, W.side]).intersection(U(shapely.buffer(shapely.force_2d(l.geometry.values), l.half.to_numpy()+2.5)))); g = translate(g, -e0, -n0); return g, raster([g]), shapely.get_coordinates(shapely.segmentize(l.geometry.values, 1.), include_z=True)-[e0, n0, 0]
 
 @lru_cache
+def mounds(src, wide=16):
+    """Jetties and breakwaters: heaps of rock, narrow land with water on both sides and nothing built on it. No seawall stands there."""
+    from pipeline.streets.ways import U, area, of
+    land = ~openwater(src); far = nd.distance_transform_edt; core = far(land) > wide/2 if not land.all() else land; thin = land & (far(~core) > wide/2+.5 if core.any() else True)
+    if not thin.any(): return thin
+    e0, n0 = parse(src); W = of(src); i = vec('osm_infrastructure', src); made = translate(area(U([W.closed, W.side, W.path, W.bike, W.plaza])), -e0, -n0)
+    thin &= ~raster([made, *vec('osm_buildings', src).geometry, *i.geometry[i['class'].isin(['pier', 'quay', 'bridge'])], *[p for p, _ in decks(src)]], 5)
+    L, n = nd.label(thin); return (np.bincount(L.ravel(), minlength=n+1) > 120)[L] & thin          # not the corners of a quay
+@lru_cache
 def terrace(src):
-    """-> (outline, height) of the Convention Centre West's water terrace, read from the landmark's own code (it is a deck too), and what walk() gives."""
+    """-> (outline, height) of the Convention Centre West's water terrace, read from the landmark's own code (it is a deck too), what walk() gives, and mounds()."""
     s = (ROOT/'landmarks/convention-centre-west/build.py').read_text(); e0, n0 = parse(src)
     pix = re.findall(r'\((\d+), (\d+)\)', s.split('terrace = shapely.Polygon(')[1].split('\n')[0])
-    return shapely.Polygon([(491429.07+int(X)/4-e0, 5459707.55-int(Y)/4-n0) for X, Y in pix]), float(re.search(r'TERRACE, ?BASE|BACK, BASE, TERRACE = [\d.]+, [\d.]+, ([\d.]+)', s).group(1)), *walk(src)
+    return shapely.Polygon([(491429.07+int(X)/4-e0, 5459707.55-int(Y)/4-n0) for X, Y in pix]), float(re.search(r'TERRACE, ?BASE|BACK, BASE, TERRACE = [\d.]+, [\d.]+, ([\d.]+)', s).group(1)), *walk(src), mounds(src)
 
 @lru_cache
 def openwater(src):
@@ -124,6 +133,7 @@ def floats(src):
     def grid(m): a = np.zeros((N, N), bool); a[y[m].round().astype(int).clip(0, SRC), x[m].round().astype(int).clip(0, SRC)] = True; return a
     solid = nd.uniform_filter((grid(low) & ~grid(c == 9)).astype('f4'), 3) > .6
     solid &= water & (nd.distance_transform_edt(water) > 2) & ~raster([mapped], 4) & ~raster([fixed], 4)
+    solid &= nd.uniform_filter(grid((c == 2) & (np.abs(z-level) < .5)).astype('f4'), 17) < .2          # open sea whose waves the scan took for ground, not a float
     added = [(a, .66) for p in trace(solid) if p.area >= 60 for a in parts(shapely.make_valid(p.buffer(.2, join_style="mitre").simplify(1.3)))]
     got += added
     U = shapely.union_all([p for p, _ in got]).simplify(.3); tz = shapely.STRtree([p for p, _ in got]); H = np.array([h for _, h in got])
@@ -164,7 +174,7 @@ def walls(G, water, level, under=None):
         low = (low | shelf) & ~(under[3] & (nd.distance_transform_edt(low | shelf) < 3.5)); rim = shapely.boundary(path); shapely.prepare(rim)
     sd = nd.gaussian_filter(np.where(low, nd.distance_transform_edt(low)-.5, .5-nd.distance_transform_edt(~low)), 1.)
     H = np.where(water, level, G)
-    gy, gx = np.gradient(sd); out = []; err = 0.
+    gy, gx = np.gradient(sd); out = []; err = 0.; rock = nd.distance_transform_edt(~under[5]) if under is not None and under[5].any() else np.full(water.shape, 1e3)
     for c in find_contours(sd, 0):
         line = shapely.LineString(c[:, ::-1])
         if line.length < 8: continue
@@ -176,6 +186,7 @@ def walls(G, water, level, under=None):
         h1, h3 = at(G, Q-N), at(G, Q-3*N); foot = at(H, Q+1.5*N); steep = (h3-foot > 1.2) & (h1-foot > .8) & (nd.distance_transform_edt(~water)[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] < 9) & (Q > 2).all(1) & (Q < SRC-2).all(1)
         if path is not None and not path.is_empty:                                     # along the walk its own height counts, not the scan's half metre behind the edge
             i = cKDTree(under[4][:, :2]).query(Q)[1]; low3 = np.min([at(H, Q+k*N) for k in (1., 1.5, 2., 2.5)], 0); steep |= (by < 1.3) & (under[4][i, 2]-low3 > .7) & (Q > 2).all(1) & (Q < SRC-2).all(1)
+        if under is not None: steep &= rock[tuple(Q[:, ::-1].round().astype(int).clip(0, SRC).T)] > 4
         steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)
         top = nd.median_filter(np.maximum(at(G, Q-1.2*N), h1), 7)
         if under: top = np.where(shapely.contains_xy(under[0].buffer(2), Q[:, 0], Q[:, 1]), np.minimum(top, under[1]-.1), top)     # stays under that deck

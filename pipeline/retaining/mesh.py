@@ -1,12 +1,12 @@
 """Error-bounded triangles on a square grid of heights: right triangles halved until every grid point lies within its own tolerance of the surface.
-All grids are (8 m + 1) nodes a side. Cell (i, j) is split SW-NE when i+j is even, NW-SE when odd; every triangle edge lies along a grid line or one of these."""
+All grids are (8 m + 1) nodes a side. Cell (i, j) is split SW-NE when i+j is even, NW-SE when odd (turned() names the exceptions); every triangle edge lies along a grid line or one of these."""
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view as windows
 TOP = 8
-def plane(H, u, v, i, j, same=False):
-    """Height inside cell (i, j) at u, v (0..1, east and north) from its four corners. same: all cells split SW-NE, as in tiles that have no level file yet."""
+def plane(H, u, v, i, j, same=False, turn=None):
+    """Height inside cell (i, j) at u, v (0..1, east and north) from its four corners. same: all cells split SW-NE, as in tiles that have no level file yet. turn: turned()'s cells."""
     a, b, c, d = H[i, j], H[i, j+1], H[i+1, j+1], H[i+1, j]
-    return np.where(same | ((i+j) % 2 == 0), np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v), np.where(u+v <= 1, a+(b-a)*u+(d-a)*v, c+(d-c)*(1-u)+(b-c)*(1-v)))
+    even = (i+j) % 2 == 0; even = same | (even if turn is None else even ^ turn[i, j]); return np.where(even, np.where(u >= v, a+(b-a)*u+(c-b)*v, a+(c-d)*u+(d-a)*v), np.where(u+v <= 1, a+(b-a)*u+(d-a)*v, c+(d-c)*(1-u)+(b-c)*(1-v)))
 def blocks(A, s): return windows(A, (s+1, s+1))[::s, ::s]
 def active(H, tol, must):
     """Which nodes the mesh needs. must: nodes that have to be in it."""
@@ -31,6 +31,14 @@ def surface(H, act):
         o = np.s_[h::s, h::s]; H[o] = np.where(act[o], H[o], np.where((I+J) % 2 == 0, (a+c)/2, (b+d)/2))
         o = np.s_[::s, h::s]; H[o] = np.where(act[o], H[o], (H[::s, :-1:s]+H[::s, s::s])/2); o = np.s_[h::s, ::s]; H[o] = np.where(act[o], H[o], (H[:-1:s, ::s]+H[s::s, ::s])/2); s = h
     return H
+def turned(H, C):
+    """Single cells on a steep step, over 2 m, that are split along it instead, or its edge comes out as teeth. C: what triangles() says of its triangles. -> True where the split is the other way."""
+    n = len(H)-1; whole = np.bincount(C[C >= 0], minlength=n*n).reshape(n, n) == 2; i, j = np.indices((n, n)); a, b, c, d = H[:-1, :-1], H[:-1, 1:], H[1:, 1:], H[1:, :-1]; p, q = np.abs(a-c), np.abs(b-d)
+    return whole & (np.ptp([a, b, c, d], 0) > 2) & np.where((i+j) % 2 == 0, q < p, p < q)
+def turn(T, C, K):
+    """triangles()'s result with the cells K split the other way."""
+    n = len(K); o = np.argsort(C, kind='stable'); k = np.flatnonzero((np.diff(C[o]) == 0) & (C[o][1:] >= 0)); k = k[K.ravel()[C[o[k]]]]; c = C[o[k]]; a = c+c//n; p = np.stack([a, a+1, a+n+2, a+n+1]); e = ((c//n+c % n) % 2 == 0)[:, None]; T = T.copy()
+    T[o[k]], T[o[k+1]] = np.where(e, np.stack([p[0], p[1], p[3]], 1), np.stack([p[0], p[1], p[2]], 1)), np.where(e, np.stack([p[1], p[2], p[3]], 1), np.stack([p[0], p[2], p[3]], 1)); return T
 def triangles(act):
     """-> node numbers (k, 3), anticlockwise, and for the smallest ones (half a cell) the cell they lie in, else -1."""
     n = len(act)-1; N = n+1; at = lambda i, j: i*N+j; T, C = [], []

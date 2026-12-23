@@ -40,12 +40,12 @@ def height(src):
         return z
     return f
 class Ground:
-    """The near mesh's own surface: 2.5 m cells split SW-NE where row + column is even, NW-SE where odd, never below 0.45; in cells a wall runs through, their own triangles.
+    """The near mesh's own surface: 2.5 m cells split SW-NE where row + column is even, NW-SE where odd (some on steep steps the other way: turn), never below 0.45; in cells a wall runs through, their own triangles.
     A tile without a level file still has the plain old mesh: every cell split SW-NE."""
     def __init__(s, src):
-        s.e0, s.n0 = parse(src); L = level(src); s.tree = s.paved = None; s.same = L is None
+        s.e0, s.n0 = parse(src); L = level(src); s.tree = s.paved = s.turn = None; s.same = L is None
         if L is None: x = np.arange(N+1)*STEP; X, Y = np.meshgrid(x, x); s.H = s.P = np.maximum(map_coordinates(dtm(src), [Y, X], order=1, mode='nearest'), .45); s.cut = np.zeros((N, N), bool); return
-        s.H, s.P, s.cut, s.tri = L['seen'], L['slab'], L['cut'], L['tri']
+        s.H, s.P, s.cut, s.tri, s.turn = L['seen'], L['slab'], L['cut'], L['tri'], L.get('turn', np.zeros((N, N), bool))
         if len(s.tri): s.tree = shapely.STRtree(shapely.polygons(s.tri[:, :, :2]))
         p = [q for q in shapely.get_parts(shapely.from_wkb(L['walk'].tobytes())) if not q.is_empty]
         if p: s.paved = shapely.STRtree(shapely.buffer(shapely.transform(np.array(p, object), lambda c: c-[s.e0, s.n0]), .03, quad_segs=1))
@@ -53,18 +53,18 @@ class Ground:
     def land(s, xy):
         """The terrain itself, also under a sidewalk."""
         from pipeline.retaining.mesh import plane
-        q, u, v, i, j = s.at(xy); z = plane(s.H, u, v, i, j, s.same); k = np.flatnonzero(s.cut[i, j])
+        q, u, v, i, j = s.at(xy); z = plane(s.H, u, v, i, j, s.same, s.turn); k = np.flatnonzero(s.cut[i, j])
         if len(k): p, t = s.tree.query_nearest(shapely.points(np.clip(q[k], 0, SRC)), all_matches=False); a, b, c = np.moveaxis(s.tri[t], 1, 0); d = q[k[p]]-a[:, :2]; b, c = b-a, c-a; w = b[:, 0]*c[:, 1]-b[:, 1]*c[:, 0]; z[k[p]] = a[:, 2]+(d[:, 0]*c[:, 1]-d[:, 1]*c[:, 0])/w*b[:, 2]+(b[:, 0]*d[:, 1]-b[:, 1]*d[:, 0])/w*c[:, 2]
         return z
     def __call__(s, xy):
         from pipeline.retaining.mesh import plane
         xy = np.asarray(xy, float).reshape(-1, 2); z = s.land(xy)
-        if s.paved is not None and len(xy): q, u, v, i, j = s.at(xy); k = np.unique(s.paved.query(shapely.points(q), predicate='intersects')[0]); z[k] = plane(s.P, u[k], v[k], i[k], j[k], s.same)
+        if s.paved is not None and len(xy): q, u, v, i, j = s.at(xy); k = np.unique(s.paved.query(shapely.points(q), predicate='intersects')[0]); z[k] = plane(s.P, u[k], v[k], i[k], j[k], s.same, s.turn)
         return z
     def flat(s, k, tol):
         """Which k x k blocks of cells are matched by two big triangles (split like a cell) to within tol, sidewalk level included."""
         from pipeline.retaining.mesh import blocks, plane
-        m = N//k; f = np.arange(k+1)/k; u, v = np.meshgrid(f, f); I, J = np.indices((m, m)); ok = ~s.cut.reshape(m, k, m, k).any((1, 3))
+        m = N//k; f = np.arange(k+1)/k; u, v = np.meshgrid(f, f); I, J = np.indices((m, m)); ok = ~(s.cut if s.turn is None else s.cut | s.turn).reshape(m, k, m, k).any((1, 3))
         for A in (s.H, s.P): ok &= np.abs(blocks(A, k)-plane(A[::k, ::k], u, v, I[..., None, None], J[..., None, None], s.same)).max((2, 3)) <= tol
         return ok
 @lru_cache(3)
@@ -86,7 +86,7 @@ def drape(G, geom, tol):
         keep = shapely.get_type_id(C) == 3; C, cell = C[keep], cell[keep]
         flat = G.flat(k, tol)[cell[:, 1], cell[:, 0]] if k > 1 else np.ones(len(C), bool)
         if flat.any():
-            xy = np.array([G.e0, G.n0])+cell[flat]*size; even = G.same | (cell[flat].sum(1) % 2 == 0)
+            xy = np.array([G.e0, G.n0])+cell[flat]*size; even = cell[flat].sum(1) % 2 == 0; even = G.same | (even ^ G.turn[cell[flat, 1], cell[flat, 0]] if k == 1 and G.turn is not None else even)
             for a, b in ((((0, 0), (1, 0), (1, 1)), ((0, 0), (1, 0), (0, 1))), (((0, 0), (1, 1), (0, 1)), ((1, 0), (1, 1), (0, 1)))):
                 T = shapely.polygons(xy[:, None]+np.where(even[:, None, None], a, b)*size); q = shapely.get_parts(shapely.intersection(C[flat], T)); q = q[(shapely.get_type_id(q) == 3) & (shapely.area(q) > 1e-3)]
                 tris.append(shapely.get_parts(shapely.constrained_delaunay_triangles(q)))
