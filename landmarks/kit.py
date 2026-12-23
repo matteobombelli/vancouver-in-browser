@@ -146,7 +146,8 @@ def outlines(*prefix):
     for t in ('buildings', 'building_parts'):
         g = gpd.read_parquet(ROOT/f'data/work/vec/osm_{t}.parquet', columns=['id', 'geometry']); k = g.id.str.startswith(tuple(prefix)); out |= dict(zip(g.id[k], shapely.force_2d(g.geometry[k].values)))
     return out
-def card(slug, name, e, n, size, replaces=(), **more): (ROOT/f'landmarks/{slug}/landmark.json').write_text(json.dumps({'name': name, 'e': round(e), 'n': round(n), 'size': size, 'replaces': list(replaces), **more})+'\n')
+def card(slug, name, e, n, size, replaces=(), **more):          # in one move: other landmarks are built beside this one and read all the cards
+    f = ROOT/f'landmarks/{slug}/landmark.json'; t = f.with_name('.card.tmp'); t.write_text(json.dumps({'name': name, 'e': round(e), 'n': round(n), 'size': size, 'replaces': list(replaces), **more})+'\n'); t.replace(f)
 def mapped(*points, least=0, inside=None):
     """{id: map polygon} of the mapped buildings and parts under these map points, or lying at least 60 % inside a polygon."""
     import geopandas as gpd; out = {}; P = [shapely.Point(p) for p in points]
