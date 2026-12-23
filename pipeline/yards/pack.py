@@ -5,9 +5,10 @@ The laser scan comes first: where it shows a hedge, a fence or a shrub, that is 
 what is usual for the lot's width, age and value, the same way every run. Needs names.build and shops.pack (also of the tiles around, for lots on the edge), trees.pack."""
 import itertools, json, sys, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy import ndimage
+from pipeline.cars.bays import lots as car_parks
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints
-from pipeline.common.grid import WORK, OUT, SRC, parse
+from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse
 from pipeline.common.ground import Ground, height
 from pipeline.common.parcels import parcels
 from pipeline.common.scan import read as scan_read
@@ -58,7 +59,9 @@ class Site:
         s.load, _ = vectors(src); s.lots = lots(src, s.load); s.lots = s.lots[s.lots.intersects(s.box)].reset_index(drop=True); way = of(src); water = s.load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
         s.closed, s.paved, s.boulevard = way.closed, U([way.paved, way.track, way.apron]), way.boulevard; s.lanes = U([way.lanes, way.service]).difference(U(s.lots.geometry)); s.walk = U([way.walk, way.rest])
         s.public = polygons([s.closed, s.paved, s.lanes, way.side, way.path, way.bike, way.gravel, way.trail, way.board, way.plaza, *[l.buffer(h, cap_style='flat') for l, h in way.steps], *water.geometry.values]); s.public = pieces(s.public); s.ptree = shapely.STRtree(s.public)
-        for g in (s.closed, s.walk, s.lanes, s.paved, s.boulevard): shapely.prepare(g)
+        s.raised, s.low = way.walk, way.low                          # what stands a kerb's height over the road, and where that kerb drops
+        for g in (s.closed, s.walk, s.lanes, s.paved, s.boulevard, s.raised, s.low): shapely.prepare(g)
+        s.posts = shapely.STRtree(shapely.points(posts(src)))
         b = footprints(src) if (WORK/'G5'/f'{src}_buildings.parquet').exists() else gpd.GeoDataFrame(dict(bid=[], mine=[]), geometry=[])
         b = b[b.geometry.notna()].drop_duplicates('bid').reset_index(drop=True); s.fp = shapely.make_valid(b.geometry.values) if len(b) else np.zeros(0, object); s.bid = b.bid.to_numpy(); s.btree = shapely.STRtree(s.fp)
         f = WORK/'G5'/f'{src}_buildings.parquet'; i = pd.read_parquet(f, columns=['bid', 'class', 'roof_max', 'ground']).drop_duplicates('bid').set_index('bid').reindex(s.bid) if f.exists() else pd.DataFrame(columns=['class', 'roof_max', 'ground'])
@@ -70,6 +73,17 @@ class Site:
         if out.any(): h[out] = np.maximum(s.far(xy[out, 0], xy[out, 1]), .45)
         return h
     def mine(s, xy): xy = np.asarray(xy); return (xy[..., 0] >= s.e0) & (xy[..., 0] < s.e0+SRC) & (xy[..., 1] >= s.n0) & (xy[..., 1] < s.n0+SRC)
+
+def posts(src):
+    """What stands or lies at the kerb and must keep its place: hydrants, lamps, signs, poles, drains."""
+    e, y, n = layer_parts.corner(src); at = lambda x, z: np.c_[x+ORIGIN[0], ORIGIN[1]-z]; out = [np.zeros((0, 2))]
+    r, h = layer_parts.read('furniture', src) if (OUT/'furniture/index.json').exists() else ([], {})
+    if len(r): out.append(at(e-h['pad']+r['x']*h['scale'][0], n-h['pad']+r['z']*h['scale'][2]))
+    r, h = layer_parts.read('covers', src) if (OUT/'covers/index.json').exists() else ([], {})
+    if len(r): k = r['kind'] == h['units']['kind'].index('drain'); out.append(at(e+r['x'][k]*h['scale'], n+r['z'][k]*h['scale']))
+    f = OUT/'wires'/f'{src}.bin'; h = json.loads((OUT/'wires/index.json').read_text()) if f.exists() else {}; own = h.get('tiles', {}).get(src)
+    if own: q = np.frombuffer(f.read_bytes(), '<u2', own['poles']*5, own['vertices']*8).reshape(-1, 5); out.append(at(e-h['pad']+q[:, 0]*h['scale'], n-h['pad']+q[:, 2]*h['scale']))
+    return np.concatenate(out)
 
 def low_points(S):
     """Laser returns 0.35 to 4 m above the ground, outside buildings, on or beside a lot: x, y, height."""
@@ -118,7 +132,7 @@ def seen(W, i, t0, t1):
 FENCES = ['board', 'lattice', 'slats', 'picket', 'iron', 'chain', 'rail']                            # panels between posts, a -> b
 SLABS = ['walk', 'step', 'drive', 'patio', 'bed']                                                     # flat things, a -> b, w wide; h = tilt across: 128 = level, 128 + 200 x the rise to the right
 THINGS = ['pot', 'mailbox', 'number', 'bench', 'cart', 'shed', 'vegbox', 'rack', 'pillar', 'arbour']  # stand at a and look towards b
-KINDS = [*FENCES, 'hedge', 'plants', *SLABS, *THINGS, 'wall']; K = {k: i for i, k in enumerate(KINDS)}
+KINDS = [*FENCES, 'hedge', 'plants', *SLABS, *THINGS, 'wall', 'apron']; K = {k: i for i, k in enumerate(KINDS)}
 HEDGES = ['laurel', 'cedar', 'boxwood', 'privet', 'mixed']
 PLANTS = ['hydrangea', 'rhododendron', 'boxball', 'lavender', 'grass', 'fern', 'hosta', 'flowers', 'maple', 'heather', 'rose', 'juniper', 'vegetables', 'column', 'groundcover']
 PAVING = ['concrete', 'aggregate', 'pavers', 'brick', 'flagstone', 'gravel', 'asphalt', 'soil', 'bark']
@@ -157,6 +171,16 @@ def homes(S):
         if not house and not (c in ('apartments', 'residential', 'dormitory', 'terrace', '') and ('main' in k or 'home' in k or z.startswith('RM')) and S.high[m] > 5): continue
         L = Lot(S, i, m, bs[1:]); L.kind = 'house' if house else 'block'; L.zone = z; out[i] = L
     return out
+
+GARDEN = 700                                                         # square metres: a mapped car park up to this size with a house standing in it, or most of its lot under it, is that house's garden
+def parking(S, H):
+    """Open car parks, the same ones pipeline.cars fills with bays: no lawn, bed or patio there and no fence across. -> S.park; driveways end at them, gates do not open onto them."""
+    g = car_parks(S.load)[0]; g = shapely.make_valid(g[shapely.intersects(g, S.box)]); own = [L for L in H.values() if L.kind == 'house']; slip = np.zeros(len(g), bool)
+    if len(g) and own:
+        for a, most in ((np.array([S.fp[L.main] for L in own], object), .5), (np.array([L.g for L in own], object), .6)): i, j = shapely.STRtree(a).query(g, predicate='intersects'); slip[i[shapely.area(shapely.intersection(g[i], a[j])) > most*shapely.area(a[j])]] = True
+        slip &= shapely.area(g) < GARDEN
+    p = np.array(polygons(g[~slip]), object); S.park = U([*p]).difference(U([S.fp[j] for j in np.unique(S.btree.query(p, predicate='intersects')[1])])) if len(p) else shapely.Polygon(); shapely.prepare(S.park)
+    S.asphalt = pieces(polygons([S.park])); S.ptree = shapely.STRtree([*S.public, *S.asphalt]); return int(slip.sum())
 
 def settle(S, W, L):
     """Finds the street side. False: no street, leave the lot alone."""
@@ -227,16 +251,39 @@ def front_walk(S, Y, L):
             Y.lay('walk', line, w, L.path, L); L.gate = (a, w); L.walk = line; return
     Y.none['walk'] += 1
 
+APRON = .45                                                          # metres from the kerb to where a crossing meets the gutter
+def crossing(S, Y, L, p, f, w):
+    """Where a driveway that ends at p, looking along f, comes to the street: over the grass strip beyond the sidewalk, then an apron down from the kerb. Nothing where the kerb drops anyway or something stands in the way."""
+    t = np.arange(-.3, 9., .1); q = shapely.points(p+f*t[:, None]); road = shapely.intersects(S.closed, q)
+    if not road.any() or road[0] or shapely.intersects(S.lanes, q[:road.argmax()+1]).any(): return
+    end = t[road.argmax()]; r = np.array([f[1], -f[0]]); fine = np.arange(end-1.6, end+1.6, .04); side = []
+    for o in (-w/2, 0, w/2):
+        on = shapely.intersects(S.closed, shapely.points(p+r*o+f*fine[:, None]))
+        if on.all() or not on.any(): return
+        side.append(p+r*o+f*fine[on.argmax()])
+    a, m, b = side; u = (b-a)/np.hypot(*(b-a)); n = np.array([-u[1], u[0]]); n = n if n@f > 0 else -n; mid = (a+b)/2; line = shapely.LineString([a, b]); wide = np.hypot(*(b-a))
+    if n@f < .9 or abs((m-mid)@n) > .08 or shapely.dwithin(S.low, line, 1.2) or not shapely.dwithin(S.raised, shapely.points([a-n*.12, mid-n*.12, b-n*.12]), .05).all(): return      # a slanted or tight kerb, a dropped one, none
+    mid = mid+n*min((m-mid)@n, 0); drop = np.diff(S.G([mid+n*APRON, mid]))[0]+.13
+    if not .05 < drop < .26: return                                  # the ground itself steps here
+    apron = strip([mid, mid+n*APRON], wide/2+.35); on = shapely.intersects(S.boulevard, q) & (t > -.05) & (t < end); beyond = None
+    if on.any() and end > .5: beyond = strip([p+f*max(t[on.argmax()]-.05, 0), p+f*(end-.05)], w/2)
+    ground = apron if beyond is None else U([apron, beyond])
+    if len(hits(S.posts, ground, .3)) or len(hits(S.ttree, ground, .4)): return
+    if beyond is not None: Y.lay('walk', [p+f*max(t[on.argmax()]-.05, 0), p+f*(end-.05)], w, L.yard, L, False)
+    Y.aprons.append((mid, n, wide, L))
+
 def drives(S, Y, L):
     """Garage doors to the lane or street; where there is no garage, often a place to park beside the lane."""
     r = L.rng; ids = [S.bid[b] for b in (L.main, *L.others)]; L.open = []; D = S.doors[S.doors.bid.isin(ids) & S.doors.kind.eq('garage')]; lanes = [k for k in Y.W.of[L.i] if 'lane' in Y.W.out[k]]; L.lanes = lanes
     for q in D.itertuples():
         n = np.array([q.nx, q.ny]); p = np.array([q.x, q.y]); ray = shapely.LineString([p+n*.05, p+n*30]); w = q.width+.5
-        d = min((shapely.Point(p).distance(shapely.intersection(S.public[k], ray)) for k in S.ptree.query(ray, predicate='intersects')), default=99)
+        d = min((shapely.Point(p).distance(shapely.intersection(S.ptree.geometries[k], ray)) for k in S.ptree.query(ray, predicate='intersects')), default=99)
         L.open.append((p+n*min(d, 30), w+.2))
         if d < .15 or d > 28: continue
         body = strip([p+n*.15, p+n*(d-.03)], w/2)
-        if clear(S, body): Y.lay('drive', [p, p+n*d], w, L.yard, L, False)
+        if clear(S, body):
+            Y.lay('drive', [p, p+n*d], w, L.yard, L, False)
+            if n@L.f > .7: crossing(S, Y, L, p+n*d, n, w)
         else: Y.none['drive'] += 1
     if not len(D) and lanes and L.kind == 'house' and r.random() < .55:
         k = max(lanes, key=lambda k: Y.W.L[k]); a, b, u = Y.W.a[k], Y.W.b[k], Y.W.u[k]; n = Y.W.n[k]*(1 if Y.W.side[k, 0] == L.i else -1); w = 5.4 if Y.W.L[k] > 9 and r.random() < .6 else 2.9
@@ -252,14 +299,14 @@ def drives(S, Y, L):
             end = L.at(a, -.02); k = end if shapely.dwithin(S.paved, shapely.Point(end), .05) else kerb(S, end, L.f)
             if k is None: continue
             wall = [shapely.distance(shapely.Point(end), shapely.intersection(S.fp[j], v)) for v in (strip([end, L.at(a, L.set+9)], w/2-.05),) for j in hits(S.btree, v)]; deep = min([*wall, L.set+6])-.05; line = [L.at(a, deep), k]; body = strip(line, w/2)
-            if deep > 4.8 and shapely.area(shapely.intersection(S.closed, body)) < .15*w and clear(S, body.buffer(-.06, join_style='mitre')) and L.g.buffer(9.2).contains(body.buffer(-.1)) and not (L.walk is not None and body.intersects(shapely.LineString(L.walk))): Y.lay('drive', line, w, L.yard, L, False); L.open.append((end, w+.2)); return
+            if deep > 4.8 and shapely.area(shapely.intersection(S.closed, body)) < .15*w and clear(S, body.buffer(-.06, join_style='mitre')) and not len(hits(S.posts, body, .15)) and L.g.buffer(9.2).contains(body.buffer(-.1)) and not (L.walk is not None and body.intersects(shapely.LineString(L.walk))): Y.lay('drive', line, w, L.yard, L, False); L.open.append((end, w+.2)); crossing(S, Y, L, k, L.f, w); return
     Y.none['drive'] += 1
 
 def patio(S, Y, L):
     r = L.rng; L.patio = None
     if L.kind != 'house' or r.random() > .5 or L.depth-L.back < 6: return
     a0, a1 = L.a0+.4, L.a1-.4; w = min(a1-a0, r.uniform(3, 6)); d = r.uniform(2.6, 4); a = r.uniform(a0+w/2, a1-w/2) if a1-a0 > w else (a0+a1)/2; line = [L.at(a, L.back+.1), L.at(a, L.back+.1+d)]; body = strip([line[0]-L.f*.2, line[1]], w/2)
-    if clear(S, body) and L.g.contains(body) and not any(body.intersects(k) for k in Y.keep[-4:]): Y.lay('patio', line, w, PV[['concrete', 'pavers', 'flagstone', 'aggregate'][r.integers(4)]], L, False)
+    if clear(S, body) and L.g.contains(body) and not S.park.intersects(body) and not any(body.intersects(k) for k in Y.keep[-4:]): Y.lay('patio', line, w, PV[['concrete', 'pavers', 'flagstone', 'aggregate'][r.integers(4)]], L, False)
 
 # ---- along the lot lines -------------------------------------------------------------------------------------------------------------
 def choose(L, zone, got):
@@ -363,7 +410,7 @@ SMALL, TALL = ['boxball', 'heather', 'juniper', 'fern', 'hosta', 'groundcover', 
 def planted(S, Y, P):
     """The planting beds of the university, which are mapped: bushes as high as the scan shows them, two or three sorts a bed."""
     if not (WORK/'vec/ubc_soft.parquet').exists(): return
-    g = S.load('ubc_soft'); g = np.array(polygons(shapely.intersection(g[g.kind.isin(['PlantingBed', 'OSPlantingBed', 'Garden'])].geometry.values, S.box)), object); g = g[shapely.area(g) > 1] if len(g) else g; Y.beds = list(g)
+    g = S.load('ubc_soft'); g = np.array(polygons(shapely.intersection(g[g.kind.isin(['PlantingBed', 'OSPlantingBed', 'Garden'])].geometry.values, S.box)), object); g = g[shapely.area(g) > 1] if len(g) else g; Y.beds = polygons(shapely.difference(g, S.park)) if len(g) else []
     if not len(g): return
     d = max(.88, (shapely.area(g).sum()/22000)**.5); x, y = np.meshgrid(np.arange(S.box.bounds[0], S.box.bounds[2], d), np.arange(S.box.bounds[1], S.box.bounds[3], d)); r = np.random.default_rng(int(S.e0+S.n0)); p = np.c_[x.ravel(), y.ravel()]+r.uniform(-.35, .35, (x.size, 2))*d
     i, j = shapely.STRtree(shapely.buffer(g, -.3)).query(shapely.points(p), predicate='within'); p = p[i]; top = P[3]; h = top[(S.n0+SRC+PAD-p[:, 1]).astype(int).clip(0, len(top)-1), (p[:, 0]-S.e0+PAD).astype(int).clip(0, len(top)-1)]
@@ -487,17 +534,18 @@ def things(S, Y, L):
 
 def ground(S, Y, H):
     """The polygons for the ground picture and the grass."""
-    rows = []; hard = [(k, strip(l, w/2)) for k, l, w, _, _, _ in Y.hard]; beds = [strip([a, b], w/2) for k, a, b, w, *_ in Y.done if k == 'bed']
+    rows = []; hard = [('crossing' if k == 'walk' and not steps else k, strip(l, w/2)) for k, l, w, _, _, steps in Y.hard]; beds = [strip([a, b], w/2) for k, a, b, w, *_ in Y.done if k == 'bed']
     rows = [(k, g) for k, g in hard]+[('bed', g) for g in beds+Y.beds]; t = shapely.STRtree([g for _, g in rows]) if rows else None
     for l in H.values():
-        cut = [S.fp[j] for j in S.btree.query(l.g)]+([rows[j][1] for j in t.query(l.g)] if t else []); g = shapely.difference(l.g, U(cut)) if cut else l.g
+        cut = [S.fp[j] for j in S.btree.query(l.g)]+([S.park] if S.park.intersects(l.g) else [])+([rows[j][1] for j in t.query(l.g)] if t else []); g = shapely.difference(l.g, U(cut)) if cut else l.g
         if not g.is_empty: rows.append(('lawn', g))
     return gpd.GeoDataFrame(dict(kind=[k for k, _ in rows]), geometry=[g for _, g in rows], crs=26910)
 
 # ---- cut, set on the ground, written -------------------------------------------------------------------------------------------------
 GROUP = {**dict.fromkeys(FENCES, 0), 'wall': 0, 'hedge': 1, 'plants': 2, 'bed': 3, **dict.fromkeys(THINGS, 4)}
-#            building trunk public hard open     room beyond its own half width that each group keeps from each sort of obstacle
-ROOM = np.array([[.05, .30, .02, .04, .02], [.10, .15, .02, .06, .02], [.03, .20, .02, .02, .02], [.0, -9, .02, .0, .0], [.04, .35, .05, .05, .0]])
+#            building trunk public hard open car park: its inside, all of it     room beyond its own half width that each group keeps from each sort of obstacle
+ROOM = np.array([[.05, .30, .02, .04, .02, .01, -9], [.10, .15, .02, .06, .02, .01, -9], [.03, .20, .02, .02, .02, -9, .02], [.0, -9, .02, .0, .0, -9, .02], [.04, .35, .05, .05, .0, -9, .05]])
+VERGE = .6                                                           # a fence or hedge may stand so far inside a car park's edge
 FOOT = dict(pot=.25, mailbox=.12, number=.1, bench=.75, cart=.36, shed=1.45, vegbox=.75, rack=.85, pillar=.23, arbour=.0)
 
 def obstacles(S, Y, H):
@@ -507,7 +555,8 @@ def obstacles(S, Y, H):
     for L in H.values():
         for p, w in L.open: g.append(shapely.Point(p).buffer(w/2, 4))
         if L.gate and L.kind == 'house': g.append(strip([L.at(L.gate[0], -.6), L.at(L.gate[0], .9)], L.gate[1]/2+.04))
-    g += [k for k in Y.keep if k.geom_type == 'Polygon' and k.area < 1]; c += [4]*(len(g)-len(c)); return np.array(g, object), np.array(c)
+    g += [k for k in Y.keep if k.geom_type == 'Polygon' and k.area < 1]; c += [4]*(len(g)-len(c))
+    g += pieces(polygons([S.park.buffer(-VERGE)])); c += [5]*(len(g)-len(c)); g += S.asphalt; c += [6]*(len(g)-len(c)); return np.array(g, object), np.array(c)
 
 def lonely(kind, a, b, look, houses, slack=0.):
     """Gates with an end where neither fence, hedge, wall nor house goes on."""
@@ -584,7 +633,8 @@ def records(S, Y):
             a, b, L = line[q], line[q+1], d[q+1]-d[q]
             if L < .05: continue
             u = (b-a)/L; r = np.array([u[1], -u[0]]); n = max(2, int(np.ceil(L/.4))+1); s = np.linspace(0, L, n); cross = np.linspace(-.5, .5, 5 if w > 2 else 3)*w
-            v = S.G((a+u*s[:, None])[:, None]+r*cross[None, :, None]).reshape(n, -1); most = .3 if tilted else .12; t = float(np.clip(np.median((v[:, -1]-v[:, 0])/w), -most, most)); t = np.round(t*200)/200; c = v-t*cross; c = (c.max(1) if kind != 'bed' else c.mean(1))+lift
+            v = S.G((a+u*s[:, None])[:, None]+r*cross[None, :, None]).reshape(n, -1); most = .3 if tilted else .12; t = float(np.clip(np.median((v[:, -1]-v[:, 0])/w), -most, most)); t = np.round(t*200)/200; c = v-t*cross; flat = c.mean(1)+lift; c = c.max(1)+lift if kind != 'bed' else flat
+            if q == len(line)-2 and any(np.hypot(*(b-m)) < .5 for m, *_ in Y.aprons): c -= np.clip(1.2-(L-s), 0, 1)*np.maximum(c-flat-.015, 0)      # settles down to the kerb before its apron
             up = np.zeros(n)
             if steps: up = np.clip(1-(d[-1]-d[q]-s)/1.2, 0, 1)*(.15-lift)      # its last metre meets the sidewalk, which lies 0.15 over the ground
             if kind in ('walk', 'drive') and len(strips):            # the grass strip behind the kerb is drawn 0.15 over the ground, too: climb onto it within a metre
@@ -606,6 +656,9 @@ def records(S, Y):
                 x = j; Y.steps += m
             smooth(x, n-1)
     for kind, line, w, mat, lot, steps in Y.hard: slab(kind, line, w, mat, lot.key % 256, .035 if kind != 'drive' else .03, steps, not steps)
+    done = [(r[2], r[3], r[5]) for r in out if r[6] in (K['drive'], K['walk'])]; done = np.array(done).reshape(-1, 3)
+    for m, n, w, L in Y.aprons:                                      # from the top of the kerb, or of the driveway that ends there, down to the gutter
+        r = np.array([n[1], -n[0]]); a, b = m-n*.03, m+n*APRON; g = S.G([m, b, m+r*w/2, m-r*w/2]); t = float(np.clip((g[2]-g[3])/w, -.3, .3)); far = np.hypot(*(done[:, :2]-m).T); top = done[far.argmin(), 2]-.004 if len(far) and far.min() < .5 else g[0]+.158; put('apron', a, b, float(np.clip(top, g[0]+.152, g[0]+.215)), g[1]+.03, w, 128+t*200, PV['concrete'], L.key % 256, next(new))
     for kind, a, b, w, h, look, seed, lot in beds: slab('bed', [a, b], w, look, seed, .045, False, True)
     o = np.array(out, float).reshape(-1, 12); return o[S.mine((o[:, :2]+o[:, 2:4])/2)], (lambda q: q[S.mine(q[:, :2])])(np.array(bush, float).reshape(-1, 7))
 
@@ -637,7 +690,7 @@ def unpack(src):
 
 HEAD = dict(cell=CELLS.itemsize, frame=FRAME, grid=GRID, beds=BEDS, sw=SW, sh=SH, kinds=KINDS, panel=PANEL, hedges=HEDGES, plants=PLANTS, paving=PAVING)
 def build(src):
-    S = Site(src); H = homes(S); use = np.zeros(len(S.lots), bool); use[list(H)] = True; W = Lines(S, use); Y = Yard(S); Y.W = W; Y.lanegate = {}; Y.face = {}; Y.steps = 0; Y.done = []; Y.beds = []
+    S = Site(src); H = homes(S); parking(S, H); use = np.zeros(len(S.lots), bool); use[list(H)] = True; W = Lines(S, use); Y = Yard(S); Y.W = W; Y.lanegate = {}; Y.face = {}; Y.steps = 0; Y.done = []; Y.beds = []; Y.aprons = []
     H = {i: L for i, L in H.items() if settle(S, W, L)}
     for L in H.values(): style(S, L)
     for L in H.values(): front_walk(S, Y, L); drives(S, Y, L); patio(S, Y, L)

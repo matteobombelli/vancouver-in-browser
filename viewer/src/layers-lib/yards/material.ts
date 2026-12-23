@@ -7,6 +7,8 @@ import { SPRAY as S } from './leaves'
 
 /** Cards of leaves on a bush: all of them near by, FEW from where a cell may switch (NEAR metres) on. */
 export const CARDS = 44, FEW = 12, NEAR = 45
+/** a crossing over a kerb: how high the kerb stands, how far the flares reach to either side */
+const KERB = .15, FLARE = .35
 const inst = (g: BufferGeometry, part: Part, most: number) => {
   const i = new InstancedBufferGeometry(); i.index = g.index; for (const [k, a] of Object.entries(g.attributes)) i.setAttribute(k, a)
   for (let k = 0; k < SIZE[part] / 4; k++) i.setAttribute('a' + k, new InstancedBufferAttribute(new Float32Array(most * 4), 4)); i.instanceCount = 0; return i
@@ -143,11 +145,12 @@ const BLOCK_V = VERT + /* glsl */`
 attribute vec4 a0, a1, a2, a3;                                         // middle of the foot, yaw | size, rise along it | colour, surface + seed | rise across it, taper, lies on the ground, reach
 varying vec3 vP, vNl; flat varying vec3 vS; flat varying vec4 vC; flat varying float vLies;
 void yard(out vec3 P, out vec3 N) {
-  float s = ySmall(a0.xyz, a3.w), c = cos(a0.w), k = sin(a0.w); vec3 q = position, n = normal; vLies = a3.z;
+  float s = ySmall(a0.xyz, a3.w), c = cos(a0.w), k = sin(a0.w); vec3 q = position, n = normal; float slope = step(1.5, a3.z); vLies = min(a3.z, 1.);
   if (a3.z > .5 && a3.y < 0.) { vec2 h = a1.xz * .5, m = max(h + a3.y * q.y, h * .3); q.xz *= m / h; n = normalize(n + vec3(sign(position.x), 0., sign(position.z)) * .25 * step(.5, n.y)); }   // a bed: heaped soil
   else q.xz *= a3.y < 0. ? 1. + a3.y * (1. - q.y) : 1. - a3.y * (1. - q.y);
+  if (slope > .5 && abs(n.x) > .5) { q.x += sign(q.x) * (1. - position.y) * (.5 - position.z) * ${FLARE.toFixed(2)} * a1.y / ${KERB.toFixed(2)} / a1.x; n = normalize(vec3(sign(n.x) * ${KERB.toFixed(2)}, ${FLARE.toFixed(2)}, 0.)); }   // an apron over a kerb: its sides slope away, wide at the kerb, to nothing at the gutter
   vP = q * a1.xyz; vS = a1.xyz; vNl = n; vC = a2;                       // what lies on the ground sinks into it by its own thickness only
-  P = a0.xyz + vec3(c * vP.x + k * vP.z, vP.y * mix(s, 1., a3.z) + a1.w * q.z + a3.x * vP.x - a3.z * (1. - s) * .12, -k * vP.x + c * vP.z);
+  P = a0.xyz + vec3(c * vP.x + k * vP.z, vP.y * mix(s, 1., vLies) + a1.w * q.z + a3.x * vP.x - vLies * (1. - s) * (.12 + slope * .1), -k * vP.x + c * vP.z);
   if (abs(n.y) > .5) n = normalize(vec3(n.x - a3.x * n.y, n.y, n.z - a1.w / max(a1.z, .01) * n.y)); N = normalize(vec3(c * n.x + k * n.z, n.y, -k * n.x + c * n.z)); if (s <= 0.) P = vec3(0);
 }
 `
