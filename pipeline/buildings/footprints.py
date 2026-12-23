@@ -245,6 +245,6 @@ def footprints(s):
     t = t[~((t.cls == 'roof') & (share((s['hgt'] > 2.5) & s['planar'] & ~s['veg']) < .1) & (share(s['veg']) > .25))].reset_index(drop=True)
     t = no_overlap(t)
     used = set(); t['bid'] = number(t, used); c = t.geometry.centroid; t['mine'] = (c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)
-    t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
+    s['town'] = L; t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
     known = shapely.STRtree(t.geometry.values[(t.source != 'scan').values]); t = t[np.array([r != 'scan' or not doubtful(g, s, known) for r, g in zip(t.source, t.geometry)], bool)]
     return t[t.mine.astype(bool)].drop(columns='mine').reset_index(drop=True), t.drop(columns='mine')

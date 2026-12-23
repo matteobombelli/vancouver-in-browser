@@ -1,5 +1,5 @@
 """Far backdrop: one static mesh out to ~30 km. usage: python -m pipeline.backdrop.build (runs fetch first if needed)"""
-import numpy as np
+import json, os, struct, numpy as np
 from scipy import ndimage as ndi
 from scipy.spatial import Delaunay
 import geopandas as gpd
@@ -10,6 +10,8 @@ from pipeline.common import tiles
 from pipeline.backdrop.fetch import BOX, R, run as fetch
 MAPPED = 600   # the vector map covers the region and this many metres round it
 NAME = f'{BOX[0]}_{BOX[1]}'
+FINE = 8       # heights are written this much taller and scaled back by the node: the file's 16 bits over 61 km would step them by 0.93 m
+LOW, STEP = 1.2, 15   # metres: land outside is never lower (the sea is drawn at 0.29); spacing of the points along the region's border
 
 def en(i, j): return BOX[0]+(j+.5)*R, BOX[3]-(i+.5)*R
 def real(E, N):
@@ -26,6 +28,22 @@ def lowest(E, N, m, h):
         e0, n0 = parse(t); k = np.nonzero(m & (E > e0) & (E < e0+SRC) & (N > n0) & (N < n0+SRC))
         if len(k[0]): x, y = np.clip(E[k][:, None]+dx, e0, e0+SRC-.01), np.clip(N[k][:, None]+dy, n0, n0+SRC-.01); out[k] = np.nanmin(height(t)(x.ravel(), y.ravel()).reshape(x.shape), 1)
     return np.where(np.isfinite(out), out, h)
+def border(w):
+    """Points along the region's edge, where the land outside meets our ground -> raster column and row (fractions), height; and the raster cells too near to it to be used as well.
+    Between them the mesh may not stand above our ground: `G` = the lowest within 12 m inside, every 5 m along the edge; a point goes down as far as the worst place beside it needs."""
+    from pipeline.common.ground import height
+    T = set(region()); pts, tri = {}, []
+    for t in sorted(T):
+        e0, n0 = parse(t); side = [(d, a, i) for d, a, i in (((-SRC, 0), (0, 0, 0, 1), (1, 0)), ((SRC, 0), (SRC, 0, 0, 1), (-1, 0)), ((0, -SRC), (0, 0, 1, 0), (0, 1)), ((0, SRC), (0, SRC, 1, 0), (0, -1))) if f'{e0+d[0]}_{n0+d[1]}' not in T]
+        if not side: continue
+        g = height(t)
+        for _, (x0, y0, ax, ay), (ix, iy) in side:
+            s = np.arange(0, SRC+1, 2.5); k = np.minimum(np.arange(.05, 13, 2.5), 12)[:, None]; x, y = (e0+x0+ax*s+ix*k).clip(e0+.01, e0+SRC-.01), (n0+y0+ay*s+iy*k).clip(n0+.01, n0+SRC-.01)
+            G = g(x.ravel(), y.ravel()).reshape(x.shape).min(0)-.2; m = STEP//2.5; at = np.arange(0, len(s), int(m)); z = G[at].copy(); d = np.interp(s, s[at], z)-G; seg = np.minimum((np.arange(len(s))//m).astype(int), len(at)-2); worst = np.zeros(len(at)-1); np.maximum.at(worst, seg, d)
+            z -= np.maximum(np.r_[worst, 0], np.r_[0, worst])
+            for u, h in zip(s[at], z): q = (e0+x0+ax*u, n0+y0+ay*u); pts[q] = min(h, pts.get(q, 1e9))      # corners and tile edges: the lower one
+    q = np.array(list(pts)); j, i = (q[:, 0]-BOX[0])/R-.5, (BOX[3]-q[:, 1])/R-.5; z = np.array(list(pts.values())); z = np.where(w[i.round().astype(int), j.round().astype(int)], -10., z)
+    near = np.zeros_like(w); near[i.round().astype(int), j.round().astype(int)] = True; return j, i, z, near
 def load():
     if not (WORK/'D8/dem.npz').exists(): fetch()
     h = np.nan_to_num(np.load(WORK/'D8/dem.npz')['z'], nan=0.)
@@ -92,22 +110,30 @@ def colours(h, slope, E, N):
     c = mix(c, (205, 210, 216), smooth(h+90*b, 1360, 1520)*smooth(-slope, -1.3, -.7)*.85)   # early snow
     return np.clip(c*(1+.06*b[..., None]), 0, 255)
 
-def run():
+def shrink(path):
+    """Gives the file's node the scale that undoes FINE."""
+    b = path.read_bytes(); k = struct.unpack('<I', b[12:16])[0]; j = json.loads(b[20:20+k]); j['nodes'][0]['scale'] = [1, 1/FINE, 1]
+    t = json.dumps(j, separators=(',', ':')).encode(); t += b' '*(-len(t) % 4); path.write_bytes(b[:8]+struct.pack('<II', len(b)-k+len(t), len(t))+b[16:20]+t+b[20+k:])
+
+def run(out=OUT/'backdrop'):
     h, w, E, N, city = load(); n = len(h); s = spacing(city)
-    # sunk so the detailed tiles hide it, yet clear of the water; only at the shore of finished tiles does it go under, or it would stick out into their harbour
+    # sunk so the detailed tiles hide it, yet clear of the water where our ground allows that; only at the shore of finished tiles does it go under, or it would stick out into their harbour
     built = np.zeros_like(city)
     for t in (OUT/'terrain/0').glob('*.glb'):
         e0, n0 = map(int, t.stem.split('_')); built |= (E > e0) & (E < e0+500) & (N > n0) & (N < n0+500)
     # a coarse triangle over a gully or a cliff cuts through the hills: in there take the lowest ground a triangle can reach, not the ground itself
     under = ndi.minimum_filter(np.where(w, 0, np.minimum(lowest(E, N, city, h), h)), 13)-15.
-    built &= ndi.distance_transform_edt(~w)*R < 150; low = np.where(city, np.minimum(np.maximum(h, 3.)-15., under), np.maximum(h, 3.)); z = np.where(w, -10., np.where(built, low, np.where(city, np.minimum(np.maximum(low, 1.5), under+14), np.maximum(low, 1.5))))   # Richmond lies at 1 m: stay under it
+    built &= ndi.distance_transform_edt(~w)*R < 150
+    z = np.where(w, -10., np.where(built & city, np.minimum(-12., under), np.where(city, np.minimum(np.maximum(under, .6), under+14.4), np.maximum(h, LOW))))
     flat = ndi.maximum_filter(h, 9)-ndi.minimum_filter(h, 9) < 8; s = np.where(flat, np.maximum(s, 160), s)   # deltas need no fine mesh
     s = np.where(city & (ndi.binary_dilation(w, iterations=2) & ndi.binary_dilation(~w, iterations=2)), 60, s)   # but the city's shoreline does
-    P = points(h, w, s); rim = city & ~ndi.binary_erosion(city) | ndi.binary_dilation(city) & ~city; P |= rim & (np.add(*np.mgrid[0:n, 0:n]) % 2 == 0)   # the step down follows the border
+    bj, bi, bz, edge = border(w)
+    P = points(h, w, s); rim = city & ~ndi.binary_erosion(city) | ndi.binary_dilation(city) & ~city; P |= ndi.binary_dilation(rim, iterations=1) & (np.add(*np.mgrid[0:n, 0:n]) % 2 == 0); P &= ~edge   # both sides of the border
+    mesh = lambda: (lambda i, j: (np.r_[j, bj], np.r_[i, bi], np.r_[z[i, j], bz]))(*np.nonzero(P))
     for _ in range(3):   # add vertices where the mesh misses the ground most: this is what keeps ridges and gullies
-        i, j = np.nonzero(P); T = Delaunay(np.c_[j, i]); err = np.abs(surface(T, z[i, j], n)-z)*(~w & ~city)*(ndi.distance_transform_edt(~P) >= 2)
+        x, y, vz = mesh(); err = np.abs(surface(Delaunay(np.c_[x, y]), vz, n)-z)*(~w & ~city & ~edge)*(ndi.distance_transform_edt(~P) >= 2)
         P |= (err > np.maximum(11, (s-60)*.2+11)) & (err == ndi.maximum_filter(err, 5))
-    i, j = np.nonzero(P); ve, vn = en(i, j); vz = z[i, j]
+    x, y, vz = mesh(); ve, vn = en(y, x); i, j = y.round().astype(int), x.round().astype(int)
     F = Delaunay(np.c_[ve, vn]).simplices   # counter-clockwise seen from above
     g = ndi.gaussian_filter(np.where(w, 0, h), 1.5); gy, gx = np.gradient(g, R); gy = -gy   # d/dnorth
     N3 = np.stack([-gx, np.ones_like(h), gy], -1); N3 /= np.linalg.norm(N3, axis=-1)[..., None]
@@ -115,9 +141,10 @@ def run():
     col = colours(g, np.hypot(gx, gy), E, N)[i, j]
     o = np.array(corner(NAME)); pos = np.stack([*world(ve, vn, vz)], -1)-o
     m = {'POSITION': pos.astype('f4'), 'NORMAL': (nrm*127).round().astype('i1'), 'COLOR_0': np.c_[col, np.full(len(col), 255)].round().astype('u1'), 'indices': F.astype('u4').ravel()}
-    out = OUT/'backdrop'; tiles.glb(out/'backdrop.glb', [m], NAME); tiles.compress(out)
+    f = WORK/'tmp/backdrop/backdrop.glb'; m['POSITION'][:, 1] *= FINE; q = nrm*[1, 1/FINE, 1]; m['NORMAL'] = (q/np.linalg.norm(q, axis=1)[:, None]*127).round().astype('i1')
+    tiles.glb(f, [m], NAME, extras={'bits': 16}); shrink(f); tiles.compress(f.parent); out.mkdir(exist_ok=True); os.replace(f, out/f.name)
     print(f'{len(vz)} vertices, {len(F)} triangles, {(out/"backdrop.glb").stat().st_size/1e6:.2f} MB')
-    check(np.c_[ve, vn, vz], F, h, E, N); g = lowest(E, N, city, h); up = (surface(Delaunay(np.c_[j, i]), vz, n)-g)[city & ~w]; print(f'above the real ground in the region: {(up > 0).mean():.3%} of cells, worst {up.max():.1f} m')
+    check(np.c_[ve, vn, vz], F, h, E, N); g = lowest(E, N, city, h); up = (surface(Delaunay(np.c_[x, y]), vz, n)-g)[city & ~w]; print(f'above the real ground in the region: {(up > 0).mean():.3%} of cells, worst {up.max():.1f} m')
 
 def check(V, F, h, E, N):
     for name, e, n0, true in (('Grouse', 494430, 5470360, 1231), ('Seymour', 504000, 5471150, 1449), ('Black', 484150, 5471300, 1217)):

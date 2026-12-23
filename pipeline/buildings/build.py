@@ -13,7 +13,7 @@ from pipeline.buildings.pack import landmark_bids       # rooftops and balconies
 def main(src):
     t = time.time(); lap = lambda name: print(f'{name} {time.time()-t:.0f}s', flush=True)
     s = load(src); lap('scan'); fp, all_fp = footprints(s); lap(f'footprints {len(fp)}')
-    if len(fp): b = reconstruct(s, fp, all_fp)
+    if len(fp): b, fp, all_fp = reconstruct(s, fp, all_fp)
     else: label(s, fp, all_fp); b = []                                             # only sea or forest
     lap('shapes'); own = {x['bid']: x.get('outline', g) for x, g in zip(b, fp.geometry)}
     fp['geometry'] = [own[k] for k in fp.bid]                                      # the walls: what every step after this one goes by

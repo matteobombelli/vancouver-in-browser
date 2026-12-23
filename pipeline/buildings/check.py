@@ -40,7 +40,7 @@ def thin(faces):
 
 def gaps(x):
     """Square metres of wall missing under the edges of the roofs: from every edge that drops more than a metre a wall must go down to the roof below it, or to the ground."""
-    A, L, z0, drop, part = open_edges(x['lod']['2.2'], x['ground'], 1.); return float((L*drop*part).sum())
+    A, L, z0, drop, part = open_edges(x['lod']['2.2'], x['ground'], 1., .002); return float((L*drop*part).sum())
 
 def cut(x, g, others):
     """A half gable: a steep slope over a good part of a house whose upper edge runs along a free outer wall, with nothing beyond it."""

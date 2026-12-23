@@ -170,15 +170,15 @@ def steps(P, parts, over):
                     i = j+1
     return W
 
-def open_edges(F, z0, least):
-    """Edges of roofs that drop more than `least` metres to the roof beside them or to the ground z0 without a full wall under them. -> (n, 6: middle, direction in plan, slope), length, height at the foot, drop, share of the wall that is missing"""
+def open_edges(F, z0, least, seam=0.):
+    """Edges of roofs that drop more than `least` metres to the roof beside them or to the ground z0 without a full wall under them. -> (n, 6: middle, direction in plan, slope), length, height at the foot, drop, share of the wall that is missing. seam: a point this near the line between two roofs lies on them"""
     W = [f for f in F if f[0] and np.hypot(*f[3][:2]) > .5]; roofs = [f for f in F if not f[0] and f[3][2] > .05]; A = [np.zeros((0, 6))]
     for _, p, t, n in roofs:                                                       # the rim: edges of one triangle only
         e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]).astype(int), 1); u, c = np.unique(e, axis=0, return_counts=True); u = u[c == 1]; a, b = p[u[:, 0]], p[u[:, 1]]; k = np.hypot(*(b-a)[:, :2].T) > .3; A.append(np.c_[(a+b)[k]/2, (b-a)[k]])
     A = np.concatenate(A); L = np.hypot(A[:, 3], A[:, 4]); out = np.c_[A[:, 4], -A[:, 3]]/np.maximum(L, 1e-9)[:, None]*.08; low = np.full((2, len(A)), float(z0))
     for _, p, t, n in roofs:
         g = shapely.union_all(shapely.polygons(p[t][:, :, :2]))
-        for s, o in ((0, out), (1, -out)): q = A[:, :2]+o; m = shapely.contains_xy(g, *q.T); low[s, m] = np.maximum(low[s, m], (p[0, 2]-((q-p[0, :2])@n[:2])/n[2])[m])
+        for s, o in ((0, out), (1, -out)): q = A[:, :2]+o; m = shapely.contains_xy(g.buffer(seam) if seam else g, *q.T); low[s, m] = np.maximum(low[s, m], (p[0, 2]-((q-p[0, :2])@n[:2])/n[2])[m])
     low = low.min(0); drop = A[:, 2]-low; i = np.flatnonzero(drop > least); A, L, drop, low = A[i], L[i], drop[i], low[i]; ok = np.zeros((3, len(A)), bool)
     for _, p, _, n in W:
         tan = np.array([-n[1], n[0]])/np.hypot(*n[:2]); near = np.flatnonzero(np.abs((A[:, :2]-p[0, :2])@n[:2]) < .75)
