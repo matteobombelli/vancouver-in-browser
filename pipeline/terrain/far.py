@@ -19,7 +19,7 @@ def block(e0, n0, names, out):
     P = np.c_[X[use], Z[use], -Y[use]]; Nn = np.c_[N[use, 0], N[use, 2], -N[use, 1]]; e = np.concatenate([I[:, :2], I[:, 1:], I[:, [2, 0]]]); key = np.sort(e, 1)@[len(P), 1]; _, at, n = np.unique(key, return_index=True, return_counts=True); a, b = e[at[n == 1]].T          # a skirt hangs from every open edge
     r, J = np.unique(np.r_[a, b], return_inverse=True); c, d = J.reshape(2, -1)+len(P)
     m = {'POSITION': np.r_[P, P[r]-[0, 60, 0]].astype('f4'), 'NORMAL': (np.r_[Nn, Nn[r]]*127).round().astype('i1'), '_WALL': np.zeros((len(P)+len(r), 4), 'u1'), 'indices': np.r_[I, np.c_[a, c, b], np.c_[b, c, d]].astype('u4').ravel()}
-    tiles.glb(out/f'{e0}_{n0}.glb', [m], f'{e0}_{n0}'); print(f'{e0}_{n0}: {len(names)} tiles, {len(m["indices"])//3} triangles, coast and edges {must.mean():.3f}')
+    tiles.glb(out/f'{e0}_{n0}.glb', [m], f'{e0}_{n0}', extras={'bits': 16}); print(f'{e0}_{n0}: {len(names)} tiles, {len(m["indices"])//3} triangles, coast and edges {must.mean():.3f}')
 def main(names):
     G = {}; key = lambda s: tuple(v//tiles.BLOCK*tiles.BLOCK for v in parse(s))
     for p in sorted((WORK/'nodes/terrain').glob('*.json')): G.setdefault(key(p.stem), []).append(p.stem)

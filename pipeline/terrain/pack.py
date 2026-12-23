@@ -20,10 +20,10 @@ def shore(src):
     w = wet(w, src) | (raster([p for p, _ in floats(src)[0]]) & (dtm(src) < 1.6)); off = distance_transform_edt(w) if w.any() else np.zeros(w.shape); on = distance_transform_edt(~w) if not w.all() else np.zeros(w.shape)
     sd = gaussian_filter(np.where(w, off-.5, .5-on) if w.any() else np.full(w.shape, -99.), 1.2); return sd, np.gradient(sd), off, known
 def beds(src):
-    """Where a lake or pond is, the height of its bed; elsewhere very high."""
+    """Where a lake or pond is, the height of its bed; elsewhere very high. Never below the drawn sea (0.29 m), or that would show in the low land around it, where a coarse triangle comes up from the bed."""
     e0, n0 = parse(src); B = np.full((SRC+1, SRC+1), 1e4)
     for p, level, pool in ponds(src):
-        if not pool: B[raster([translate(p, -e0, -n0)])] = level-.9
+        if not pool: B[raster([translate(p, -e0, -n0)])] = max(level-.9, .36)
     return B
 def grid(G, S, step, Z, B, land=None):
     """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it. land: known heights of the nodes. -> x, y, height, normals of the land, True where a node was slid."""
