@@ -620,7 +620,7 @@ def fill_lots(t, placed, returns):
     """Free bays of open car parks, to the share such a car park usually has; cars the scan saw count."""
     c, v, lot, tags = t.bays
     if not len(c): return
-    k = (np.abs(c-[t.e0+SRC/2, t.n0+SRC/2]) < SRC/2+PAD).all(1); real = shapely.points([o['c'] for o in placed.cars if o['place'] == 'lot']) if placed.cars else np.zeros(0, object); G = lots(t.load)[0]
+    k = (np.abs(c-[t.e0+SRC/2, t.n0+SRC/2]) < SRC/2+PAD).all(1); real = shapely.points(np.reshape([o['c'] for o in placed.cars if o['place'] == 'lot'], (-1, 2))); G = lots(t.load)[0]
     for j in np.unique(lot[k]):
         n = (lot == j).sum(); here = k & (lot == j); part = here.sum()/n; have = shapely.contains(G[j], real).sum() if len(real) else 0; want = share(tags[j], n, dice(*np.round(c[lot == j][0]).astype(int), 41)[0])*n*part-have
         free = [i for i in np.flatnonzero(here) if placed.free(footprint(c[i], v[i], 4.9, 1.95), c[i], .3)]
