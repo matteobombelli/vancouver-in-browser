@@ -10,6 +10,7 @@ from pipeline.common.ground import DIR, dtm, level
 from pipeline.retaining.mesh import active, triangles, turn, turned
 from pipeline.common.grid import ROOT, SRC, LEAF, WORK, parse, leaves, corner
 from pipeline.common import tiles
+from pipeline.common.landmarks import over
 from pipeline.water.mask import masks
 from pipeline.water.ponds import ponds
 from pipeline.water.rivers import bed
@@ -28,6 +29,8 @@ def beds(src, G):
     e0, n0 = parse(src); B = np.full((SRC+1, SRC+1), 1e4)
     for p, level, pool in ponds(src):
         if not pool: B[raster([translate(p, -e0, -n0)])] = max(level-.9, .36)
+    P = over(src)
+    if P: k = raster([p.buffer(-.8) for p in P]); B[k] = np.maximum(G[k]-.6, .45)
     return np.minimum(B, bed(src, G))
 def grid(G, S, step, Z, B, land=None):
     """Regular grid whose vertices near the coast are slid onto it; vertices in the sea are sunk below it. land: known heights of the nodes. -> x, y, height, normals of the land, True where a node was slid."""

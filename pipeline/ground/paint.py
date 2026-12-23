@@ -6,9 +6,11 @@ from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
+from shapely.affinity import translate
 from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, zoom
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.landmarks import over
 from pipeline.streets.ways import HALF, SIDEWALK, LANE_HALF, U, flag, meet, minus, of, vectors, verge          # others import the first three from here
 RES, SS, FT = .25, 2, .3048
 # One list for the class picture, the street meshes (alpha of their colour) and viewer/src/layers-lib/ground/materials.ts: add at the end, never reorder.
@@ -75,7 +77,7 @@ def layout(src):
     water = polys(load('osm_water')); sea = water['class'].isin(['ocean', 'bay', 'strait'])
     add(water.geometry[sea], 'sea'); add(water.geometry[~sea], 'pond')
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
-    add(polys(pier).geometry, 'deck'); add(shapely.buffer(pier.geometry[line].values, 1.5), 'pier'); return layers
+    add(polys(pier).geometry, 'deck'); add(shapely.buffer(pier.geometry[line].values, 1.5), 'pier'); add([translate(p, *parse(src)) for p in over(src)], 'asphalt'); return layers
 def bars(src, lab):
     """Gravel bars and rocks that stand out of a river, and a strip of gravel along its banks. Changes lab."""
     from pipeline.common.ground import dtm

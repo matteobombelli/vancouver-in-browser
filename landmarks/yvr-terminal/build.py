@@ -223,10 +223,13 @@ OUTER = [(1345, 253), (1172, 221), (1000, 180), (850, 152), (700, 131), (620, 13
 INNER = [(1372, 205), (1315, 180), (1100, 140), (760, 85), (650, 65), (540, 65), (470, 92), (270, 172), (160, 208), (165, 262), (112, 300), (112, 360), (82, 520), (42, 720), (45, 772), (125, 845), (268, 958)]
 ROAD = lambda q: [(486820+x/3, 5449160-y/3) for x, y in q]
 DECK = Polygon(ROAD(OUTER)+ROAD(INNER)[::-1]); MID = [((a[0]+b[0])/2, (a[1]+b[1])/2) for a, b in zip([LineString(ROAD(OUTER)).interpolate(f, True).coords[0] for f in np.linspace(0, 1, 30)], [LineString(ROAD(INNER)).interpolate(f, True).coords[0] for f in np.linspace(0, 1, 30)])]
+OVER = []
 def departures(m, F, mall):
     """Deck with a kerb along the terminal, lanes, a parapet, columns; doors with a small canopy and plain words over them."""
     D = shapely.union_all([DECK, *[byid(k).minimum_rotated_rectangle.buffer(1.6, join_style='mitre') for k in KERB]]).buffer(.2).buffer(-.2).difference(F.buffer(-1.6)); D = max(shapely.get_parts(D), key=lambda p: p.area); front = F.buffer(-1.3); walk = D.intersection(front.buffer(7.6)); road = D.difference(walk)
     good = mask(D.buffer(-1)); good &= (T > 5) & (T < 9.9); Z = nd.gaussian_filter(nd.median_filter(T[tuple(nd.distance_transform_edt(~good, return_distances=False, return_indices=True))], 9), 7); h = lambda x, y: float(Z[int((N1-y)/R), int((x-E0)/R)])
+    b = D.bounds; q = np.array([(x, y) for x in np.arange(b[0], b[2], 2) for y in np.arange(b[1], b[3], 2) if D.contains(Point(x, y))]); q = q[[ground(*p) > h(*p)-1 for p in q]]          # where the scan took the deck for ground
+    OVER.extend(shapely.get_parts(shapely.union_all(shapely.box(*(q-1.05).T, *(q+1.05).T)).buffer(1).buffer(-.6).simplify(.5).intersection(D)))
     def lay(g, up, col, mat, step=9., face=1):
         b = g.bounds; g = shapely.segmentize(g, step)
         for c in shapely.get_parts(shapely.intersection(g, [box(x, y, x+step, y+step) for x in np.arange(b[0], b[2], step) for y in np.arange(b[1], b[3], step)])):
@@ -293,6 +296,6 @@ def terminal():
         if np.hypot(*(c[1]-c[0])) > np.hypot(*(c[2]-c[1])): c = np.roll(c, -1, 0)                         # a line of light under it
         i, j = (c[0]+c[1])/2, (c[2]+c[3])/2; w = (c[1]-c[0])*.03; m.quad(*[(*p, z-.93) for p in (i-w, i+w, j+w, j-w)], (255, 244, 224), 'lamp', (0, 0, -1))
     drawn = shapely.union_all([shapely.Polygon(c).buffer(.1) for c in plan(m)]+[F.buffer(1)])      # with the canopies and gangways that the map lists on their own
-    print({n: len(t) for n, t in zip(m.name, m.T)}); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(drawn).area > .5*v.area or k[:8] in (*KERB, '5678b035')], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands()); called(m, metal='steel', ribbed='metal').write('yvr-terminal', TILE)
+    print({n: len(t) for n, t in zip(m.name, m.T)}); card('yvr-terminal', 'YVR Airport terminal', 486960, 5449230, 900, [k for k, v in OSM.items() if v.intersection(drawn).area > .5*v.area or k[:8] in (*KERB, '5678b035')], decks=[[round(v, 1) for v in (*a, *b)] for a, b in zip(MID[:-1], MID[1:])], covers=stands(), over=[np.round(p.exterior.coords, 1).tolist() for p in OVER if p.geom_type == 'Polygon' and p.area > 20]); called(m, metal='steel', ribbed='metal').write('yvr-terminal', TILE)
 
 if __name__ == '__main__': terminal()
