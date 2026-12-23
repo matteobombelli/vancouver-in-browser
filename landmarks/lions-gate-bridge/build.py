@@ -18,14 +18,14 @@ south = [(40, 53), (80, 64.8), (120, 76.3), (160, 90.3), (200, 107), (T1, 119.6)
 main = [(s, 72.6+(119.6-72.6)*((s-460)/(460-T1 if s < 460 else T2-460))**2) for s in np.linspace(T1, T2, 33)]
 north = [(T2, 119.6), (720, 107.6), (760, 90.8), (800, 76.7), (840, 65.5), (886, 55.6)]
 cable = south+main[1:]+north[1:]
-CZ = profile(cable)
+CZ = profile(cable); LIGHTS = []
 for t in (-CT, CT):
     F.path([(s, t, z) for s, z in cable], .62, DARK)
     for s0, s1 in [(52, T1-6), (T1+9, T2-9), (T2+6, 872)]:
         for s in np.linspace(s0, s1, int((s1-s0)/13.5)+1):
             if CZ(s)-Z(s) > 1.5: F.strut((s, t, Z(s)-.3), (s, t, CZ(s)), .26, PALE)
-    for s in np.arange(46, 884, 9.0):   # the string of lights on the cables
-        z = CZ(s)+.55; F.box(s-.4, s+.4, t-.4, t+.4, z-.35, z+.35, (250, 232, 190), LAMP, caps=(True, True))
+    for s in np.arange(46, 884, 9.0):   # the string of lights on the cables; from afar pipeline.lamplight's glow
+        z = CZ(s)+.55; LIGHTS.append(F.map((s, t, z)).round(2).tolist()); F.box(s-.4, s+.4, t-.4, t+.4, z-.35, z+.35, (250, 232, 190), LAMP, caps=(True, True))
 
 # ---- towers: two legs leaning in, portal struts, X bracing, a concrete pier in the water
 def leg_t(z): return float(np.interp(z, [11, 40, 61, 118], [10.3, 9.7, 8.9, 6.2]))
@@ -108,3 +108,4 @@ for t in (-10.9, 10.9): lion(14, t)
 
 print('in lanes:', intrusions(F, Z, 5.7))
 write('lions-gate-bridge', 490090, 5462793, 1600)
+card = pathlib.Path(__file__).with_name('landmark.json'); card.write_text(json.dumps(json.loads(card.read_text()) | {'lights': LIGHTS})+'\n')

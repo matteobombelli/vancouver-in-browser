@@ -13,6 +13,7 @@ from pipeline.common import parts
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.ground import height
 from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse, lock
+from pipeline.common.landmarks import all as landmarks
 from pipeline.common.region import region
 from pipeline.common.scan import read
 from pipeline.furniture.read import poles
@@ -168,6 +169,11 @@ def run(src):
         rec['rank'] = rank
         s = shoreline(src, np.c_[he, hy, hn, w])
         shore = np.c_[s[:, 0]-ORIGIN[0], s[:, 1], ORIGIN[1]-s[:, 2], s[:, 3]].astype('f4')
+    more = [q for l in landmarks() for q in l.get('lights', []) if e0 <= q[0] < e0+SRC and n0 <= q[1] < n0+SRC]
+    if more:                              # a string of lights on a landmark (the cables of the Lions Gate Bridge): only seen, they light nothing
+        q = np.array(more, float); own = np.zeros(len(q), REC)
+        for k, a in (('x', (q[:, 0]-e0+PAD)/.025), ('z', (n0+SRC-q[:, 1]+PAD)/.025), ('y', (q[:, 2]+10)/.01), ('warm', np.full(len(q), 20.))): own[k] = np.clip(np.round(a), 0, 65535)
+        rec = np.concatenate([own, rec])
     np.save(MINE/'shore'/f'{src}.npy', shore)
     third = rec[:(len(rec)+2)//3]
     if len(third): write(CITY/f'{src}.far.bin', third.tobytes())
