@@ -10,7 +10,7 @@ def plat(m, A, t0, t1, v0, v1, z, edges=(1, 0), feet=True):
     block(m, rect(A, t0, t1, v0, v1), z-.9, z, wall=CONC, para=0, roof=(176, 173, 166), rmat='sidewalk')
     for on, v, s in ((edges[0], v0, 1), (edges[1], v1, -1)):
         if on: quad(m, A, t0, t1, v+s*.12, v+s*.75, z+.012, (226, 186, 40), 'paint')
-        else: L = t1-t0; q = lambda u, w, c, k, o=0.: m.quad(A(t0, v+o, u), A(t1, v+o, u), A(t1, v+o, w), A(t0, v+o, w), c, k); [glazed(m, A, t0, t1, v+s*.12, z+.1, z+2.3, f) for f in (-s, s)]
+        else: L = t1-t0; q = lambda u, w, c, k, o=0.: m.quad(A(t0, v+o, u), A(t1, v+o, u), A(t1, v+o, w), A(t0, v+o, w), c, k); [glazed(m, A, t0, t1, v+s*.12, z, z+2.3, f) for f in (-s, s)]
     c = A((t0+t1)/2, (v0+v1)/2); g = ground(*c)
     if feet and z-g > 3:
         for t in np.arange(t0+3, t1-1, 9.): p = A(t, (v0+v1)/2); m.tube((*p, g-.5), (*p, z-1.7), .5, .5, CONC, 'cast', 8); m.tube((*A(t, v0+.4), z-1.3), (*A(t, v1-.4), z-1.3), .5, .5, CONC, 'cast', 4)
@@ -24,9 +24,10 @@ def ribs(m, A, ts, v0, v1, vs, zp, h, lamps=True):
         m.tube(A(t, v0+.3, h(t, v0+.3)-.42), A(t, v1-.3, h(t, v1-.3)-.42), .13, .13, WHITE, 'steel', 6)
     for a, b in zip(ts[:-1], ts[1:]):
         for v in vs if lamps else (): c = (a+b)/2; z = h(c, v)-.5; quad(m, A, c-2, c+2, v-.09, v+.09, z, (255, 248, 236), 'lamp', -1)
+LIDS = []
 def hall(m, A, t0, t1, v0, v1, z):
     """Ticket hall at street level under the platform, open to the street in glass."""
-    r = rect(A, t0, t1, v0, v1); g = min(ground(*p) for p in r.exterior.coords)
+    r = rect(A, t0, t1, v0, v1); g = min(ground(*p) for p in r.exterior.coords); LIDS.append(lambda: (quad(m, A, t0, t1, v0, v1, z+.7, (150, 147, 139), 'cast'), quad(m, A, t0, t1, v0, v1, z, (196, 194, 188), 'membrane', -1)))      # a lid and a ceiling: without them the sky shows through over the glass; laid after the card is written, so that "covers" stays as it was
     for (a, b, c, d) in ((t0, v0, t1, v0), (t1, v0, t1, v1), (t1, v1, t0, v1), (t0, v1, t0, v0)):
         p, q = np.array(A(a, b)), np.array(A(c, d)); L = np.hypot(*(q-p)); e = (q-p)/L; n = np.array([e[1], -e[0]]); s = shapely.Point(p+e*L/2+n).within(r); (p, e, n) = (q, -e, -n) if s else (p, e, n); curtain(m, p, e, n, 0, L, g-.3, z, GLASS, FRAME, 2.6, (g+2.7,), .08, .12, HALL, 'steel'); m.quad(*[(*(p+e*t+n*.16), w) for t, w in ((0, z), (L, z), (L, z+.7), (0, z+.7))], CONC, 'cast', (*n, 0))
 def lift(m, A, t, v, z1, w=1.3): p = rect(A, t-w, t+w, v-w, v+w); g = ground(*A(t, v)); block(m, p, g-.3, z1, ((g+.2, z1-.5),), FRAME, GLASS, 1.3, .1, .05, mat='steel', gmat=HALL, deep=.04)
@@ -43,13 +44,13 @@ def pair(m, a, b, zr, zp, sides=(-1, 1), inner=1., outer=12.3, slant=(0, 0), gat
         h = lambda t, v, s=s: zr+float(np.interp((abs(v)-inner)/(outer-inner), vs, prof)); P = lambda u, v, s=s: (*A(L*u, s*(inner+(outer-inner)*v)), h(0, inner+(outer-inner)*v)); surf(m, P, 1, 6, .28); v = sorted((s*3.75, s*(outer-1.6)))
         plat(m, A, 1, L-1, *v, zp, (s > 0, s < 0)); ts = np.linspace(3, L-3, 7); ribs(m, A, ts, *sorted((s*(inner+.1), s*(outer-.1))), [s*7.6], zp, h)
         for t in (9, 21, 33): quad(m, A, t, t+2.2, *sorted((s*8.6, s*9.1)), zp+.45, (150, 112, 74), 'oak')
-        e = L-1 if gate > 0 else 1; g = ground(*A(e, s*7)); hall(m, A, *sorted((e, e-gate*13)), *sorted((s*4.4, s*(outer-1.2))), zp-1.9); lift(m, A, e-gate*15, s*(outer-3), zp+2.6); steps(m, A, e-gate*31, g, e-gate*17, zp, s*(outer-2.8))
+        e = L-1 if gate > 0 else 1; g = ground(*A(e, s*7)); hall(m, A, *sorted((e, e-gate*13)), *sorted((s*4.4, s*(outer-1.2))), zp-1.6); lift(m, A, e-gate*15, s*(outer-3), zp+2.6); steps(m, A, e-gate*31, g, e-gate*17, zp, s*(outer-2.8))
 def aberdeen(m): pair(m, (490065.4, 5447889.6), (490069.0, 5447935.6), 14.45, 9.75, outer=12.4)
 def lansdowne(m): pair(m, (490053.7, 5446868.6), (490054.5, 5446914.4), 14.2, 9.6)
 def capstan(m): pair(m, (490407.5, 5448512.5), (490433.5, 5448551.5), 15.0, 10.2, inner=1.4, outer=11.5)
 def brighouse(m):
     L, A = along((490061.5, 5446130.2), (490062.5, 5446184)); h = lambda t, v: float(np.interp(v, [-2, 2, 5, 9, 15], [13.8, 13.65, 13.45, 13.75, 14.1])); surf(m, lambda u, v: (*A(L*u, -1.6+16.4*v), h(0, -1.6+16.4*v)), 1, 8, .3); zp = 9.4
-    plat(m, A, 1, L-1, 1.9, 12.6, zp, (1, 0)); ribs(m, A, np.linspace(3, L-3, 8), -1.4, 14.6, (4.6, 11.2), zp, h); hall(m, A, 14, 40, 3, 13.4, 7.4); lift(m, A, 44, 11, 12.2); steps(m, A, 2, ground(*A(2, 9)), 13, zp, 8.5, 2.6); [quad(m, A, t, t+2.2, 7.4, 7.9, zp+.45, (150, 112, 74), 'oak') for t in (16, 26, 36)]
+    plat(m, A, 1, L-1, 1.9, 12.6, zp, (1, 0)); ribs(m, A, np.linspace(3, L-3, 8), -1.4, 14.6, (4.6, 11.2), zp, h); hall(m, A, 14, 40, 3, 13.4, zp-1.6); lift(m, A, 44, 11, 12.2); steps(m, A, 2, ground(*A(2, 9)), 13, zp, 8.5, 2.6); [quad(m, A, t, t+2.2, 7.4, 7.9, zp+.45, (150, 112, 74), 'oak') for t in (16, 26, 36)]
 def bridgeport(m):
     L, A = along((490797, 5449186), (490832, 5449212)); h = lambda t, v: 20.0-(v-1)*.115; surf(m, lambda u, v: (*A(L*u, -7+16*v), h(0, -7+16*v)), 4, 6, .35); zp = 13.6; plat(m, A, -4, L+3, -3.4, 5.4, zp, (1, 1)); ribs(m, A, np.linspace(3, L-3, 6), -6.8, 8.8, (1,), zp, h)
     hall(m, A, 2, 32, -3.6, 5.6, 8.6); lift(m, A, 38, 1, 16.6); steps(m, A, 8, 8.6, 20, zp, 1, 2.6); p, q = A(-1, -8.5, 14.3), (490775.5, 5449216.5, 14.4); gallery(m, [(*p[:2], 14.0), q], 4, 3.2, mat='steel', lmat='steel', stands=True); [quad(m, A, t, t+2.2, .8, 1.3, zp+.45, (150, 112, 74), 'oak') for t in (6, 24, 30)]
@@ -89,4 +90,4 @@ def substation(m, slug):
 for slug, (f, name, e, n) in ALL.items():
     if sys.argv[1:] and slug not in sys.argv[1:]: continue
     m = Mesh(*MATS); f(m); smooth(m, 35, ('membrane', 'oak'), roofs=True); (ROOT/'landmarks'/slug).mkdir(exist_ok=True)
-    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']+substation(m, slug); card(slug, name, e, n, 70, out, covers=plan(m)+viaduct(slug)); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')
+    out = [i for i, g in outlines('b29acc24', '0a6eba33').items() if slug == 'capstan-station']+substation(m, slug); card(slug, name, e, n, 70, out, covers=plan(m)+viaduct(slug)); [f() for f in LIDS]; LIDS.clear(); m.write(slug, f'{e//1500*1500}_{n//1500*1500}')

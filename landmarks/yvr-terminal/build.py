@@ -57,9 +57,9 @@ def curtain(m, a, d, n, t0, t1, z0, z1, glass, bar, bay=3.6, rows=(), wide=.12, 
 # plain letters out of strokes: height 1, width .62
 FONT = {k: [np.array(l.split(), float).reshape(-1, 2) for l in v.split('|')] for k, v in {'A': '0 0 .32 1 .64 0|.11 .33 .53 .33', 'C': '.62 .82 .47 1 .15 1 0 .82 0 .18 .15 0 .47 0 .62 .18', 'D': '0 0 0 1 .4 1 .62 .78 .62 .22 .4 0 0 0', 'E': '.58 1 0 1 0 0 .58 0|0 .52 .5 .52', 'G': '.62 .82 .47 1 .15 1 0 .82 0 .18 .15 0 .47 0 .62 .18 .62 .48 .36 .48', 'I': '.1 0 .1 1', 'K': '0 0 0 1|.6 1 0 .42|.2 .6 .62 0', 'L': '0 1 0 0 .55 0', 'N': '0 0 0 1 .62 0 .62 1', 'O': '.15 0 0 .18 0 .82 .15 1 .47 1 .62 .82 .62 .18 .47 0 .15 0', 'P': '0 0 0 1 .45 1 .6 .88 .6 .62 .45 .5 0 .5', 'R': '0 0 0 1 .45 1 .6 .88 .6 .62 .45 .5 0 .5|.34 .5 .62 0', 'S': '.6 .84 .45 1 .15 1 0 .86 0 .64 .12 .54 .48 .46 .6 .36 .6 .14 .45 0 .15 0 0 .16', 'T': '0 1 .64 1|.32 1 .32 0', 'U': '0 1 0 .2 .15 0 .47 0 .62 .2 .62 1', 'V': '0 1 .32 0 .64 1', 'Y': '0 1 .32 .5 .64 1|.32 .5 .32 0', '.': '.05 0 .05 .1'}.items()}
 def wide(text, size): return sum(.45 if c == ' ' else .4 if c in 'I.' else .84 for c in text)*size
-def words(m, text, at, d, n, z, size, col=(240, 240, 236), mat='lamp', out=.05):
+def words(m, text, at, d, n, z, size, col=(240, 240, 236), mat='lamp', out=.14):      # off the wall by more than two steps of 6 cm, the grain of so long a model's file, or parts of the letters sink into it
     """Capital letters centred on a wall point `at` (map), reading along d, facing n."""
-    x = -wide(text, size)/2+.1*size; w = .075*size; d = np.array([-n[1], n[0]]);      # whatever way the wall runs, it reads from left to right
+    x = -wide(text, size)/2+.1*size; w = .085*size; d = np.array([-n[1], n[0]]);      # whatever way the wall runs, it reads from left to right
     P = lambda u, v: (*(at+d*u+n*out), z+v)
     for c in text:
         for l in FONT.get(c, ()):
@@ -197,11 +197,11 @@ def tower(m, c=(487010.1, 5449140.3), z0=17., N=36):
     for a, b in list(zip(D[:-1], D[1:]))[::9]:                                                             # four slots of windows up the shaft
         o = (a+b)/2; s = np.array([-o[1], o[0]])
         for h in np.arange(z0+4, 56, 3.4): m.quad(*[(*(c+o*7.42+s*u), v) for u, v in ((-.7, h), (.7, h), (.7, h+2), (-.7, h+2))], GLASS, 'glass', (*o, 0))
-    for h in np.arange(z0+3.4, 57, 6.8): drum(7.38, 7.38, h, h+.12, (150, 150, 146), 'cast')
+    for h in np.arange(z0+3.4, 57, 13.6): drum(7.38, 7.38, h, h+.12, (150, 150, 146), 'cast')
     drum(7.35, 8.3, 57.5, 59.4, WHITE); disc(6.6, 9.0, 59.4, SOFFIT, 'metal', -1); drum(9.0, 9.0, 59.4, 59.8, WHITE); disc(6.6, 9.0, 59.8, ROOF)
     drum(7.7, 7.7, 59.8, 61.6, WHITE); drum(7.6, 8.25, 61.6, 65.6, (52, 74, 78), 'glass'); disc(7.2, 8.9, 65.6, SOFFIT, 'metal', -1); drum(8.9, 8.7, 65.6, 66.6, WHITE); disc(5.6, 8.7, 66.6, ROOF); drum(5.6, 5.4, 66.6, 68.6, PANEL); disc(0, 5.4, 68.6, ROOF)
     for a in D[:-1]: m.tube((*(c+a*7.66), 61.6), (*(c+a*8.31), 65.6), .06, .06, WHITE, 'metal', 4)
-    for k, a in enumerate(D[:-1]): b = D[k+1]; m.tube((*(c+a*8.9), 60.9), (*(c+b*8.9), 60.9), .035, .035, FRAME, 'metal', 3); m.tube((*(c+a*8.9), 59.8), (*(c+a*8.9), 60.9), .03, .03, FRAME, 'metal', 3)
+    for k, a in enumerate(D[:-1]): b = D[k+1]; m.tube((*(c+a*8.9), 60.9), (*(c+b*8.9), 60.9), .035, .035, FRAME, 'metal', 3); k % 2 or m.tube((*(c+a*8.9), 59.8), (*(c+a*8.9), 60.9), .03, .03, FRAME, 'metal', 3)
     for x, y, h in ((0, 0, 75), (2.6, 1, 72.5), (-2.2, 1.8, 72), (-1, -2.8, 71.5), (2, -2.4, 71)): m.tube((*(c+(x, y)), 68.6), (*(c+(x, y)), h), .09, .04, WHITE, 'metal', 5)
 def hotel(m, poly, z0, z1=46.6):
     """The hotel over the check-in hall: rooms behind strips of blue-green glass between pale panels."""
@@ -225,7 +225,7 @@ ROAD = lambda q: [(486820+x/3, 5449160-y/3) for x, y in q]
 DECK = Polygon(ROAD(OUTER)+ROAD(INNER)[::-1]); MID = [((a[0]+b[0])/2, (a[1]+b[1])/2) for a, b in zip([LineString(ROAD(OUTER)).interpolate(f, True).coords[0] for f in np.linspace(0, 1, 30)], [LineString(ROAD(INNER)).interpolate(f, True).coords[0] for f in np.linspace(0, 1, 30)])]
 def departures(m, F, mall):
     """Deck with a kerb along the terminal, lanes, a parapet, columns; doors with a small canopy and plain words over them."""
-    D = DECK.difference(F.buffer(-1.6)); D = max(shapely.get_parts(D), key=lambda p: p.area); front = F.buffer(-1.3); walk = D.intersection(front.buffer(7.6)); road = D.difference(walk)
+    D = shapely.union_all([DECK, *[byid(k).minimum_rotated_rectangle.buffer(1.6, join_style='mitre') for k in KERB]]).buffer(.2).buffer(-.2).difference(F.buffer(-1.6)); D = max(shapely.get_parts(D), key=lambda p: p.area); front = F.buffer(-1.3); walk = D.intersection(front.buffer(7.6)); road = D.difference(walk)
     good = mask(D.buffer(-1)); good &= (T > 5) & (T < 9.9); Z = nd.gaussian_filter(nd.median_filter(T[tuple(nd.distance_transform_edt(~good, return_distances=False, return_indices=True))], 9), 7); h = lambda x, y: float(Z[int((N1-y)/R), int((x-E0)/R)])
     def lay(g, up, col, mat, step=9., face=1):
         b = g.bounds; g = shapely.segmentize(g, step)
@@ -235,7 +235,7 @@ def departures(m, F, mall):
     def side(line, lo, hi, col, mat, n_sign=1, shift=0.):
         C = np.array(shapely.segmentize(line, 9.).coords)
         for a, b in zip(C[:-1], C[1:]): d = b-a; n = np.array([d[1], -d[0]])/max(np.hypot(*d), 1e-6)*n_sign; a, b = a+n*shift, b+n*shift; m.quad((*a, h(*a)+lo), (*b, h(*b)+lo), (*b, h(*b)+hi), (*a, h(*a)+hi), col, mat, (*n, 0))
-    lay(road, 0, (92, 93, 95), 'asphalt'); lay(walk, .15, (178, 175, 168), 'sidewalk'); lay(D, -1.15, (128, 125, 118), 'cast', 12., -1)
+    lay(road, 0, (92, 93, 95), 'asphalt'); lay(walk, .15, (178, 175, 168), 'sidewalk'); lay(D, -1.15, (128, 125, 118), 'cast', 40., -1)
     edge = LineString(ROAD(OUTER)); 
     for s, o, lo, hi in ((-1, 0, -1.15, 1.05), (1, .28, 0, 1.05)): side(edge if s > 0 else edge, lo, hi, (188, 185, 176), 'cast', 1 if s > 0 else -1, o if s > 0 else 0)
     inner = edge.buffer(.28, single_sided=False).intersection(D); lay(inner, 1.05, (196, 193, 184), 'cast')
@@ -243,12 +243,12 @@ def departures(m, F, mall):
     for off, dash in ((11.2, True), (14.7, True), (7.9, False), (18.2, False)):
         for l in shapely.get_parts(shapely.intersection(shapely.boundary(front.buffer(off)), D.buffer(-1.4))):
             if l.geom_type != 'LineString' or l.length < 6: continue
-            for t in np.arange(1, l.length-3, 9 if dash else 8): lay(shapely.ops.substring(l, t, t+(3 if dash else 8.02)).buffer(.06, cap_style='flat'), .02, (232, 232, 226) if off > 8 else (222, 176, 44), 'paint', 20)
+            for t in np.arange(1, l.length-3, 9 if dash else 14): lay(shapely.ops.substring(l, t, t+(3 if dash else 14.02)).buffer(.06, cap_style='flat'), .02, (232, 232, 226) if off > 8 else (222, 176, 44), 'paint', 20)
     C = LineString(MID)
     for t in np.arange(8, C.length-6, 13.):                                                           # two columns and a cross beam
         p = np.array(C.interpolate(t).coords[0]); q = np.array(C.interpolate(t+1).coords[0]); d = (q-p)/np.hypot(*(q-p)); n = np.array([d[1], -d[0]])
         if h(*p)-ground(*p) < 3 or not D.contains(Point(p)): continue
-        for s in (-1, 1): m.tube((*(p+n*s*4.6), ground(*(p+n*s*4.6))-.4), (*(p+n*s*4.6), h(*p)-1.1), .5, .5, (150, 147, 139), 'cast', 10)
+        for s in (-1, 1): m.tube((*(p+n*s*4.6), ground(*(p+n*s*4.6))-.4), (*(p+n*s*4.6), h(*p)-1.1), .5, .5, (150, 147, 139), 'cast', 8)
         r = shapely.LineString([p-n*7, p+n*7]).buffer(.6, cap_style='flat'); boxy(m, r, h(*p)-1.75, h(*p)-1.1, (150, 147, 139), 'cast')
     # doors: every so often along the front, on the straight stretches
     for (x0, y0), (x1, y1), texts in (((486888, 5449097.5), (486998, 5449137.5), ('CANADA', 'INTERNATIONAL', 'DEPARTURES', 'INTERNATIONAL')), ((487046, 5449133), (487164, 5449111.5), ('INTERNATIONAL', 'DEPARTURES', 'INTERNATIONAL', 'DEPARTURES')), ((487188, 5449106), (487250, 5449095.5), ('U.S. DEPARTURES', 'U.S. DEPARTURES')), ((486859, 5449040), (486843, 5448935), ('CANADA', 'DEPARTURES', 'CANADA', 'DEPARTURES'))):

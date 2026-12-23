@@ -116,7 +116,7 @@ def seen(W, i, t0, t1):
 
 # ---- what a record can be ------------------------------------------------------------------------------------------------------------
 FENCES = ['board', 'lattice', 'slats', 'picket', 'iron', 'chain', 'rail']                            # panels between posts, a -> b
-SLABS = ['walk', 'step', 'drive', 'patio', 'bed']                                                     # flat things, a -> b, w wide; h = tilt across, 128 = level, /200
+SLABS = ['walk', 'step', 'drive', 'patio', 'bed']                                                     # flat things, a -> b, w wide; h = tilt across: 128 = level, 128 + 200 x the rise to the right
 THINGS = ['pot', 'mailbox', 'number', 'bench', 'cart', 'shed', 'vegbox', 'rack', 'pillar', 'arbour']  # stand at a and look towards b
 KINDS = [*FENCES, 'hedge', 'plants', *SLABS, *THINGS, 'wall']; K = {k: i for i, k in enumerate(KINDS)}
 HEDGES = ['laurel', 'cedar', 'boxwood', 'privet', 'mixed']
@@ -584,11 +584,12 @@ def records(S, Y):
             a, b, L = line[q], line[q+1], d[q+1]-d[q]
             if L < .05: continue
             u = (b-a)/L; r = np.array([u[1], -u[0]]); n = max(2, int(np.ceil(L/.4))+1); s = np.linspace(0, L, n); cross = np.linspace(-.5, .5, 5 if w > 2 else 3)*w
-            v = S.G((a+u*s[:, None])[:, None]+r*cross[None, :, None]).reshape(n, -1); t = float(np.clip(np.median((v[:, -1]-v[:, 0])/w), -.3, .3)) if tilted else 0.; t = np.round(t*200)/200; c = v-t*cross; c = (c.max(1) if kind != 'bed' else c.mean(1))+lift
-            if steps:                                                # up to the sidewalk's height at its end, which lies 0.15 over the ground
-                left = d[-1]-d[q]-s; c += np.clip(1-left/1.2, 0, 1)*(.15-lift)
+            v = S.G((a+u*s[:, None])[:, None]+r*cross[None, :, None]).reshape(n, -1); most = .3 if tilted else .12; t = float(np.clip(np.median((v[:, -1]-v[:, 0])/w), -most, most)); t = np.round(t*200)/200; c = v-t*cross; c = (c.max(1) if kind != 'bed' else c.mean(1))+lift
+            up = np.zeros(n)
+            if steps: up = np.clip(1-(d[-1]-d[q]-s)/1.2, 0, 1)*(.15-lift)      # its last metre meets the sidewalk, which lies 0.15 over the ground
             if kind in ('walk', 'drive') and len(strips):            # the grass strip behind the kerb is drawn 0.15 over the ground, too: climb onto it within a metre
-                i, far = verge.query_nearest(shapely.points(a+u*s[:, None]), max_distance=1., return_distance=True, all_matches=False); up = np.zeros(n); up[i[0]] = (1-far)*(.165-lift); c = np.maximum(c, v.mean(1)+lift+up)
+                i, far = verge.query_nearest(shapely.points(a+u*s[:, None]), max_distance=1., return_distance=True, all_matches=False); up[i[0]] = np.maximum(up[i[0]], (1-far)*(.17-lift))
+            c += up
             flights = []
             if steps and n > 4:
                 g_ = np.gradient(ndimage.uniform_filter1d(c, 3, mode='nearest'), s); steep = np.abs(g_) > .11; runs_ = np.split(np.arange(n), np.flatnonzero(np.diff(steep.astype(int)))+1); flights = [k for k in runs_ if steep[k[0]] and abs(c[k[-1]]-c[k[0]]) > .2]

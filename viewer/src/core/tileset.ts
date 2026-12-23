@@ -5,7 +5,6 @@ import type { Ctx } from './types'
 import { share } from './day'
 import { fading, kind, prime as primeFade } from './fade'
 import { hidden, news, sees } from './hidden'
-import { patches } from './patches'
 import { quality } from './quality'
 import { build } from './warm'
 // Streams /tiles/<layer>/tileset.json (written by pipeline/common/tiles.py). How it works:
@@ -115,7 +114,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) }); f.scene = scene; f.bytes = 0
     for (const mesh of found) {
       const named = mesh.userData.cells ?? mesh.parent?.userData.cells, starts = f.cells.length > 1 ? slice(mesh, f.cells, named) : undefined
-      ;(mesh.material as Material).dispose(); const base = mesh.material = share(material(mesh, f.uri)); mesh.receiveShadow = true; f.sheets.push({ mesh, base, starts, runs: [] }); if (!starts) patches(mesh)
+      ;(mesh.material as Material).dispose(); const base = mesh.material = share(material(mesh, f.uri)); mesh.receiveShadow = true; f.sheets.push({ mesh, base, starts, runs: [] })
     }
     ev.fire('load-model', { scene, tile: f.tile, url: `/tiles/${name}/${f.uri}` })
     const wait: Promise<unknown>[] = []
