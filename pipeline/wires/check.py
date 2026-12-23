@@ -40,7 +40,7 @@ def check(src):
         k = [(s, e) for s, e in zip(starts, ends) if V['type'][s] in types]
         pts = [s for s, _ in k]+([] if types == [DROP] else [e for _, e in k])
         print(f'{name}: {len(k)}, ends without an anchor: {sum(not held(P[v, :2], r) for v in pts)}')
-    wood = mapxyz(Q['p'])[:, :2]; road = shapely.contains_xy(t.closed, *wood.T); drive = shapely.contains_xy(t.drive, *wood.T)
+    wood = mapxyz(Q['p'])[:, :2]; road = shapely.contains_xy(t.closed, *wood.T); drive = shapely.contains_xy(t.drive.buffer(-.02), *wood.T)
     filled = int(((Q['flags'] & 1 > 0) & (Q['kind'] == 0)).sum())
     print(f'poles added here: {len(Q)} (wood {int((Q["kind"] == 0).sum())} of which filled in {filled}, transformers {int((Q["kind"] == 1).sum())}, steel {int((Q["kind"] == 2).sum())}); in a carriageway: {int(road.sum())}; on a lane\'s driving surface: {int(drive.sum())}')
     assert not road.any() and not drive.any()

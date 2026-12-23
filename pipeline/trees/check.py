@@ -10,6 +10,7 @@ from pipeline.trees.kinds import FIRST, conifer
 from pipeline.trees.read import REC, SCALE, H, RAD, trunk
 
 def check(src):
+    if not (OUT/'trees'/f'{src}.bin').exists(): return print(src, 'no trees')
     r = np.fromfile(OUT/'trees'/f'{src}.bin', REC); e0, n0 = parse(src); W = of(src); box = shapely.box(e0-60, n0-60, e0+SRC+60, n0+SRC+60)
     if not len(r): print(src, 'no trees'); return True
     p = np.c_[e0+r['x']*SCALE, n0+SRC-r['z']*SCALE]; h, rad, d = r['height']*H, r["radius"]*RAD, trunk(r)

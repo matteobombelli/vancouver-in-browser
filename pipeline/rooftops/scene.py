@@ -39,7 +39,7 @@ class Scene:
         x, y, z = (np.asarray(v)[k] for v in (f.x, f.y, f.z)); multi = np.asarray(f.number_of_returns)[k] > 1
         i, j = s.cells(x, y); k = s.id[i, j] > 0; x, y, z, multi, i, j = (v[k] for v in (x, y, z, multi, i, j))
         post = s.fp.post2022.reindex(s.id[i, j]).to_numpy()
-        h = z-s.zmax[i, j]; high = s.inside[i, j] & (h > .4) & (h < 5) & ~post
+        h = z-s.zmax[i, j]; high = s.inside[i, j] & (h > .4) & (h < 5) & ~np.asarray(post, bool)
         s.all = (x, y, z, i, j)
         return pd.DataFrame(dict(x=x[high], y=y[high], z=z[high], h=h[high], multi=multi[high], bid=s.id[i[high], j[high]]))
 

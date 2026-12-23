@@ -12,6 +12,6 @@ for (const [i, [name, c, t]] of list.entries()) {
   if (!new RegExp(process.argv[4] ?? '.', 'i').test(name)) continue
   const d = t.map((v, k) => v - c[k]), hd = Math.atan2(d[0], d[1]), pt = Math.atan2(d[2], Math.hypot(d[0], d[1]))
   await p.evaluate(([x, y, z, hd, pt]) => { const q = van.ctx.camera; q.position.set(x, y, z); q.rotation.set(pt, -hd, 0, 'YXZ') }, [c[0] - 491000, c[2], 5456000 - c[1], hd, pt]); await p.waitForTimeout(500); await idle(); await p.waitForTimeout(700)
-  await p.screenshot({ path: `${dir}/${String(i).padStart(2, '0')}.png` }); console.log(i, name)
+  await p.screenshot({ path: `${dir}/${String(i).padStart(2, '0')}.png` }); const n = errs.length; console.log(i, name, n > (globalThis.seen ?? 0) ? `| ${n - (globalThis.seen ?? 0)} NEW ERRORS` : ''); globalThis.seen = n
 }
 console.log('errors', [...new Set(errs)].map(e => e.split('\n')[0].slice(0, 200))); await b.close()

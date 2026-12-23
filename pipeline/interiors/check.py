@@ -14,6 +14,7 @@ def records(src):
     e0, n0 = parse(src); return rec, e0-head['pad']+rec['x']/1000, names, head
 
 def run(src):
+    if not (OUT/'interiors'/f'{src}.bin').exists(): return print(src, 'no rooms')
     rec, e, names, head = records(src); e0, n0 = parse(src); bad = []
     yaw = rec['yaw']/65536*2*np.pi; c, s = np.cos(yaw), np.sin(yaw); W, D, H, y = rec['w']/100, rec['d']/100, rec['h']*.03, rec['y']/100-10
     # the browser's axes: x east, z south; the tile's own north edge is at n0 + 1500

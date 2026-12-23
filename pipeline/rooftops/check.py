@@ -4,6 +4,7 @@ from pipeline.common.grid import WORK, ORIGIN
 from pipeline.rooftops.scene import Scene, NAMES, SCALE, box_samples
 
 def main(src):
+    if not (WORK/'S5'/f'{src}.npz').exists(): return print(src, 'no buildings, no rooftops')
     f = np.load(WORK/'S5'/f'{src}.npz'); rec = f['rec']; sc = Scene(src); pts = sc.points()
     P = rec['p']/SCALE+f['offset']; x, y, base = P[:, 0]+ORIGIN[0], ORIGIN[1]-P[:, 2], P[:, 1]
     w, dp, h = (rec['s']/10).T; a = rec['a']/256*2*np.pi; real = rec['k'] >= 128
