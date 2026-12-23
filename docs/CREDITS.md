@@ -2,8 +2,8 @@
 - City of Vancouver open data: Contains information licensed under the Open Government Licence – Vancouver. https://opendata.vancouver.ca/pages/licence/
 - Metro Vancouver open data (LiDAR 2022; add the 2025 aerial photos if they are ever used): Open Government Licence – Metro Vancouver. https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence
 - Overture Maps Foundation, OpenStreetMap contributors, Microsoft: ODbL 1.0. https://www.openstreetmap.org/copyright (our merged building and road tables are offered under the same licence)
-- Natural Resources Canada, MRDEM-30: Open Government Licence – Canada. TO CHECK before publishing: whether MRDEM also needs a Copernicus DEM credit.
-- Software: three.js (MIT), 3d-tiles-renderer (Apache-2.0), meshoptimizer (MIT). Built with: roofer (GPL-3.0, used as a tool, not shipped)
+- Natural Resources Canada, MRDEM-30: Open Government Licence – Canada. It contains Copernicus data, whose licence (https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf) asks for this notice: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
+- Software: three.js (MIT), meshoptimizer (MIT). Built with: roofer (GPL-3.0, used as a tool, not shipped)
 - District of North Vancouver GEOweb: Contains information licensed under the Open Government Licence - North Vancouver. https://geoweb.dnv.org/
 - University of British Columbia, UBC Geospatial Open Data: made available under the Public Domain Dedication and License v1.0. http://www.opendatacommons.org/licenses/pddl/1.0/ (https://github.com/UBCGeodata/ubc-geospatial-opendata)
 - ParcelMap BC (Land Title and Survey Authority of British Columbia, through the BC Data Catalogue): Contains information licensed under the Open Government Licence – British Columbia. https://www2.gov.bc.ca/gov/content?id=A519A56BC2BF44E4A008B33FCF527F61 (not the authoritative source for legal property boundaries)
@@ -12,3 +12,4 @@
 - Surface pictures (walls, roofs, roads, ground, bark), baked into viewer/public/tiles/materials by pipeline/materials/bake.py: Poly Haven (CC0 1.0, https://polyhaven.com/license) and ambientCG (CC0 1.0, https://docs.ambientcg.com/license/). CC0 asks for no credit; given with thanks.
 - Hedge, shrub and flower leaves in the gardens (viewer/public/tiles/yards/leaves.webp, by pipeline/yards/leaves.py): ambientCG LeafSet002, 005, 017, 019, 022, 024 (CC0 1.0, https://docs.ambientcg.com/license/).
 - Leaves and needles of the trees (viewer/public/tiles/trees_art/leaf.webp, by pipeline/trees/atlas.py): ambientCG LeafSet014, 019, 022, 023, 024 (CC0 1.0) and Poly Haven fir_sapling_medium (CC0 1.0, https://polyhaven.com/license).
+- Furniture and plants in rooms, planters and gardens (simplified from data/raw/models): Poly Haven (CC0 1.0).

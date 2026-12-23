@@ -42,13 +42,16 @@ const CSS = `
 @media(prefers-reduced-motion:reduce){.hud .help{transition:none}}
 `
 const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
+const OGL = 'https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence'
 const CREDITS = `
-<p>Contains information licensed under the Open Government Licence – Vancouver.</p>
-<p>City of Vancouver open data: ${link('https://opendata.vancouver.ca/pages/licence/', 'Open Government Licence – Vancouver')}</p>
-<p>Metro Vancouver open data (LiDAR 2022): ${link('https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence', 'Open Government Licence – Metro Vancouver')}</p>
+<p>Contains information licensed under the Open Government Licences of <a href="https://opendata.vancouver.ca/pages/licence/" target="_blank" rel="noopener">Vancouver</a> (City open data), ${link(OGL, 'Metro Vancouver')} (LiDAR 2022, land cover 2020), ${link('https://geoweb.dnv.org/', 'North Vancouver')} (District GEOweb), ${link('https://www2.gov.bc.ca/gov/content?id=A519A56BC2BF44E4A008B33FCF527F61', 'British Columbia')} (ParcelMap BC; not a source for legal boundaries) and ${link('https://open.canada.ca/en/open-government-licence-canada', 'Canada')} (Natural Resources Canada, MRDEM-30).</p>
+<p>University of British Columbia: ${link('https://github.com/UBCGeodata/ubc-geospatial-opendata', 'UBC Geospatial Open Data')}, ${link('http://www.opendatacommons.org/licenses/pddl/1.0/', 'PDDL 1.0')}.</p>
 <p>Overture Maps Foundation, ${link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors')}, Microsoft: ${link('https://opendatacommons.org/licenses/odbl/1-0/', 'ODbL 1.0')}. Our merged building and road tables are offered under the same licence.</p>
-<p>Natural Resources Canada, MRDEM-30: ${link('https://open.canada.ca/en/open-government-licence-canada', 'Open Government Licence – Canada')}</p>
-<p>Software: ${link('https://github.com/mrdoob/three.js', 'three.js')} (MIT), ${link('https://github.com/NASA-AMMOS/3DTilesRendererJS', '3d-tiles-renderer')} (Apache-2.0), ${link('https://github.com/zeux/meshoptimizer', 'meshoptimizer')} (MIT). Built with ${link('https://github.com/3DBAG/roofer', 'roofer')} (GPL-3.0, used as a tool, not shipped).</p>`
+<p>Shop names outside Vancouver: Overture Maps Places with data from Meta, Microsoft, DAC, Uberall, PinMeTo, RenderSEO, Birdeye, BrightQuery and OpenTravel Alliance (${link('https://cdla.dev/permissive-2-0/', 'CDLA Permissive 2.0')}), AllThePlaces (CC0) and Foursquare (${link('https://opensource.foursquare.com/places-notice-txt/', 'notice')}, ${link('https://www.apache.org/licenses/LICENSE-2.0', 'Apache 2.0')}; Copyright 2024 Foursquare Labs, Inc. All rights reserved; changed by Overture and by us).</p>
+<p>Far mountains: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.</p>
+<p>Surfaces, leaves, plants and furniture: ${link('https://polyhaven.com/license', 'Poly Haven')} and ${link('https://docs.ambientcg.com/license/', 'ambientCG')} (CC0), with thanks.</p>
+<p>Software: ${link('https://github.com/mrdoob/three.js', 'three.js')} (MIT), ${link('https://github.com/zeux/meshoptimizer', 'meshoptimizer')} (MIT). Built with ${link('https://github.com/3DBAG/roofer', 'roofer')} (GPL-3.0, used as a tool, not shipped).</p>
+<p>What no record shows is invented: windows, wall materials, rooms, gardens, many doors and some cars.</p>`
 
 export function build(ui: HTMLElement, touch: boolean) {
   const style = document.createElement('style')
