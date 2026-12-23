@@ -48,4 +48,4 @@ for (e, k), z in zip(T, top2):
     j = T.index((e, k)); go = [np.degrees(np.arctan2(T[o][1]-k, T[o][0]-e)) % 360 for o in (j-1, j+1) if 0 <= o < len(T)]
     [bar(m, (*q, z-.2), (e, k, z-3.2), .07, WOOD2, 'wood') for q in c]; [rail(m, [(*c[i], z), (*c[(i+1) % 8], z)], WOOD2, 'wood', 1.15, 3, 3, .035) for i in range(8) if all(abs((45*(i+1)-x+180) % 360-180) > 24 for x in go)]
 for a, b, za, zb in zip(T, T[1:], top2, top2[1:]): a, b = np.array(a, float), np.array(b, float); u = (b-a)/np.hypot(*(b-a)); footbridge(m, sag((*(a+u*(R-.15)), za), (*(b-u*(R-.15)), zb), .9, 12), .8, 1.15, WOOD, STEEL, 2.2, wires=2)
-card('capilano-suspension-bridge', 'Capilano Suspension Bridge', 491645, 5465600, 230, covers=plan(m, 10.)); smooth(m); m.write('capilano-suspension-bridge', '491500_5465500')
+card('capilano-suspension-bridge', 'Capilano Suspension Bridge', 491645, 5465600, 230, covers=plan(m, 10.), decks=[[*A, *B], [491711.5, 5465616., 491713.8, 5465626.], [491713.8, 5465626., 491732.4, 5465647.6], [491732.4, 5465647.6, 491739., 5465660.]])          # no plain footbridge under them; smooth(m); m.write('capilano-suspension-bridge', '491500_5465500')

@@ -6,7 +6,7 @@ from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, zoom
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, zoom
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.streets.ways import HALF, SIDEWALK, LANE_HALF, U, flag, meet, minus, of, vectors, verge          # others import the first three from here
@@ -83,7 +83,7 @@ def bars(src, lab):
     from pipeline.water.rivers import bed, surface
     U, S = surface(src)
     if U is None: return
-    k = len(lab)//SRC; up = lambda a: np.kron(zoom(np.flipud(a[:SRC, :SRC]).astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')) > .5; e0, n0 = parse(src); G = dtm(src); dry = burn([U.buffer(1)], e0, n0, SRC+1) & (S > .4) & ~(burn([U.buffer(-1)], e0, n0, SRC+1) & (gaussian_filter(G, 1.) < S+.15) & (bed(src, G) < 1e3)); bank = burn([U.buffer(1.8)], e0, n0, SRC+1) & (S > .4)
+    k = len(lab)//SRC; up = lambda a: np.kron(zoom(np.flipud(a[:SRC, :SRC]).astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')) > .5; e0, n0 = parse(src); G = dtm(src); B = bed(src, G); dry = burn([U.buffer(1)], e0, n0, SRC+1) & (S > .4) & ~binary_erosion(burn([U.buffer(-1)], e0, n0, SRC+1) & (B < S-.3), border_value=1); bank = burn([U.buffer(1.8)], e0, n0, SRC+1) & (S > .4)
     lab[up(dry) & (lab == C['pond']) | up(bank) & np.isin(lab, [C[c] for c in ('lot', 'yard', 'grass', 'rough', 'wood', 'dirt')])] = C['shingle']
 def shore(src, lab, rng):
     """What lies between a seawall or a bank and the sea is rock and boulders, with shingle in flat pockets, whatever park or lot the map says it belongs to: only mapped beaches and lawns stay. Changes lab;

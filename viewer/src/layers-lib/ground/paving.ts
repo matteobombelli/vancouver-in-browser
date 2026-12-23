@@ -33,7 +33,8 @@ ${MATERIALS}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       diffuseColor.a = 1.;${street ? ' diffuseColor.rgb *= gTone(gP);' : ''}
       gNear = 1. - smoothstep(35., 80., length(vViewPosition));
-      int kind = ${street ? 'int(vColor.a * 255. + .5)' : 'gGuess(diffuseColor.rgb); if (vStreetN.y < -.5 || kind != K_ASPHALT && kind != K_SIDEWALK && kind != K_WHITE && kind != K_YELLOW) gNear = 0.'}; gRough = gGloss(kind); if (gNear > 0.) diffuseColor.rgb = gStreetDetail(diffuseColor.rgb, kind, streetDx, streetDy);`)
+      int kind = ${street ? 'int(vColor.a * 255. + .5)' : 'gGuess(diffuseColor.rgb); if (vStreetN.y < -.5 || kind != K_ASPHALT && kind != K_SIDEWALK && kind != K_WHITE && kind != K_YELLOW) gNear = 0.'}; gRough = gGloss(kind);${street ? ' if (kind == K_WHITE || kind == K_YELLOW || kind == K_GREEN) { vec3 n = cross(streetDx, streetDy); if (n.y * n.y < .5 * dot(n, n)) discard; }' : ''} // no paint on a wall (gCut of terrain.ts)
+      if (gNear > 0.) diffuseColor.rgb = gStreetDetail(diffuseColor.rgb, kind, streetDx, streetDy);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= gRough;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal - mat3(viewMatrix) * vec3(gSlope.x, 0., gSlope.y));')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>

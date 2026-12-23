@@ -1,5 +1,5 @@
 // Coarse copies of the landmarks for the distance, made by simplifying what is there. Run it again when a landmark was rebuilt: node viewer/tools/far.mjs [TILES]
-// landmarks/mid/<slug>.glb is true to 0.6 m (drawn beyond 700 m: 0.7 pixels); landmarks/far.glb has them all in one file, one node each, true to 2.2 m (beyond 2500 m)
+// landmarks/mid/<slug>.glb is true to 0.6 m (drawn beyond 700 m: 0.7 pixels; small sculptures, of which nothing would be left, to 0.3 or 0.15 m); landmarks/far.glb has them all in one file, one node each, true to 2.2 m (beyond 2500 m)
 import { Document, NodeIO, Logger } from '@gltf-transform/core'; import { EXTMeshoptCompression, KHRMeshQuantization } from '@gltf-transform/extensions'
 import { reorder, quantize } from '@gltf-transform/functions'; import { MeshoptEncoder, MeshoptDecoder } from 'meshoptimizer'
 import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'; import { dirname, join } from 'node:path'; import { fileURLToPath } from 'node:url'; import { simplify } from './simplify.mjs'
@@ -33,7 +33,7 @@ async function write(doc, file) {
 }
 const list = JSON.parse(readFileSync(join(TILES, 'landmarks/index.json'), 'utf8')), doc = new Document(), n = [0, 0, 0]; doc.setLogger(new Logger(Logger.Verbosity.ERROR)); let bytes = 0
 for (const l of list) {
-  const at = [l.x, 0, l.z], full = await read(join(TILES, 'landmarks', l.slug + '.glb')), mid = simplify(full, .6, at), far = simplify(full, 2.2, at), one = new Document(); one.setLogger(new Logger(Logger.Verbosity.ERROR))
+  const at = [l.x, 0, l.z], full = await read(join(TILES, 'landmarks', l.slug + '.glb')), mid = [.6, .3, .15].map(e => () => simplify(full, e, at)).reduce((m, f) => m?.I.length ? m : f(), null), far = simplify(full, 2.2, at), one = new Document(); one.setLogger(new Logger(Logger.Verbosity.ERROR))
   if (mid.I.length) { add(one, l.slug, mid, at); bytes += await write(one, join(TILES, 'landmarks/mid', l.slug + '.glb')) }
   if (far.I.length) add(doc, l.slug, far, at)
   n[0] += full.index.length / 3; n[1] += mid.I.length / 3; n[2] += far.I.length / 3; if (process.env.SAY) console.log(l.slug, l.size, full.index.length / 3, mid.I.length / 3, far.I.length / 3)

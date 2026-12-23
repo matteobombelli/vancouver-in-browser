@@ -18,4 +18,4 @@ for c, z, s in ((A, ZA, -1), (B, ZB, 1)):
 for v in (-1.35, 1.35): P = sag((*(A+np.array([d[1], -d[0]])*v), ZA+3.3), (*(B+np.array([d[1], -d[0]])*v), ZB+3.3), 4.8, 24); [m.tube(p, q, .05, .05, STEEL, 'metal', 5) for p, q in zip(P, P[1:])]
 D = sag((*A, ZA+1.25), (*B, ZB+1.25), 3.0, 24); n = np.array([d[1], -d[0]])
 for v in (-1.35, 1.35): P = sag((*(A+n*v), ZA+3.3), (*(B+n*v), ZB+3.3), 4.8, 24); [m.tube(P[i], (*(D[i, :2]+n*np.sign(v)*.62), D[i, 2]), .012, .012, STEEL, 'metal', 3) for i in range(1, 24)]
-card('lynn-canyon-suspension-bridge', 'Lynn Canyon Suspension Bridge', *((A+B)/2), 60); smooth(m); m.write('lynn-canyon-suspension-bridge', '498500_5465500')
+card('lynn-canyon-suspension-bridge', 'Lynn Canyon Suspension Bridge', *((A+B)/2), 60, decks=[[*A, *B]]); smooth(m); m.write('lynn-canyon-suspension-bridge', '498500_5465500')

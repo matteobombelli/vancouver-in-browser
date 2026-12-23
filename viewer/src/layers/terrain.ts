@@ -37,6 +37,12 @@ vec3 gSteep(vec3 c, vec3 dx, vec3 dy) {
   vec3 bare = mix(vec3(.235, .19, .135), vec3(.2, .19, .175), rock) * a * mix(vec3(1), b, .7) * (1. + .25 * n); float w = earth * mix(.75, 1., rock);      // moss and shrubs stay on the ledges
   gBump = (slant + gBump * .6) * w; gSlope = keep * (1. - w); gRough = mix(rough, 1., w); return mix(c, bare, w);
 }
+/** paving steeper than any street is the retaining wall between two of them: concrete */
+vec3 gCut(vec3 c, vec3 dx, vec3 dy) {
+  float w = 1. - smoothstep(.66, .76, vUp.y); if (w <= 0. || !gKnown(gP)) return c;
+  int k = gAt(gP); if (k != K_ASPHALT && k != K_LANE && k != K_SIDEWALK && k != K_PLAZA && k != K_DRIVE && k != K_PATH && k != K_BIKE && k != K_APRON) return c;
+  float rough = gRough; vec2 keep = gSlope; vec3 wall = gWall(1, 1., dx, dy); gBump *= w; gSlope = keep * (1. - w); gRough = mix(rough, gRough, w); return mix(c, wall, w);
+}
 `
 /** Cells of the near mesh: step in metres and size of a tile, per level */
 const STEP = [2.5, 6.25, 12.5, 25], SIZE = [500, 1500, 1500, 6000]
@@ -66,7 +72,7 @@ ${SLOPES}`)
   gStart(vGround.xz);
   gNear = 1. - smoothstep(35., 80., length(vViewPosition));       // past this the picture alone: what is left of the detail averages to it
   if (kind > 0) c = gWall(kind, vWall.y * .02 - .6, dx, dy);
-  else { c = gGround(c); if (vUp.y < .84) c = gSteep(c, dx, dy); float s = vWall.y / 255.; c *= 1. - .5 * s * s; }
+  else { c = gGround(c); if (vUp.y < .84) c = gCut(gSteep(c, dx, dy), dx, dy); float s = vWall.y / 255.; c *= 1. - .5 * s * s; }
   // where the clumps of trees end (CLUMP_END of layers-lib/trees/material.ts) the trees painted into the picture stand for them: as dark as they were, the greener the more, and as dull
   gBare = smoothstep(6500., 8000., length(vViewPosition)); if (gBare > 0.) c *= mix(vec3(1), mix(vec3(1., .96, 1.2), vec3(.42, .41, .48), smoothstep(.95, .58, c.r / max(c.g, .001))), gBare);
   diffuseColor.rgb *= c;

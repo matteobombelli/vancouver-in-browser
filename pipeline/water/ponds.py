@@ -4,12 +4,13 @@ from functools import lru_cache
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import height
 from pipeline.common.scan import read
+from pipeline.water.rivers import shapes
 LAKE = ['lake', 'lagoon', 'pond', 'water', 'basin', 'reflecting_pool', 'wastewater', 'sewage', 'fountain']
 @lru_cache(2)
 def ponds(src):
     """-> [(polygon in map metres, level, is a swimming pool)], those that touch the tile."""
     e0, n0 = parse(src); g = gpd.read_parquet(WORK/'vec/osm_water.parquet'); g = g[g['class'].isin([*LAKE, 'swimming_pool']) & g.geom_type.isin(['Polygon', 'MultiPolygon']) & g.intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))]
-    H = height(src); out = []; taken = []
+    H = height(src); out = []; taken = []; U = shapes(src); g = g[shapely.area(shapely.intersection(shapely.make_valid(g.geometry.values), U)) < .5*g.area.values] if U is not None else g      # a pool in a river has the river's surface
     for r in g.assign(a=g.area).sort_values('a', ascending=False).itertuples():
         pool = g.at[r.Index, 'class'] == 'swimming_pool'
         for p in shapely.get_parts(shapely.make_valid(r.geometry)):
