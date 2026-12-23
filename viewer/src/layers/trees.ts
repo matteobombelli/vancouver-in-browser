@@ -106,7 +106,7 @@ const make: LayerFactory = async ctx => {
       })
     }
     for (const c of clumps.values()) {
-      const d = distance(c, GROVES, p) / Q; if (d > CLUMP_END[1] || farthest(c, GROVES, p) / Q < CARD_END[0] || !visible(c.x + GROVES / 2, (c.lo + c.hi) / 2, c.z + GROVES / 2, GROVES * .75) || behind(c, GROVES, 'groves ')) continue
+      const d = distance(c, GROVES, p) / Q; if (d > CLUMP_END[1] || !c.alone && farthest(c, GROVES, p) / Q < CARD_END[0] || !visible(c.x + GROVES / 2, (c.lo + c.hi) / 2, c.z + GROVES / 2, GROVES * .75) || behind(c, GROVES, 'groves ')) continue
       clump.push(c.data, 0, c.upto[Math.ceil(Math.max(CLUMP_KEEP, Math.min(1, (CLUMP_THIN / Math.max(d, 1)) ** 1.5)) * RANKS)])
     }
     for (const d of seen) d.send()

@@ -44,7 +44,7 @@ export function* cellsOf(h: Index, t: Tile, d: DataView, out: Map<string, Cell>)
   }
 }
 
-export interface Grove { x: number; z: number; lo: number; hi: number; data: Int32Array; upto: Uint32Array }
+export interface Grove { x: number; z: number; lo: number; hi: number; data: Int32Array; upto: Uint32Array; alone: boolean } // alone: no single trees stand there, so it shows from close by too
 /** What a grove's colours are taken from: leafy ones, conifers. */
 const LEAFY = [0, 1, 10, 11, 12, 16], FIRS = [19, 19, 20, 21]
 /** Far trees (pipeline/trees/far.py): one file a 6 km block, loaded when the camera comes near and read a little every frame -> the same integers in 500 m cells. */
@@ -54,14 +54,14 @@ export async function groves(reach: number, out: Map<string, Grove>) {
   function* read(b: typeof all[0], d: DataView) {
     let p = 64
     for (let k = 0; k < 16; k++) {
-      const n = d.getUint32(k * 4, true), x0 = b.x + k % 4 * 1500, z0 = b.z + (3 - (k >> 2)) * 1500, of = new Map<number, number[]>()
+      const head = d.getUint32(k * 4, true), n = head & 32767, alone = head >> 15 & 1, base = (head >> 16 & 255) * 10, step = (head >>> 24) + 1, x0 = b.x + k % 4 * 1500, z0 = b.z + (3 - (k >> 2)) * 1500, of = new Map<number, number[]>()
       for (let i = 0; i < n; i++, p += 4) {
         const s = mix(Math.imul(i + 1, 73856093) ^ Math.imul(x0 | 0, 19349663) ^ (z0 | 0)), what = d.getUint8(p + 3)
         // stored in 6 m steps: shake them off the grid
         const x = Math.min(Math.max(d.getUint8(p) * h.q + (s & 255) / 255 * 5 - 2.5, 0), 1499.9), z = Math.min(Math.max(d.getUint8(p + 1) * h.q + (s >> 8 & 255) / 255 * 5 - 2.5, 0), 1499.9)
         const high = ((what & 15) + 1) * 8, r = Math.round(((what >> 4 & 7) * 1.5 + 2) * 10), kinds = what >> 7 ? FIRS : LEAFY, c = Math.floor(z / GROVES) * 4 + Math.floor(x / GROVES); let list = of.get(c)
         if (!list) of.set(c, list = [])
-        list.push(Math.round((x0 + x) / UNIT), Math.round((z0 + z) / UNIT), d.getUint8(p + 2) * 20 << 16 | high << 8 | r, kinds[(s >>> 21) % kinds.length] << 24 | (s >>> 16 & RANKS - 1) << 11)
+        list.push(Math.round((x0 + x) / UNIT), Math.round((z0 + z) / UNIT), (base + d.getUint8(p + 2) * step) * 20 << 16 | high << 8 | r, kinds[(s >>> 21) % kinds.length] << 24 | alone << 16 | (s >>> 16 & RANKS - 1) << 11)
         if (i % 2000 === 1999) yield
       }
       for (const [c, list] of of) {
@@ -69,7 +69,7 @@ export async function groves(reach: number, out: Map<string, Grove>) {
         for (let i = 0; i < n; i++) { upto[rank(i) + 1]++; const y = (list[i * 4 + 2] >>> 16) * UNIT - 10; lo = Math.min(lo, y); hi = Math.max(hi, y + (list[i * 4 + 2] >> 8 & 255) * .5) }
         for (let r = 0; r < RANKS; r++) upto[r + 1] += upto[r]
         const next = upto.slice(); for (let i = 0; i < n; i++) data.set(list.slice(i * 4, i * 4 + 4), next[rank(i)]++ * 4)
-        const x = x0 + c % 4 * GROVES, z = z0 + (c >> 2) * GROVES; out.set(x + ',' + z, { x, z, lo, hi, data, upto })
+        const x = x0 + c % 4 * GROVES, z = z0 + (c >> 2) * GROVES; out.set(x + ',' + z, { x, z, lo, hi, data, upto, alone: alone > 0 })
       }
       yield
     }

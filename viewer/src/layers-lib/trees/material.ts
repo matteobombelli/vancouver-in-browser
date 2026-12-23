@@ -75,6 +75,7 @@ void treeVertex(out vec3 P, out vec3 N) {
 #if LEVEL == 2
   vTree = vec4(rc, f3, min(f2 * 2., 1.), conifer); float wider = 1.;
 #ifdef CLUMP
+  if ((stem & 1) > 0) f3 = 1.; // nothing else stands there
   float shrink = 1. - smoothstep(${f(CLUMP_END[0])}, ${f(CLUMP_END[1])}, d), keep = clamp(pow(${f(CLUMP_THIN)} / d, 1.5), ${f(CLUMP_KEEP)}, 1.);
   vTree.yz = vec2(0., f3); wider = min(inversesqrt(keep), 1.35); // wider still, and groves on the shore would stand in the water
   h *= shrink; r *= shrink; cb = .06; form = conifer > .5 ? 15. : 14.;
