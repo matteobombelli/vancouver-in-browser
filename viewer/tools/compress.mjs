@@ -1,4 +1,4 @@
-// Meshopt-compress GLBs in place. Positions keep 14 bits (about 3 cm over a 500 m tile).
+// Meshopt-compress GLBs in place. Positions keep 14 bits (about 3 cm over a 500 m tile), or extras.bits.
 import { NodeIO, Logger } from '@gltf-transform/core'; import { EXTMeshoptCompression, KHRMeshQuantization } from '@gltf-transform/extensions'
 import { reorder, quantize, joinPrimitives } from '@gltf-transform/functions'; import { MeshoptEncoder, MeshoptDecoder } from 'meshoptimizer'
 import { readdirSync, statSync } from 'node:fs'; import { join } from 'node:path'; import { simplify } from './simplify.mjs'
@@ -27,7 +27,9 @@ for (const f of walk(process.argv[2])) {
     const one = ps.length > 1 ? joinPrimitives(ps) : ps[0]; for (const p of ps) if (p !== one) { m.removePrimitive(p); p.dispose() }
     if (one !== ps[0]) m.addPrimitive(one); n.setExtras({ ...n.getExtras(), cells })
   }
-  await doc.transform(quantize({ quantizePosition: 14, quantizeNormal: 8, quantizeTexcoord: 14, pattern: /^(POSITION|NORMAL|TEXCOORD_\d+)$/ }))
+  // extras.bits: a finer grid than 14 bits for the positions of a mesh that reaches far (its heights are rounded to the same step)
+  let bits = 14; for (const n of doc.getRoot().listNodes()) if (n.getExtras().bits) { const { bits: k, ...rest } = n.getExtras(); bits = k; n.setExtras(rest) }
+  await doc.transform(quantize({ quantizePosition: bits, quantizeNormal: 8, quantizeTexcoord: 14, pattern: /^(POSITION|NORMAL|TEXCOORD_\d+)$/ }))
   doc.createExtension(EXTMeshoptCompression).setRequired(true).setEncoderOptions({ method: EXTMeshoptCompression.EncoderMethod.FILTER })
   await io.write(f, doc); b += statSync(f).size
 }

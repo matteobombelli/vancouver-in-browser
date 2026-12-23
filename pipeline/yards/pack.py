@@ -21,6 +21,8 @@ HOMES = dict(rs='RS', rm='RM', co='C-', cm='C-', prk='PRK')           # zones of
 def lots(src, load):
     """The one place that reads parcels -> geometry, year, value ($ of land a m2), zone; NaN or '' where nobody recorded it."""
     p = parcels(src, PAD+15).explode(index_parts=False).reset_index(drop=True); a = p.area; p = p[(a > 60) & (a < 60000) & ~p['class'].isin(['Park', 'Interest', 'Air Space'])].reset_index(drop=True)
+    # along the city's edge a lot is on file twice, by the City and by the province: the one that says more stays
+    g = p.geometry.values; a = shapely.area(g); u, v = shapely.STRtree(g).query(g, predicate='intersects'); know = 2*p['class'].notna().to_numpy()+p.src.eq('city').to_numpy(); k = know[u] < know[v]; u, v = u[k], v[k]; k = shapely.area(shapely.intersection(g[u], g[v])) > .7*np.minimum(a[u], a[v]); p = p.drop(index=np.unique(u[k])).reset_index(drop=True)
     i = pd.read_parquet(WORK/'vec/city_parcels_info.parquet', columns=['tax_coord', 'site_id', 'land_value', 'zoning_district']); i.index = 'c'+i.site_id.fillna(i.tax_coord).fillna(''); i = i[~i.index.duplicated()].reindex(p.id.str.replace(r'(?<=.)-\d+$', '', regex=True).where(~p.id.isin('c'+i.site_id.fillna('')), p.id)); zone = i.zoning_district.fillna('').astype(str).to_numpy(object)
     k = np.flatnonzero((p['class'] == 'Building Strata') & (p.units.fillna(1) > 3)); zone[k] = 'RM'
     if (p.src == 'nv').any(): z = load('dnv_zoning'); q, t = shapely.STRtree(z.geometry.values).query(shapely.point_on_surface(p.geometry.values), predicate='within'); zone[q] = z.kind.map(HOMES).fillna('').to_numpy()[t]
@@ -130,7 +132,7 @@ def seen(W, i, t0, t1):
 
 # ---- what a record can be ------------------------------------------------------------------------------------------------------------
 FENCES = ['board', 'lattice', 'slats', 'picket', 'iron', 'chain', 'rail']                            # panels between posts, a -> b
-SLABS = ['walk', 'step', 'drive', 'patio', 'bed']                                                     # flat things, a -> b, w wide; h = tilt across: 128 = level, 128 + 200 x the rise to the right
+SLABS = ['walk', 'step', 'drive', 'patio', 'bed']                                                     # flat things, a -> b, w wide; h = tilt across (a step: how far down it reaches, x .02): 128 = level, 128 + 200 x the rise to the right
 THINGS = ['pot', 'mailbox', 'number', 'bench', 'cart', 'shed', 'vegbox', 'rack', 'pillar', 'arbour']  # stand at a and look towards b
 KINDS = [*FENCES, 'hedge', 'plants', *SLABS, *THINGS, 'wall', 'apron']; K = {k: i for i, k in enumerate(KINDS)}
 HEDGES = ['laurel', 'cedar', 'boxwood', 'privet', 'mixed']
@@ -382,6 +384,7 @@ def edges(S, Y, W, H):
     return seen_at
 
 TYPES = dict(chain_link='chain', wire='chain', wire_mesh='chain', wood='board', wood_panel='board', panel='board', split_rail='rail', pole='rail', post_and_rail='rail', railing='iron', metal='iron', bars='iron', metal_bars='iron', picket='picket')
+TWICE = 1.1                                                          # metres: two mapped fences closer than this and side by side are one
 def mapped(S, Y, P, H):
     """Fences, hedges and garden walls that are on the map (OpenStreetMap; the parks and roads of the District of North Vancouver): they come before anything that is guessed."""
     m = S.load('osm_infrastructure'); m = m[m['class'].isin(['fence', 'hedge', 'wall'])]; rows = []; x, y, h, _ = P; low = h < 3.3; tree = shapely.STRtree(shapely.points(x[low], y[low])); h = h[low]; homes = U([l.g for l in H.values()]) if H else None
@@ -394,6 +397,7 @@ def mapped(S, Y, P, H):
         rows.append((q[3], g, tags.get('fence_type') or tags.get('material') or '', pd.to_numeric(str(tags.get('height', '')).replace('m', ''), errors='coerce'), 'sport' in tags or tags.get('leisure') == 'pitch'))
     if (WORK/'vec/dnv_fences.parquet').exists(): rows += [('fence', g, 'chain_link', np.nan, False) for g in S.load('dnv_fences').geometry.values]
     f = WORK/'H1'/f'{S.src}_walls.parquet'; walls = shapely.STRtree(gpd.read_parquet(f).geometry.values if f.exists() else np.zeros(0, object)); out = []
+    rows.sort(key=lambda r: (np.isnan(r[3]), not r[2], -r[1].length)); segs = []      # the one with a height, a type, the longer one first
     for kind, g, sort, high, sport in rows:
         for l in shapely.get_parts(shapely.line_merge(g) if g.geom_type.startswith('Multi') else g):
             l = shapely.simplify(shapely.intersection(l, S.box), .25)
@@ -402,8 +406,14 @@ def mapped(S, Y, P, H):
                 q = h[tree.query(l, predicate='dwithin', distance=.45)]; scan = float(np.percentile(q, 80)) if len(q) > l.length*.8 else np.nan; r = rng_at(l.coords[0], 5); yard = homes is not None and l.distance(homes) < 1.2 and not sport
                 k = {'hedge': 'hedge', 'wall': 'wall'}.get(kind) or TYPES.get(sort, 'board' if yard else 'chain'); usual, lo, hi = dict(hedge=(1.3, .5, 2.8), wall=(.7, .3, 1.8), chain=(3. if sport else 1.4, 1., 3.6), board=(1.75, .9, 2.2), rail=(1.05, .9, 1.3), iron=(1.2, .9, 1.9), picket=(1., .8, 1.2))[k]
                 v = float(np.clip(next((v for v in (high, scan, usual) if np.isfinite(v)), usual), lo, hi)); c = np.array(l.coords); look = int(r.integers(COLOURS.get(k, 4 if k == 'hedge' else 3)))
-                for a, b in zip(c, c[1:]): Y.add(k, a, b, {'hedge': .8, 'wall': .3}.get(k, 0), v, look, None, seed=int(r.integers(256)))
+                segs += [(kind, k, shapely.LineString([a, b]), v, look, int(r.integers(256))) for a, b in zip(c, c[1:]) if np.hypot(*(b-a)) > .01]
                 out.append(l)
+    # the maps have many a fence twice, exactly or a little beside itself: what runs along one that came before goes
+    left = np.array([q[2] for q in segs], object); u = np.array([np.subtract(l.coords[1], l.coords[0])/l.length for l in left]).reshape(-1, 2); sort = np.array([q[0] for q in segs]); j, i = shapely.STRtree(left).query(left, predicate='dwithin', distance=TWICE); k = (i < j) & (sort[i] == sort[j]) & (np.abs((u[i]*u[j]).sum(1)) > .95); i, j = i[k], j[k]
+    for n in np.unique(j): left[n] = shapely.difference(left[n], U(shapely.buffer(left[i[j == n]], TWICE, cap_style='flat')))
+    for (_, k, whole, v, look, seed), l in zip(segs, left):
+        for p in shapely.get_parts(l):
+            if p.length > (.5 if l is not whole else 0): Y.add(k, np.array(p.coords[0]), np.array(p.coords[-1]), {'hedge': .8, 'wall': .3}.get(k, 0), v, look, None, seed=seed)
     Y.map = shapely.STRtree(out); return [l.buffer(.6, cap_style='flat') for l in out]
 
 SMALL, TALL = ['boxball', 'heather', 'juniper', 'fern', 'hosta', 'groundcover', 'grass', 'boxball'], ['rhododendron', 'rhododendron', 'hydrangea', 'juniper', 'rose']
@@ -602,6 +612,22 @@ def chord(s, v, tol, most=1e9, far=1e9):
         if e[m] > tol or abs(v[j]-v[i]) > most: todo += [(i, i+1+m), (i+1+m, j)]
     return sorted(ends)
 
+RISER = .17
+def descend(v, top, least):
+    """Stairs down a bank: v, the ground every 4 cm from the upper end on. A step begins where the ground has fallen below it, so at a wall the flight stands before its face; treads of 28 cm, narrower only without the room. -> where each step begins, and the end."""
+    for tread in (7, 6, 5, 4, 3, 2, 1):
+        e = [0]
+        while True:
+            p = e[-1]+tread; l = top-RISER*len(e)
+            if p >= len(v)-1: break
+            if p*.04 >= least-.2 and v[p] >= l-.03: return e+[p]    # down on the ground
+            high = np.flatnonzero(v[p:p+tread] > l+.02)
+            while len(high) and p < len(v)-1: p += int(high[-1])+1; high = np.flatnonzero(v[p:p+tread] > l+.02)
+            if p >= len(v)-1: break
+            e.append(p)
+        if v[-1] >= top-RISER*len(e)-.03: break                      # the last step comes down where the walk ends
+    return e+[len(v)-1]
+
 def records(S, Y):
     """Heights from the drawn ground -> one row a piece: a, b, height at a and b, kind, look, width, height, seed, run; and the single bushes."""
     out = []; e0, n0 = S.e0, S.n0; X, Z = [], []
@@ -642,19 +668,23 @@ def records(S, Y):
             c += up
             flights = []
             if steps and n > 4:
-                g_ = np.gradient(ndimage.uniform_filter1d(c, 3, mode='nearest'), s); steep = np.abs(g_) > .11; runs_ = np.split(np.arange(n), np.flatnonzero(np.diff(steep.astype(int)))+1); flights = [k for k in runs_ if steep[k[0]] and abs(c[k[-1]]-c[k[0]]) > .2]
-            x = 0
-            def smooth(i, j):
-                if j <= i: return
-                sv, cv = s[i:j+1], c[i:j+1]; e = chord(sv, cv, .025, 2.4, 12); run = next(new); fit = np.interp(sv, sv[e], cv[e]); up = max(0., float((cv-fit).max()))
+                g_ = np.gradient(ndimage.uniform_filter1d(c, 3, mode='nearest'), s); steep = np.abs(g_) > .11; runs_ = np.split(np.arange(n), np.flatnonzero(np.diff(steep.astype(int)))+1); flights = [(s[k[0]], s[k[-1]], c[k[0]], c[k[-1]]) for k in runs_ if steep[k[0]] and abs(c[k[-1]]-c[k[0]]) > .2]
+            x, y = 0., c[0]
+            def smooth(p0, p1, y0, y1):
+                if p1-p0 < .05: return
+                k = (s > p0+.03) & (s < p1-.03); sv, cv = np.r_[p0, s[k], p1], np.r_[y0, c[k], y1]; e = chord(sv, cv, .025, 2.4, 12); run = next(new); fit = np.interp(sv, sv[e], cv[e]); up = max(0., float((cv-fit).max()))
                 for x_, y_ in zip(e, e[1:]): put(kind, a+u*sv[x_], a+u*sv[y_], cv[x_]+up, cv[y_]+up, w, 128+t*200, mat, seed, run)
-            for k in flights:
-                smooth(x, k[0]); i, j = k[0], k[-1]; rise = c[j]-c[i]; m = max(2, int(np.ceil(abs(rise)/.175))); lv = c[i]+rise*np.arange(1, m+1)/m; sv = s[i:j+1]; mono = np.maximum.accumulate(c[i:j+1]*np.sign(rise)); edge = np.interp(lv*np.sign(rise), mono, sv); edge[-1] = s[j]; edge = np.r_[s[i], edge]; run = next(new)
-                for z in range(m):
-                    top = lv[z] if rise > 0 else (c[i] if z == 0 else lv[z-1])
-                    if edge[z+1]-edge[z] > .05: put('step', a+u*edge[z], a+u*edge[z+1], top, top, w, 128, mat, seed, run)
-                x = j; Y.steps += m
-            smooth(x, n-1)
+            for q_, (i, j, ci, cj) in enumerate(flights):
+                down = cj < ci; hi, top, end = (max(i, x), ci if i >= x else y, flights[q_+1][0] if q_+1 < len(flights) else L) if down else (j, cj, x); way = 1 if down else -1
+                z = np.arange(0, abs(end-hi)+.001, .04); pos = hi+way*z
+                if len(z) < 4 or (end-hi)*way <= 0: continue
+                v = (S.G((a+u*pos[:, None])[:, None]+r*cross[None, :, None]).reshape(len(z), -1)-t*cross).max(1)+lift+np.interp(pos, s, up); e = descend(v, top, j-i); y1 = float(v[e[-1]]); run = next(new); lv = top-RISER*np.arange(len(e)-1)
+                deep = min(max(.42, max(l-v[p:q+1].min() for l, p, q in zip(lv, e, e[1:]))+.25), 2.54); treads = [(hi+z[p], hi+z[q], l) for l, p, q in zip(lv, e, e[1:])] if down else [(hi-z[q], hi-z[p], l) for l, p, q in zip(lv, e, e[1:])][::-1]
+                if down: smooth(x, hi, y, top); x, y = hi+z[e[-1]], y1
+                else: smooth(x, hi-z[e[-1]], y, y1); x, y = hi, top
+                for p, q, l in treads: put('step', a+u*p, a+u*q, l, l, w, round(50*deep), mat, seed, run)
+                Y.steps += len(treads)
+            smooth(x, L, y, c[-1])
     for kind, line, w, mat, lot, steps in Y.hard: slab(kind, line, w, mat, lot.key % 256, .035 if kind != 'drive' else .03, steps, not steps)
     done = [(r[2], r[3], r[5]) for r in out if r[6] in (K['drive'], K['walk'])]; done = np.array(done).reshape(-1, 3)
     for m, n, w, L in Y.aprons:                                      # from the top of the kerb, or of the driveway that ends there, down to the gutter

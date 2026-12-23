@@ -92,8 +92,8 @@ export function reader(h: Index) {
         for (let i = 0; i < m; i++) B.lump.add(reach, x + dx * i / m, y + dy * i / m, z + dz * i / m, high, dx / m, dy / m, dz / m, w, v, seed / 256, (i === 0 && look & 64 ? 1 : 0) + (i === m - 1 && look & 128 ? 2 : 0), reach)
         for (let i = 0; i < n; i++) B.leaf.add(Math.min(reach, 110), x + dx * (i + .5) / n, y + dy * (i + .5) / n, z + dz * (i + .5) / n, high, dx / n, dy / n, dz / n, w, 32 + v, rnd(seed, i), Math.min(reach, 110), 0)
       } else if (slabs.has(kind)) { // h: 128 = level, more = higher on the right of its run; the block's own x points to the left
-        const bed = kind === 'bed', deep = kind === 'step' ? .42 : bed ? .14 : .3, mat = bed ? 7 + (look & 1) : v, c3 = PAVE[mat], f = .88 + .2 * rnd(seed, 5), reach = kind === 'step' ? 200 : Math.max(130, reachOf(Math.max(L, w) * .55))
-        B.block.add(reach, x + dx / 2, y - deep + dy / 2, z + dz / 2, yaw, w, deep, L + (kind === 'step' ? .03 : .004), dy, c3[0] * f, c3[1] * f, c3[2] * f, mat + seed / 256, (128 - hb) / 200, bed ? -.1 : 0, 1, reach); if (bed) grow(look, seed, x, y, z, dx, dy, dz, w)
+        const bed = kind === 'bed', deep = kind === 'step' ? (hb === 128 ? .42 : hb / 50) : bed ? .14 : .3, mat = bed ? 7 + (look & 1) : v, c3 = PAVE[mat], f = .88 + .2 * rnd(seed, 5), reach = kind === 'step' ? 200 : Math.max(130, reachOf(Math.max(L, w) * .55))
+        B.block.add(reach, x + dx / 2, y - deep + dy / 2, z + dz / 2, yaw, w, deep, L + (kind === 'step' ? .03 : .004), dy, c3[0] * f, c3[1] * f, c3[2] * f, mat + seed / 256, kind === 'step' ? 0 : (128 - hb) / 200, bed ? -.1 : 0, 1, reach); if (bed) grow(look, seed, x, y, z, dx, dy, dz, w)
       } else if (kind === 'apron') { // where a driveway comes down over the kerb; the 2 below: on the ground, with flares
         const c3 = PAVE[0], f = .86 + .14 * rnd(seed, 5), reach = 110
         B.block.add(reach, x + dx / 2, y - .3 + dy / 2, z + dz / 2, yaw, w, .3, L, dy, c3[0] * f, c3[1] * f, c3[2] * f, seed / 256, (128 - hb) / 200, 0, 2, reach)

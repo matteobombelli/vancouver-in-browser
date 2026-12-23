@@ -1,10 +1,11 @@
 """Vectors + LiDAR intensity -> what the ground is made of, per source tile, north up, in data/work/G3/: paint/ (RGB picture, 0.25 m), class/ (index into NAMES, 0.25 m), weather/ (how much
 lighter or darker the picture is than its material there, 1 m, 128 = not at all, 1 step = 1/400). usage: python -m pipeline.ground.paint 490500_5458500"""
-import sys, json, numpy as np, pandas as pd, geopandas as gpd, shapely
+import sys, json, numpy as np, pandas as pd, geopandas as gpd, rasterio, shapely
 from copy import copy
 from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
+from rasterio.windows import from_bounds
 from scipy.ndimage import distance_transform_edt, gaussian_filter, label, zoom
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
@@ -42,12 +43,12 @@ def layout(src):
     for name, cls in (('ubc_beach', 'sand'), ('dnv_tidal_flats', 'dirt')):
         if (WORK/'vec'/f'{name}.parquet').exists(): add(polys(load(name)).geometry, cls)
     tags = lu.source_tags.fillna('').astype(str); pitch = lu['class'].eq('pitch')      # hard courts; ball games on grass stay grass
-    add(lu.geometry[pitch & tags.str.contains('"sport": "[^"]*(?:tennis|pickleball|basketball|hockey|netball)')], 'court'); add(lu.geometry[pitch & tags.str.contains('beachvolleyball|"surface": "sand"')], 'sand')
+    add(lu.geometry[pitch & tags.str.contains('"sport": "[^"]*(?:tennis|pickleball|basketball|(?<!field_)hockey|netball)')], 'court'); add(lu.geometry[pitch & tags.str.contains('beachvolleyball|"surface": "sand"')], 'sand')
     add(lu.geometry[lu['class'].eq('playground') & tags.str.contains('"surface": "sand"')], 'sand'); add(lu.geometry[lu['class'].isin(['bunker'])], 'sand')
     inf = load('osm_infrastructure'); park = polys(inf[inf['class'].eq('parking')]); park = park[~park.source_tags.fillna('').astype(str).str.contains('"building"|multi-storey|underground|rooftop')]; add(park.geometry, 'lane')
 
     # the campus as UBC maps it, and the airport as pipeline's K2 lays it out
-    for name, col, rows in (('ubc_soft', 'kind', dict(Lawn='lawn', Field='grass', Farm='dirt', Wild='rough', Garden='bed', PlantingBed='bed', OSPlantingBed='bed')), ('ubc_hard', 'kind', dict(Parking='lane', Concrete='sidewalk')), ('ubc_hard', 'sub', dict(Court='court', Playground='mulch', gravel='gravel')), ('ubc_soft', 'sub', dict(Astro='court', Meadow='rough', Naturalized='rough'))):
+    for name, col, rows in (('ubc_soft', 'kind', dict(Lawn='lawn', Field='grass', Farm='dirt', Wild='rough', Garden='bed', PlantingBed='bed', OSPlantingBed='bed')), ('ubc_hard', 'kind', dict(Parking='lane', Concrete='sidewalk')), ('ubc_hard', 'sub', dict(Court='court', Playground='mulch', gravel='gravel')), ('ubc_soft', 'sub', dict(Astro='grass', Meadow='rough', Naturalized='rough'))):
         if (WORK/'vec'/f'{name}.parquet').exists(): u = polys(load(name)); [add(u.geometry[u[col].eq(k)], c) for k, c in rows.items()]
     f = WORK/'K2'/f'{src}_airfield.parquet'
     if f.exists(): y = gpd.read_parquet(f); [add(y.geometry[y.kind.eq(k)], c) for k, c in (('grass', 'grass'), ('shoulder', 'lot'), ('taxiway', 'asphalt'), ('apron', 'apron'), ('runway', 'asphalt'))]
@@ -95,12 +96,18 @@ def shore(src, lab, rng):
     A = wide(gaussian_filter(np.where(s, 1., 0), .5)) > .12; A &= np.isin(lab, WILD); flat = wide(np.minimum(.17-gaussian_filter(slope, 1), 0.1*(noise(5)+.4*noise(2)-1.1))) > 0; high = wide(z-3-.8*noise(3)) > 0;
     lab[A] = C['rock']; lab[A & high] = C['moss']; lab[A & flat] = C['shingle']
     return np.clip((2-z)/.6, 0, 1).astype('f4')*(s | beach)
+def paved(src, lab):
+    """Town ground nobody mapped, in a gap of a few metres between a road and its sidewalk, is more sidewalk. Changes lab; -> where the land-cover map sees roofs and paving, 0 to 1 (1 m, north up)."""
+    e0, n0 = parse(src); M = SRC; k = len(lab)//M; L = lab[k//2::k, k//2::k]; road, side = L == C['asphalt'], L == C['sidewalk']; near = lambda a, d: distance_transform_edt(~a) < d
+    if road.any() and side.any(): gap = near(~near(road | side, 3.5), 3.5); A = np.kron(~gap & near(road, 5) & near(side, 5), np.ones((k, k), bool)); lab[A & (lab == C['lot'])] = C['sidewalk']
+    with rasterio.open(WORK/'vec/landcover2020.tif') as f: a = f.read(1, window=from_bounds(e0, n0, e0+M, n0+M, f.transform), out_shape=(M, M), boundless=True, fill_value=0)
+    return gaussian_filter(np.isin(a, (1, 2, 3)).astype('f4'), 2)
 def cls_(lab, n): k = len(lab)//n; return lab[k//2::k, k//2::k]
 def paint(src):
     e0, n0 = parse(src); layers = layout(src)
     N = int(SRC/RES); lab = rasterize(layers, (N*SS, N*SS), fill=C['lot'], transform=from_origin(e0, n0+SRC, RES/SS, RES/SS), dtype='uint8')
 
-    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng)
+    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng); hard = paved(src, lab)
     # LiDAR ground intensity at 1 m, north up
     f = scan_read(src, only=(2,)); m = np.asarray(f.classification) == 2; M = SRC
     i = np.clip((n0+SRC-np.asarray(f.y)[m]).astype(int), 0, M-1); j = np.clip((np.asarray(f.x)[m]-e0).astype(int), 0, M-1); ix = i*M+j
@@ -119,7 +126,7 @@ def paint(src):
     # where no data says otherwise, a bright return on open ground inside a lot or yard is planting
     green = np.zeros((M, M), 'f4'); road_med, grass_med = ((scale.get(c) or stats.get(c) or (0, 0, 0))[1] for c in ('asphalt', 'grass'))
     if grass_med > road_med:
-        green = np.clip((I-(road_med+grass_med)/2)/((grass_med-road_med)/2), 0, 1)*np.isin(L1, [C['lot'], C['yard']])*np.clip(seen*1.5-.5, 0, 1)
+        green = np.clip((I-(road_med+grass_med)/2)/((grass_med-road_med)/2), 0, 1)*np.isin(L1, [C['lot'], C['yard']])*np.clip(seen*1.5-.5, 0, 1); green *= 1-hard*(L1 == C['lot'])
         green = np.clip((gaussian_filter(green.astype("f4"), 1)-.35)/.65, 0, 1)
     mod *= np.clip(seen*1.5, 0, 1); mod -= .3*gaussian_filter(wet, .7)
 

@@ -1,0 +1,5 @@
+// The bare triangles of a GLB, in world axes, for checks: node tools/plain.mjs IN.glb OUT -> OUT.v (float64 x y z), OUT.f (uint32)
+import { NodeIO } from '@gltf-transform/core'; import { ALL_EXTENSIONS } from '@gltf-transform/extensions'; import { MeshoptDecoder } from 'meshoptimizer'; import { writeFileSync } from 'node:fs'
+await MeshoptDecoder.ready; const d = await new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder }).read(process.argv[2]), V = [], F = []
+for (const n of d.getRoot().listNodes()) { const m = n.getMesh(); if (!m) continue; const M = n.getWorldMatrix(); for (const p of m.listPrimitives()) { const a = p.getAttribute('POSITION'), at = V.length / 3, v = [0, 0, 0]; for (let i = 0; i < a.getCount(); i++) { a.getElement(i, v); for (let r = 0; r < 3; r++) V.push(M[r] * v[0] + M[4 + r] * v[1] + M[8 + r] * v[2] + M[12 + r]) } const ix = p.getIndices(); for (let i = 0; i < ix.getCount(); i++) F.push(ix.getScalar(i) + at) } }
+writeFileSync(process.argv[3] + '.v', new Float64Array(V)); writeFileSync(process.argv[3] + '.f', new Uint32Array(F))
