@@ -1,34 +1,42 @@
 # Vancouver in the browser: build plan
 
-**Goal:** the City of Vancouver at true scale (1 unit = 1 metre), in a browser tab, with a free-fly camera. No bike, traffic or people yet.
+**Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into. No traffic or people yet.
 
-## Status, 22 December 2026: the whole city is built
+## Status, 23 December 2026: the region is built
 
-All 84 tiles are done, with 54 landmarks. To open it: `cd viewer && npm run dev`, then http://localhost:5199. The sections further down are the original plan, kept as written; where they differ, this one is right.
+159 tiles, about 358 km²: the City of Vancouver (84), North Vancouver (36), Richmond down to the airport (30) and UBC (9). To open it: `cd viewer && npm run dev`, then http://localhost:5199. To put it on a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files that need no server settings. The sections further down are the original plan, kept as written; where they differ, this one is right.
 
-| Measured on the M5, whole city loaded | Result | Budget |
+| Measured on the M5, all layers on | Result | Budget |
 |---|---|---|
-| Frame time, ten heavy views, 1600x900 | 8.5 to 11.1 ms | 16 ms |
-| Same at 2560x1440 (before the highway fix) | 13.3 to 14.1 ms | 16 ms |
-| Test flight: typical / slowest 1% / worst frame | 11.2 / 17.1 / 22.3 ms | 50 ms worst |
-| Draw calls | 173 to 276 | 300 |
-| Triangles | 2.0 to 4.4 million | 3 million: **over** in 7 of 10 views |
-| First view | 46 MB, 8 s at 50 Mbit/s | 25 MB, 5 s: **over** |
-| Whole city on disk | 912 MB | about 1 GB |
+| Frame, 18 views, day and night, 1600x900 | 2.6 to 6.5 ms | 10 ms |
+| Same by day at 2560x1440 | 5.0 to 10.7 ms | 16 ms |
+| Test flight: typical / slowest 1% / worst frame | 8.8 / 17.3 / 22 ms | 33 ms worst |
+| Draw calls | 32 to 268 | 300 |
+| Triangles | 0.5 to 2.1 million | 3 million |
+| First view, published copy | 24.4 MB | 25 MB |
+| Everything in that view there, at 50 Mbit/s | 4.7 s | 5 s |
+| Whole region, published copy | 1.1 GB (1.5 GB unzipped) | - |
 
-**Real:** ground, building shapes and heights, trees, lamps, hydrants, signals, meters, drains, street layout, and 11,653 shop signs and 2,908 building names from open records.
-**Invented where nothing is recorded:** window layouts and wall materials, many doors, some parked cars and utility poles, rooftop details, the logs in the Fraser booms, highway barriers and lane counts. Totem poles and public art are simple stand-ins.
+The first two rows keep the graphics chip busy without a pause; at the browser's own pace, where the chip slows its clock, the bench gives 6 to 8 ms.
+
+**In it:** 225,625 buildings, 91 landmarks, 1.41 million trees, 272,000 parked cars, 273,000 pieces of street furniture, 9,600 km of streets, lanes, paths, trails and steps, about 148,000 furnished rooms behind doors and windows (123,500 in houses, the rest shops, cafés, restaurants, offices, lobbies), and fences, hedges and front gardens. Detail falls off with distance in every layer.
+
+**Real:** ground, building shapes and heights, trees, street layout, most lamps, hydrants and signals, shop and building names, from the 2022 laser scan and open records.
+**Invented where nothing is recorded:** windows, wall materials, all rooms, garden planting and most fences, many doors, some parked cars and poles, rooftop details, far roofs and crowns, night lights outside the region. Totem poles and public art are simple stand-ins.
+**Put right by hand or by rule, because the data was wrong:** Expo Boulevard under the BC Place terrace and six underpasses (`pipeline/common/levels.json`), river beds, streets that jumped at walls, trees and lamps on the carriageway, buildings the scan had filled with trees.
+
+**Checks:** 11.9 of 9,600 km of mapped ways are not drawn (6.4 km of it footways). 0.07% of the street surface lies under the ground. Every layer has a check a tile; tiles that pass, of 159: buildings, bridges, balconies, lamps' light, wires 159; covers and rooftops 158; interiors 152; cars and trees 151 (the other 8 have no trees); shops 150; furniture 146; gardens 140; names 131 (mostly: few house numbers on record outside the city). What fails is small: a door off its wall, a fence end over a line, a file slightly too big.
 
 **Known weak spots**
-- No aerial-photo colours: the photos need the MrSID decoder in `tools/mrsid/`. `pipeline/ortho/decode.py` is written but has never run.
-- Some shop names are out of date or odd ("626 626 Creative Lab"), because the public records are.
-- North Shore, Burnaby and Richmond are plain backdrop.
-- Small check failures left in: 14 lane poles slightly on the paving, one step touching a sidewalk, one door off its wall, one rooftop unit over an edge.
-- Steep banks show a ragged edge where a sidewalk runs along their foot (Myrtle Street at Highway 1).
+- No aerial-photo colours: the photos need the MrSID decoder in `tools/mrsid/`, which is not installed. `pipeline/ortho/decode.py` is written but has never run.
+- Up to about 1,850 houses are drawn too small, about 78 small buildings are missing and about 26 tiles have a false small block, where scan and map disagree.
+- Expo Boulevard: the terrace has no columns on its north side, and the ground under the viaduct beside it is lumpy. The walls inside the North Skeena underpass are uneven.
+- Long foot tunnels climb over the hill instead of going through it.
+- 72 places where lane paint crosses another carriageway; a jumble of crosswalks at Grant McConachie Way and Aviation Avenue; Diggins Crossing is missing 142 m; the Stanley Park Causeway has no railing.
+- Seen from 1.5 to 3 km, mixed land is up to a third too dark; grass beyond 8 km too.
+- Some shop names are out of date or odd, because the public records are.
 
-**Next, when wanted:** moving traffic and people; a lighter first load (buildings are 20 of the 46 MB, ground 8); Metro Vancouver, where far buildings should become instanced boxes (about 22 bytes each).
-
-**Area:** everything inside the city boundary (about 15 × 13 km). UBC, Burnaby, Richmond and the North Shore mountains are low-detail backdrop, because the skyline looks wrong without them.
+**Next, when wanted:** moving traffic and people; aerial-photo colours; Burnaby and the rest of Metro Vancouver, by the same scripts (`python -m pipeline.follow`).
 
 ## What "1:1" will mean
 
