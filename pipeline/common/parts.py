@@ -2,18 +2,20 @@
 The viewer half is viewer/src/core/parts.ts, which fetches the tiles near the camera only."""
 import json, os, numpy as np
 from .grid import OUT, WORK, parse, lock, ORIGIN, SRC
+def put(f, text): t = f.with_name(f'.{f.name}.{os.getpid()}'); t.write_text(text); os.replace(t, f)      # whole or not at all: other tiles read these files at the same time
 def publish(layer, src, rec, head, tile=None):
     """rec: structured array (or bytes). head: the same for every tile (units, scale, kinds ...). tile: what only this tile needs (small JSON), e.g. sign names."""
     out = OUT/layer; out.mkdir(parents=True, exist_ok=True); meta = WORK/'parts'/layer; meta.mkdir(parents=True, exist_ok=True)
-    if rec is None: (meta/f'{src}.json').write_text(json.dumps(tile)); (meta/'head').write_text(json.dumps(head)); return join(layer)      # notes only, no records
+    if rec is None: put(meta/f'{src}.json', json.dumps(tile)); put(meta/'head', json.dumps(head)); return join(layer)      # notes only, no records
     b = rec if isinstance(rec, bytes) else rec.tobytes()
     if hasattr(rec, 'dtype') and rec.dtype.names: head = {'stride': rec.itemsize, 'fields': [[k, rec.dtype[k].str, rec.dtype.fields[k][1]] for k in rec.dtype.names], **head}
     if b: t = out/f'.{src}.{os.getpid()}'; t.write_bytes(b); os.replace(t, out/f'{src}.bin')
     else: (out/f'{src}.bin').unlink(missing_ok=True)
     m = meta/f'{src}.json'
-    if b: m.write_text(json.dumps(tile or {}))
+    if b: put(m, json.dumps(tile or {}))
     else: m.unlink(missing_ok=True)
-    (meta/'head').write_text(json.dumps(head)); join(layer); return len(b)
+    if 'fields' in head or not (meta/'head').exists() or 'fields' not in json.loads((meta/'head').read_text()): put(meta/'head', json.dumps(head))      # a tile without a record (open water) does not know the fields
+    join(layer); return len(b)
 def join(layer):
     held = lock(f'join_{layer}'); meta = WORK/'parts'/layer; t = OUT/layer/f'.index.{os.getpid()}'
     t.write_text(json.dumps({**json.loads((meta/'head').read_text()), 'tiles': {f.stem: json.loads(f.read_text()) for f in sorted(meta.glob('*.json'))}}, separators=(',', ':'))); os.replace(t, OUT/layer/'index.json')
