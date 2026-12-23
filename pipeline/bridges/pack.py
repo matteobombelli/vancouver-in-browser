@@ -4,12 +4,15 @@ from shapely import Point
 from scipy.ndimage import binary_closing, map_coordinates
 from pipeline.common.grid import WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
-from pipeline.common.cuts import places
+from pipeline.common.cuts import marked, places
 from pipeline.common.ground import lids, PAD
 from pipeline.common.landmarks import all as landmarks
 from pipeline.bridges.decks import Scene, decks, frame, FOOT
+from pipeline.bridges.over import carried, slab
+from pipeline.streets.pack import highway, vectors
 
 def rgb(r, g, b): return tuple((np.array([r, g, b])/255)**2.2*255)        # vertex colours are linear in glTF
+BALLAST = rgb(92, 79, 69)
 ASPHALT, CONCRETE, PARAPET, FASCIA, UNDER, PIER = rgb(108, 108, 108), rgb(172, 169, 160), rgb(184, 181, 172), rgb(146, 142, 132), rgb(100, 97, 90), rgb(150, 146, 136)
 WHITE, YELLOW, GLASS, ROOF, RAIL, SLEEPER = rgb(222, 222, 216), rgb(214, 170, 44), rgb(62, 82, 96), rgb(160, 160, 156), rgb(92, 80, 72), rgb(78, 66, 54)
 
@@ -150,18 +153,34 @@ def on_lids(S, src):
     """A path that runs over such a hand-drawn deck lies on it, not high above the street below."""
     if (hand := by_hand(src)).is_empty: return
     g = lids(src, PAD)[0]; land = S.terrain; S.terrain = lambda q: np.where(shapely.contains_xy(hand, *np.asarray(q, float).T), map_coordinates(g, np.asarray(q, float).T[::-1]+PAD, order=1, mode='nearest')+.03, land(q))
-def lid(M, src):
-    """What lies over a street that common/cuts.py put back at its own level: a slab with the old ground on top. Its outline is the one drawn by hand (levels.json), else the scan's 1 m cells with the stairs along the edges taken out."""
-    from rasterio.features import shapes
+def lid(M, src, D, top):
+    """What lies over a street that common/cuts.py put back at its own level: a slab with the old ground on top. Its outline is the one drawn by hand (levels.json), else the scan's 1 m cells with the stairs along the edges taken out,
+    less what a deck of the map covers at that height. Asphalt and lines where a road runs over it (over.py)."""
     g, over = lids(src)
     if not over.any(): return
-    tile = shapely.box(0, 0, SRC, SRC); hand = by_hand(src); seen = shapely.union_all([shapely.geometry.shape(q) for q, v in shapes(over.astype('uint8'), over) if v])
-    seen = shapely.transform(seen, lambda c: c-.5).simplify(1.).buffer(0).difference(hand.buffer(1.5)); area = shapely.union_all([q for q in shapely.get_parts(seen) if q.area > 4]+[hand.intersection(tile)]).intersection(tile); z = lambda c, dz: np.c_[c, map_coordinates(g, c.T[::-1], order=1, mode='nearest')+dz]
+    tile = shapely.box(0, 0, SRC, SRC); hand = by_hand(src); at = lambda c: map_coordinates(g, c.T[::-1], order=1, mode='nearest'); z = lambda c, dz: np.c_[c, at(c)+dz]; big = lambda a: shapely.union_all([q for q in shapely.get_parts(a) if q.area > 4])
+    area = big(slab(over).simplify(1.).buffer(0).difference(hand.buffer(1.5))).union(hand).intersection(tile)
+    for o in D:
+        k = shapely.contains_xy(area, *o['p'].T) & (np.abs(o['z']-at(o['p'])) < 1)
+        if o['cls'] not in (*FOOT, 'rail') and k.sum() > 2: i = np.flatnonzero(k); area = big(area.difference(shapely.LineString(o['p'][i[0]:i[-1]+1]).buffer(o['width']/2-.3, cap_style='flat')))
     if area.is_empty: return
-    x0, y0, x1, y1 = np.array(area.bounds)//2; X, Y = (v.ravel()*2. for v in np.meshgrid(np.arange(x0, x1+1), np.arange(y0, y1+1))); B = shapely.box(X, Y, X+2, Y+2); shapely.prepare(area); k = shapely.intersects(area, B); whole = shapely.contains(area, B); C = shapely.get_coordinates(B[whole]).reshape(-1, 5, 2)[:, :4]
-    part = shapely.get_parts(shapely.intersection(area, B[k & ~whole])); T = shapely.get_parts(shapely.constrained_delaunay_triangles(part[shapely.get_dimensions(part) == 2])); T = shapely.get_coordinates(shapely.orient_polygons(T)).reshape(-1, 4, 2)[:, [0, 1, 2, 2]]
-    for q in (C, T): M.quads(*[z(q[:, i], .03) for i in range(4)], CONCRETE); M.quads(*[z(q[:, i], -1.2) for i in (3, 2, 1, 0)], UNDER)
-    for r in shapely.get_parts(shapely.boundary(shapely.orient_polygons(shapely.segmentize(area, 2.)))): c = shapely.get_coordinates(r); a, b = c[:-1], c[1:]; M.quads(z(a, -1.2), z(b, -1.2), z(b, .03), z(a, .03), FASCIA)          # the slab is on the left of its outline
+    road = top.intersection(area)
+    def pieces(area):
+        """-> corners of 2 m cells and of the triangles along the edge, (n, 4, 2)"""
+        if area.is_empty: return []
+        x0, y0, x1, y1 = np.array(area.bounds)//2; X, Y = (v.ravel()*2. for v in np.meshgrid(np.arange(x0, x1+1), np.arange(y0, y1+1))); B = shapely.box(X, Y, X+2, Y+2); shapely.prepare(area); k = shapely.intersects(area, B); whole = shapely.contains(area, B); C = shapely.get_coordinates(B[whole]).reshape(-1, 5, 2)[:, :4]
+        part = shapely.get_parts(shapely.intersection(area, B[k & ~whole])); T = shapely.get_parts(shapely.constrained_delaunay_triangles(part[shapely.get_dimensions(part) == 2])); return C, shapely.get_coordinates(shapely.orient_polygons(T)).reshape(-1, 4, 2)[:, [0, 1, 2, 2]]
+    def lay(area, col, dz=.03):
+        for q in pieces(area): M.quads(*[z(q[:, i], dz) for i in range(4)], col)
+    def side(area, lo, hi, col):          # the area is on the left of its outline
+        for r in shapely.get_parts(shapely.boundary(shapely.orient_polygons(shapely.segmentize(shapely.get_parts(area), 2.)))): c = shapely.get_coordinates(r); a, b = c[:-1], c[1:]; M.quads(z(a, lo), z(b, lo), z(b, hi), z(a, hi), col)
+    stones = shapely.transform(shapely.union_all([a for a, v in marked('top') if v == 'ballast']), lambda c: c-parse(src)).intersection(area)
+    lay(area.difference(road).difference(stones), CONCRETE); lay(stones, BALLAST); lay(road, ASPHALT)
+    for q in pieces(area): M.quads(*[z(q[:, i], -1.2) for i in (3, 2, 1, 0)], UNDER)
+    side(area, -1.2, .03, FASCIA)
+    if road.is_empty: return
+    yellow, white, wall = (shapely.transform(q, lambda c: c-parse(src)).intersection(road.buffer(-.1)) for q in highway(vectors(src)[1]))
+    lay(yellow, YELLOW, .05); lay(white, WHITE, .05); wall = shapely.union_all([q for q in shapely.get_parts(wall) if q.geom_type == 'Polygon']); lay(wall, PARAPET, .85); side(wall, .03, .85, PARAPET)
 
 def split(M, src, sub, root):
     """One welded mesh per leaf of this source tile (by triangle centre) -> {leaf: mesh}."""
@@ -197,9 +216,10 @@ def node_of(src, A, B, D, out):
 def run(src):
     t0 = time.time(); S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
     S.span, S.own = part('clear'), part('decks').buffer(20, cap_style='flat')      # spans that a landmark's towers carry; decks that it draws itself
-    on_lids(S, src); D = decks(S); main, near = Mesh(), Mesh()
+    on_lids(S, src); top = shapely.transform(carried(src, vectors(src)[1]), lambda c: c-parse(src)); D = [o for o in decks(S) if o['marked'] or shapely.intersection(o['line'], top).length < .4*o['line'].length]          # a road over a street that only the scan knows: lid() draws all of it
+    main, near = Mesh(), Mesh()
     for o in D: build(main, S, o)
-    lid(main, src)
+    lid(main, src, D, top)
     rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
     track(near, S, S.track, shapely.union_all([*rails, S.own]))                   # nor under a deck that a landmark draws
     A = B = {}

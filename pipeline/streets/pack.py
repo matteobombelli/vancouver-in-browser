@@ -117,7 +117,7 @@ def highway(r):
             yellow += [g.difference(block) for g in ribbon(l, half, .13, rivals=l.rivals)]; white += [g.difference(block) for g in ribbon(l, -half, .13, rivals=l.rivals)]
     return U(yellow), U(white), U(wall)
 
-def paint(load, r, road, closed):
+def paint(load, r, road, closed, above=shapely.Polygon()):
     lines = centre_lines(r); J = junctions(lines)
     cross_sections(lines, closed, U(zones(lines, J))); Z = zones(lines, J); zone = U(Z)
     streets = load('city_public_streets'); arterial = U(streets.geometry[streets.streetuse.eq('Arterial')]).buffer(10)
@@ -259,7 +259,8 @@ def paint(load, r, road, closed):
     stop = U(stops) if stops else shapely.Polygon(); cw = U(cross)
     excl = U([U(Z).buffer(1, quad_segs=2), cw.buffer(1.4, quad_segs=2), stop.buffer(.2)])
     clip = lambda g: U(g).difference(excl).intersection(inner)
-    hy, hw, wall = highway(r); lay = [U([clip(yellow), hy.intersection(inner)]), U([clip(white), U(walkmarks).intersection(inner), stop, hw.intersection(inner)]), clip(green)]
+    hy, hw, wall = (q.difference(above) for q in highway(r))
+    lay = [U([clip(yellow), hy.intersection(inner)]), U([clip(white), U(walkmarks).intersection(inner), stop, hw.intersection(inner)]), clip(green)]
     for g in r.geometry[r.kind.eq('lane')]: worn['track'] += [shapely.offset_curve(g, o).buffer(.25, cap_style='flat') for o in (-.78, .78)]
     queue = zone.buffer(18, quad_segs=2).difference(zone.buffer(.5, quad_segs=2)); worn['oil'] = [U(worn['oil']).intersection(queue)]; worn['parked'] = [U(worn['parked']).difference(zone.buffer(6, quad_segs=2))]      # oil drips where cars wait
     wear = gpd.GeoDataFrame([(k, U(g)) for k, g in worn.items()], columns=['kind', 'geometry'], geometry='geometry', crs=26910); f = WORK/'G3/wear'/f'{load.src}.parquet'; f.parent.mkdir(parents=True, exist_ok=True); wear.to_parquet(f)
@@ -415,7 +416,9 @@ def pack(src, chunks):
     size = tiles.publish('streets', src, write); return count, size
 
 def run(src):
-    t = time.time(); load, r = vectors(src); G = Ground(src); G.land = drawn(G, src); W = of(src); marks, stats = paint(load, r, W.road, W.closed); lift = Lift(W.low)
+    from pipeline.bridges.over import carried
+    t = time.time(); load, r = vectors(src); G = Ground(src); G.land = drawn(G, src); W = of(src); marks, stats = paint(load, r, W.road, W.closed, carried(src, r));          # a highway over a street has its lines on the slab above (bridges/pack.py)
+    lift = Lift(W.low)
     edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); own = lambda g: area(g.intersection(edge)); M = {}
     hole = pits(src, W)
     for k, cls, g in (('paved', 'sidewalk', W.paved.difference(hole)), ('boulevard', 'boulevard', W.boulevard), ('track', 'bike', W.track)):

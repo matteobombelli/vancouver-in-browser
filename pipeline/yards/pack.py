@@ -8,6 +8,7 @@ from scipy import ndimage
 from pipeline.cars.bays import lots as car_parks
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints
+from pipeline.common.cuts import places
 from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse
 from pipeline.common.ground import Ground, height
 from pipeline.common.parcels import parcels
@@ -387,7 +388,7 @@ TYPES = dict(chain_link='chain', wire='chain', wire_mesh='chain', wood='board', 
 TWICE = 1.1                                                          # metres: two mapped fences closer than this and side by side are one
 def mapped(S, Y, P, H):
     """Fences, hedges and garden walls that are on the map (OpenStreetMap; the parks and roads of the District of North Vancouver): they come before anything that is guessed."""
-    m = S.load('osm_infrastructure'); m = m[m['class'].isin(['fence', 'hedge', 'wall'])]; rows = []; x, y, h, _ = P; low = h < 3.3; tree = shapely.STRtree(shapely.points(x[low], y[low])); h = h[low]; homes = U([l.g for l in H.values()]) if H else None
+    m = S.load('osm_infrastructure'); m = m[m['class'].isin(['fence', 'hedge', 'wall'])]; rows = []; decks = shapely.union_all([d for *_, D in places(S.src) for d in D]).buffer(2); x, y, h, _ = P; low = h < 3.3; tree = shapely.STRtree(shapely.points(x[low], y[low])); h = h[low]; homes = U([l.g for l in H.values()]) if H else None
     for q in m.itertuples():
         g = q.geometry; tags = json.loads(q.source_tags or '{}') if isinstance(q.source_tags, str) else {}
         if g.geom_type.endswith('Polygon'):                          # an outline; a hedge drawn as an area runs along its middle
@@ -400,7 +401,7 @@ def mapped(S, Y, P, H):
     rows.sort(key=lambda r: (np.isnan(r[3]), not r[2], -r[1].length)); segs = []      # the one with a height, a type, the longer one first
     for kind, g, sort, high, sport in rows:
         for l in shapely.get_parts(shapely.line_merge(g) if g.geom_type.startswith('Multi') else g):
-            l = shapely.simplify(shapely.intersection(l, S.box), .25)
+            l = shapely.simplify(shapely.intersection(l, S.box).difference(decks), .25)          # what the map has on top of an underpass would stand on the street below
             for l in shapely.get_parts(l):
                 if l.geom_type != 'LineString' or l.length < 1 or kind == 'wall' and len(walls.query(l, predicate='dwithin', distance=.8)): continue
                 q = h[tree.query(l, predicate='dwithin', distance=.45)]; scan = float(np.percentile(q, 80)) if len(q) > l.length*.8 else np.nan; r = rng_at(l.coords[0], 5); yard = homes is not None and l.distance(homes) < 1.2 and not sport

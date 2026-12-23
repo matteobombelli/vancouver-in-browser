@@ -13,12 +13,13 @@ def over(src):
     from .grid import parse, SRC
     e0, n0 = parse(src); P = [shapely.Polygon(c).buffer(0) for l in all() for c in l.get('over', [])]; P = [shapely.transform(p, lambda c: c-[e0, n0]) for p in P if not p.is_empty]; return [p for p in P if p.intersects(shapely.box(0, 0, SRC, SRC))]
 def low(src, reach=2.5):
-    """What the landmarks in and around a source tile have within `reach` m of the ground (map polygon): no tree, car or bench belongs there."""
+    """What the landmarks in and around a source tile have within `reach` m of the ground, and the decks drawn by hand over a street (levels.json): no tree, car, lamp or bench belongs there (map polygon)."""
     import subprocess, numpy as np, shapely
     from .grid import parse, SRC, ORIGIN
     from .ground import height
+    from .cuts import places
     subprocess.run(['node', 'tools/triangles.mjs', str(OUT/'landmarks'), str(WORK/'landmarks')], cwd=ROOT/'viewer', check=True)
-    e0, n0 = parse(src); H = height(src); out = []
+    e0, n0 = parse(src); H = height(src); out = [d for *_, D in places(src, 20) for d in D]
     for l in all():
         p = WORK/'landmarks'/f"{l['slug']}.f32"
         if not p.exists() or max(e0-l['e'], l['e']-e0-SRC, n0-l['n'], l['n']-n0-SRC) > l['size']+20: continue
