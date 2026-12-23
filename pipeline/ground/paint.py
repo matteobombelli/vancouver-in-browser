@@ -8,7 +8,7 @@ from rasterio.transform import from_origin
 from scipy.ndimage import distance_transform_edt, gaussian_filter, label, zoom
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
-from pipeline.streets.ways import HALF, SIDEWALK, LANE_HALF, U, flag, of, vectors, verge          # others import the first three from here
+from pipeline.streets.ways import HALF, SIDEWALK, LANE_HALF, U, flag, meet, minus, of, vectors, verge          # others import the first three from here
 RES, SS, FT = .25, 2, .3048
 # One list for the class picture, the street meshes (alpha of their colour) and viewer/src/layers-lib/ground/materials.ts: add at the end, never reorder.
 NAMES = ('lot asphalt lane sidewalk yard grass wood plaza sand ballast pier sea pond dirt deck '
@@ -59,18 +59,18 @@ def layout(src):
         add(y.geometry[y.kind.eq('drive') & mixed], 'lane'); add(y.geometry[y.kind.eq('drive') & ~mixed], 'apron')
 
     # ways, as streets/ways.py decides
-    add(W.rest.difference(W.busy), 'grass'); add(W.rest.intersection(W.busy), 'sidewalk')
+    add(minus(W.rest, W.busy), 'grass'); add(meet(W.rest, W.busy), 'sidewalk')
     # what streets/pack.py also lays as a mesh stops 15 cm short of its outer edge here, so that the mesh's straight edge is the one you see
     mesh = ('path', 'bike', 'side', 'boulevard', 'paved', 'track', 'drive'); core = U([getattr(W, k) for k in (*mesh, 'closed', 'lanes', 'service', 'apron', 'plaza', 'gravel', 'board')]).buffer(-.15, quad_segs=2)
-    for k in mesh: setattr(W, k, getattr(W, k).intersection(core))
+    for k in mesh: setattr(W, k, meet(getattr(W, k), core))
     for k, cls in (('service', 'lane'), ('lanes', 'lane'), ('loose', 'gravel'), ('shoulder', 'shoulder'), ('trail', 'trail'), ('gravel', 'gravel'), ('board', 'board'), ('path', 'path'), ('bike', 'bike'), ('plaza', 'plaza'), ('side', 'sidewalk')): add(getattr(W, k), cls)
     add(lu.geometry[lu['class'].eq('pedestrian')], 'plaza')
     for k, cls in (('apron', 'apron'), ('boulevard', 'boulevard'), ('paved', 'sidewalk'), ('track', 'bike'), ('closed', 'asphalt'), ('drive', 'drive')): add(getattr(W, k), cls)
-    add([l.buffer(w) for l, w in W.steps], 'steps'); add(verge(r).difference(U([W.closed, W.walk, W.apron, W.lanes, W.service, W.path, W.bike, W.side])), 'grass')
+    add([l.buffer(w) for l, w in W.steps], 'steps'); add(minus(verge(r), U([W.closed, W.walk, W.apron, W.lanes, W.service, W.path, W.bike, W.side])), 'grass')
 
     # things on top
     rail = load('osm_rail'); rail = rail[(level(rail) == 0) & ~flag(rail, 'is_tunnel') & rail['class'].eq('standard_gauge')]
-    ballast = U([*shapely.buffer(rail.geometry.values, 2.6), *shapely.buffer(load('city_railways').geometry.values, 2.6)]); add(ballast.difference(U([W.closed, W.lanes, W.apron, W.paved, W.path, W.bike, W.side, W.service])), 'ballast')      # a road that crosses the tracks stays paved
+    ballast = U([*shapely.buffer(rail.geometry.values, 2.6), *shapely.buffer(load('city_railways').geometry.values, 2.6)]); add(minus(ballast, U([W.closed, W.lanes, W.apron, W.paved, W.path, W.bike, W.side, W.service])), 'ballast')      # a road that crosses the tracks stays paved
     water = polys(load('osm_water')); sea = water['class'].isin(['ocean', 'bay', 'strait'])
     add(water.geometry[sea], 'sea'); add(water.geometry[~sea], 'pond')
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
