@@ -3,6 +3,7 @@ Each building keeps the outline that fits the scan best, moved onto it where all
 import numpy as np, geopandas as gpd, pandas as pd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
 from shapely.geometry import Polygon, shape
 from shapely.geometry.polygon import orient
 from pipeline.common.scan import read as scan_read
@@ -103,11 +104,17 @@ def detect(s, known, box):
             if p.area >= 40 and w >= 3.5 and not (long > 5*w and np.median(h) < 6) and p.area/p.minimum_rotated_rectangle.area > .35: found.append(p)
     return found
 
-def doubtful(p, s):
-    """A piece only the scan knows that is no building: a thicket (nowhere even) or a thing on water."""
-    y0, x0 = max(int((s['y1']-p.bounds[3])/R)-1, 0), max(int((p.bounds[0]-s['x0'])/R)-1, 0); n = int(max(p.bounds[2]-p.bounds[0], p.bounds[3]-p.bounds[1])/R)+4; w = np.s_[y0:y0+n, x0:x0+n]; k = s['even'][w].shape; core = p.buffer(-1)
-    m = raster([core if core.area > 3 else p], n=n, tr=from_origin(s['x0']+x0*R, s['y1']-y0*R, R, R), dtype='uint8')[:k[0], :k[1]] > 0
-    return not m.any() or s['even'][w][m].mean() < (.03 if p.area/p.minimum_rotated_rectangle.area > .55 else .15) or s['water'][w][m].mean() > .3
+def doubtful(p, s, known):
+    """A piece only the scan knows that is a hedge or a tree, not a building: its surface is nowhere even, and its points lie off the plane of their neighbours. In doubt it stays, and so does what runs along a mapped building: the rest of that roof. (Things on water never get here, see detect.)"""
+    y0, x0 = max(int((s['y1']-p.bounds[3])/R)-1, 0), max(int((p.bounds[0]-s['x0'])/R)-1, 0); n = int(max(p.bounds[2]-p.bounds[0], p.bounds[3]-p.bounds[1])/R)+4; w = np.s_[y0:y0+n, x0:x0+n]; k = s['even'][w].shape; core = p.buffer(-1); core = core if core.area > 3 else p; box = p.area/p.minimum_rotated_rectangle.area
+    m = raster([core], n=n, tr=from_origin(s['x0']+x0*R, s['y1']-y0*R, R, R), dtype='uint8')[:k[0], :k[1]] > 0
+    if m.any() and s['even'][w][m].mean() >= (.03 if box > .55 else .15): return False
+    beside = shapely.union_all(shapely.buffer(known.geometries[known.query(p, 'dwithin', distance=3)], 3))
+    if beside.intersection(p.exterior).length > .15*p.length: return False
+    x, y = s['x'], s['y']; a, b, c, d = core.bounds; k = np.flatnonzero((x > a-s['x0']) & (x < c-s['x0']) & (y > s['y1']-d) & (y < s['y1']-b) & (s['rn'] == 1) & (s['hag'] > 2)); k = k[shapely.contains_xy(core, s['x0']+x[k].astype('f8'), s['y1']-y[k].astype('f8'))]
+    if len(k) < 12: return False
+    P = np.stack([x[k], y[k], s['z'][k]], 1).astype('f8'); Q = P[cKDTree(P[:, :2]).query(P[:, :2], 9)[1]]; Q -= Q.mean(1, keepdims=True)
+    return np.median(np.linalg.eigvalsh(np.einsum('nki,nkj->nij', Q, Q)/6)[:, 0]) > (.1 if box > .8 else .07)**2
 
 def no_overlap(t):
     """Earlier rows win; later ones are cut around them."""
@@ -197,7 +204,13 @@ def cleared(t, box, s):
         if over > .5: more += [row.to_dict() | dict(geometry=q, base=4.7, lid=True) for q in polys(C) if q.area > 25]
         if left: G[b] = left[0]
         else: drop.append(b)
-    a, c = shapely.STRtree(near).query(G, 'intersects'); drop = sorted({*drop, *a[(shapely.length(shapely.intersection(G[a], near[c])) > 5) & (t.source.values[a] == 'scan')]})           # a piece of a road bridge
+    scan = t.source.values == 'scan'; a, c = shapely.STRtree(near).query(G, 'intersects'); drop = {*drop, *a[(shapely.length(shapely.intersection(G[a], near[c])) > 5) & scan[a]]}           # a piece of a road bridge
+    r = read('osm_rail', box); up = shapely.STRtree(r[r.is_bridge.fillna(False).astype(bool) | (pd.to_numeric(r.level, errors='coerce').fillna(0) > 0)].geometry.values)
+    for b in np.unique(up.query(G, 'dwithin', distance=3)[0]):                          # the SkyTrain's guideway is drawn with the bridges: only what stands beside it stays
+        if scan[b]:
+            rest = polys(G[b].difference(shapely.union_all(shapely.buffer(up.geometries[up.query(G[b], 'dwithin', distance=6)], 6))).buffer(-1.75, join_style='mitre').buffer(1.75, join_style='mitre')); G[b] = max(rest, key=lambda q: q.area, default=G[b])
+            if not rest or G[b].area < 40: drop.add(b)
+    drop = sorted(drop)
     if len(i): print('on a street:', len(np.unique(i)), 'dropped', len(drop), 'spanning', sum('lid' in x for x in more), 'further parts', sum('lid' not in x for x in more))
     t = t.assign(lid=False); t['geometry'] = gpd.GeoSeries(list(G), index=t.index, crs=t.crs); t = t.drop(index=t.index[drop])
     return gpd.GeoDataFrame(pd.concat([t, gpd.GeoDataFrame(more, geometry='geometry', crs=t.crs)], ignore_index=True) if more else t, geometry='geometry', crs=t.crs).reset_index(drop=True)
@@ -233,5 +246,5 @@ def footprints(s):
     t = no_overlap(t)
     used = set(); t['bid'] = number(t, used); c = t.geometry.centroid; t['mine'] = (c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)
     t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
-    t = t[np.array([r != 'scan' or not doubtful(g, s) for r, g in zip(t.source, t.geometry)], bool)]
+    known = shapely.STRtree(t.geometry.values[(t.source != 'scan').values]); t = t[np.array([r != 'scan' or not doubtful(g, s, known) for r, g in zip(t.source, t.geometry)], bool)]
     return t[t.mine.astype(bool)].drop(columns='mine').reset_index(drop=True), t.drop(columns='mine')

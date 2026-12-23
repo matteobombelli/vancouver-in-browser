@@ -5,7 +5,7 @@ from scipy.spatial import cKDTree
 from pipeline.common import parts as layer_parts
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, SRC, parse, world
-from pipeline.streets.pack import Ground, Lift, vectors, polygons, parts, drape, pits, area, MAIN, HALF, KERB, U
+from pipeline.streets.pack import LAY, STRIP, over, Ground, Lift, vectors, polygons, parts, drape, pits, area, MAIN, HALF, KERB, U
 from pipeline.streets.ways import of
 from pipeline.furniture.towns import records
 
@@ -21,15 +21,15 @@ REC = np.dtype([('x', '<i4'), ('y', '<i4'), ('z', '<i4'), ('sx', 'i1'), ('sn', '
 REACH = 3.0                                                          # a catch basin this close to a kerb belongs on it
 
 class Surface:
-    """What is drawn: the terrain mesh, and the triangles pipeline.streets lays on it: aprons and the sidewalk with its ramps, grass strip and cycle track."""
+    """What is drawn: the terrain mesh, and the triangles pipeline.streets lays on it: the concrete along the kerb, aprons and the sidewalk with its ramps, grass strip and cycle track."""
     def __init__(s, src, G, W):
-        edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); s.G = G; s.layers = []; lift = Lift(W.low); own = lambda g: area(g.intersection(edge))
+        edge = shapely.box(G.e0, G.n0, G.e0+SRC, G.n0+SRC); s.G = G; s.layers = []; s.strip = W.walk.buffer(STRIP, quad_segs=2).intersection(W.closed); shapely.prepare(s.strip); lift = Lift(W.low); own = lambda g: area(g.intersection(edge))
         walk = [own(g) for g in (W.paved.difference(pits(src, W)), W.boulevard, W.track)]
         for geom, up, tol in [(own(W.apron), .015, .03), *[(g.difference(lift.near), KERB, .05) for g in walk], *[(g.intersection(lift.near), lift, .03) for g in walk]]:    # the later one wins
             T = drape(G, geom, tol)
-            if len(T): p = T.reshape(-1, 2); s.layers.append((T, (G(p)+(up(p) if callable(up) else up)).reshape(-1, 3), shapely.STRtree(shapely.polygons(T))))
+            if len(T): p = T.reshape(-1, 2); s.layers.append((T, over(G, p, up).reshape(-1, 3), shapely.STRtree(shapely.polygons(T))))
     def __call__(s, xy):
-        h = s.G(xy)
+        h = s.G(xy); k = shapely.contains_xy(s.strip, xy[:, 0], xy[:, 1]); h[k] = s.G.land(xy[k])+LAY
         for T, z, tree in s.layers:
             i, k = tree.query(shapely.points(xy), predicate='intersects'); a, b, c = T[k, 0], T[k, 1], T[k, 2]; p = xy[i]
             cross = lambda u, v: u[:, 0]*v[:, 1]-u[:, 1]*v[:, 0]; den = cross(b-a, c-a)

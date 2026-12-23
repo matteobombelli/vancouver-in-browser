@@ -483,7 +483,7 @@ if (vKind.x < .5) {
 #endif
       float see = style == 1 && !gf ? .5 : (style == 2 && !gf ? .7 : 1.);
       vec3 inner = through * see * .06 * (1. - .92 * uDayNight);
-      if (gf && uDayNight < .99) inner += through * vec3(.56, .5, .41) * step(hash(vec3(colId, -1., seed + 3.)), share) * (.85 + .3 * r2) * (1. - uDayNight); // shops keep their lamps on by day
+      if (gf && uDayNight < .99) inner += through * vec3(.56, .5, .41) * (.75 + .25 * hash(vec3(colId, -1., seed + 3.))) * (1. - uDayNight); // every shop and lobby has its lamps on by day, as the real rooms of layers/interiors.ts
       if (uDayNight > .01) {
         float on = litAt(vec2(gf ? colId : (colId + .5) / rooms, rowId), vec2(wx / (B * rooms), wy / H), seed, share, office);
         float warm = hash(vec3(rm, rowId, seed + 47.)), bright = .5 + .7 * hash(vec3(rowId, rm, seed + 53.));

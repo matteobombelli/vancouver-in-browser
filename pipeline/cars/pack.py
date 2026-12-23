@@ -19,7 +19,7 @@ from pipeline.streets.ways import LANE_HALF, of
 from pipeline.ground.paint import C
 from PIL import Image
 from pipeline.furniture.towns import lane_lines, records as with_towns
-from pipeline.cars.bays import bays, lots, share
+from pipeline.cars.bays import DEEP, WIDE, bays, lots, share
 from pipeline.trees.read import standing
 
 KINDS = ['hatchback', 'sedan', 'suv', 'van', 'pickup', 'truck', 'bus', 'motorcycle']
@@ -69,7 +69,7 @@ class Tile:
         finally: streets.across = real
         s.cross = union(seen).intersection(closed)
         infra = load('osm_infrastructure'); s.lots = union(list(lots(load)[0])); s.lot_list = polygons(s.lots)
-        s.lane_lines = lane_lines(load); s.lanes = W.lanes; service = r[r['class'].eq('service')]
+        s.bays = bays(load, U([closed, walk])); s.lane_lines = lane_lines(load); s.lanes = W.lanes; service = r[r['class'].eq('service')]
         f = WORK/f'yards/{src}_ground.parquet'; y = gpd.read_parquet(f) if f.exists() else None; s.drives = [] if y is None else [p for g in y.geometry[y.kind.eq('drive')] for p in polygons(g)]
         s.drive = U([W.service, *s.drives])
         s.hard = U([closed, W.lanes, W.apron, W.drive, W.plaza, s.drive, *lots(load)[0]]).buffer(.05); shapely.prepare(s.hard)      # where a car may stand off the street, as the map has it
@@ -553,10 +553,12 @@ def beside_lane(t, tree, p):
 
 def off_street(t, found, placed):
     """Lots, lanes and driveways: where the scan saw them. In a lane they stand tight against one edge."""
-    tree = shapely.STRtree(t.lane_lines)
+    tree = shapely.STRtree(t.lane_lines); at, nose = t.bays[:2]; near = cKDTree(at) if len(at) else None; n = np.c_[-nose[:, 1], nose[:, 0]]; B = shapely.STRtree(shapely.polygons(np.stack([at+nose*a*DEEP/2+n*b*WIDE/2 for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1))], 1))) if len(at) else None
     for car in sorted(found, key=lambda c: -c['pts']):
         c, d, L, W = car['c'], car['d'], car['L'], car['W']
-        if shapely.contains_xy(t.lots, *c): tries = [('lot', c+s, d) for s in nudges(d)]
+        if shapely.contains_xy(t.lots, *c):                          # between the lines streets.pack paints: the nearest free bay up to 3 m away; else as seen, if that is in nobody's bay
+            i = [i for i in sorted(near.query_ball_point(c, 3.), key=lambda i: np.hypot(*(at[i]-c)))] if near and L < 6.4 else []
+            tries = [('lot', at[i], nose[i] if d@nose[i] >= 0 else -nose[i]) for i in i]+[('lot', c+s, d) for s in nudges(d) if B is None or L >= 6.4 or not len(B.query(footprint(c+s, d, L, W).buffer(-.1), predicate='intersects'))]
         else:
             b = beside_lane(t, tree, c)
             if b and abs(b[2]) < LANE_HALF+.3:
@@ -616,7 +618,7 @@ def driveways(t, placed, returns):
 
 def fill_lots(t, placed, returns):
     """Free bays of open car parks, to the share such a car park usually has; cars the scan saw count."""
-    c, v, lot, tags = bays(t.load, U([t.closed, t.walk]))
+    c, v, lot, tags = t.bays
     if not len(c): return
     k = (np.abs(c-[t.e0+SRC/2, t.n0+SRC/2]) < SRC/2+PAD).all(1); real = shapely.points([o['c'] for o in placed.cars if o['place'] == 'lot']) if placed.cars else np.zeros(0, object); G = lots(t.load)[0]
     for j in np.unique(lot[k]):

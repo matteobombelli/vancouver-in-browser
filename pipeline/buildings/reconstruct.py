@@ -108,7 +108,7 @@ def trimmed(s, g):
 
 def base_of(s, g):
     """The lowest ground around a building (less a twentieth: a pit or a stair well)."""
-    c = shapely.get_coordinates(shapely.segmentize(g.buffer(.8, join_style='mitre').exterior, 1.5)); i = np.clip(((s['y1']-c[:, 1])/R).astype(int), 0, N-1); j = np.clip(((c[:, 0]-s['x0'])/R).astype(int), 0, N-1)
+    c = shapely.get_coordinates(shapely.segmentize(biggest(g.buffer(.8, join_style='mitre')).exterior, 1.5)); i = np.clip(((s['y1']-c[:, 1])/R).astype(int), 0, N-1); j = np.clip(((c[:, 0]-s['x0'])/R).astype(int), 0, N-1)
     return float(np.percentile(s['g'][i, j], 5))
 
 def points(s, geoms):
