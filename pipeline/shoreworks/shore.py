@@ -190,7 +190,7 @@ def walls(G, water, level, under=None):
         steep = nd.median_filter(steep.astype('u1'), 7).astype(bool); lab, n = nd.label(steep)
         top = nd.median_filter(np.maximum(at(G, Q-1.2*N), h1), 7)
         if under: top = np.where(shapely.contains_xy(under[0].buffer(2), Q[:, 0], Q[:, 1]), np.minimum(top, under[1]-.1), top)     # stays under that deck
-        if path is not None and len(under[4]): h, i = cKDTree(under[4][:, :2]).query(Q); top = np.where((h < 4) & (shapely.distance(shapely.points(Q), rim) < .3), under[4][i, 2], top)      # level with the paving
+        if path is not None and not path.is_empty and len(under[4]): h, i = cKDTree(under[4][:, :2]).query(Q); top = np.where((h < 4) & (shapely.distance(shapely.points(Q), rim) < .3), under[4][i, 2], top)      # level with the paving
         for k in range(1, n+1):
             i = np.flatnonzero(lab == k)
             if len(i) < 4: continue
