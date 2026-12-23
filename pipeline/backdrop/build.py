@@ -1,4 +1,4 @@
-"""Far backdrop: one static mesh out to ~30 km. usage: python -m pipeline.backdrop.build (runs fetch first if needed)"""
+"""Far backdrop: one static mesh out to ~30 km, the picture of what covers it (cover.py) and the far trees on it near the region (clumps.py). usage: python -m pipeline.backdrop.build (runs fetch first if needed)"""
 import json, os, struct, numpy as np
 from scipy import ndimage as ndi
 from scipy.spatial import Delaunay
@@ -7,7 +7,9 @@ from shapely import contains_xy, union_all
 from pipeline.common.grid import WORK, OUT, SRC, world, corner, parse
 from pipeline.common.region import region
 from pipeline.common import tiles
+from pipeline.backdrop import clumps, cover
 from pipeline.backdrop.fetch import BOX, R, run as fetch
+TMP = WORK/'tmp/backdrop'
 MAPPED = 600   # the vector map covers the region and this many metres round it
 NAME = f'{BOX[0]}_{BOX[1]}'
 FINE = 8       # heights are written this much taller and scaled back by the node: the file's 16 bits over 61 km would step them by 0.93 m
@@ -92,31 +94,13 @@ def surface(T, z, n):
     i, j = np.mgrid[0:n, 0:n]; q = np.c_[j.ravel(), i.ravel()]; t = T.find_simplex(q); b = np.einsum('ijk,ik->ij', T.transform[t, :2], q-T.transform[t, 2])
     return (z[T.simplices[t]]*np.c_[b, 1-b.sum(1)]).sum(1).reshape(n, n)
 
-def smooth(a, lo, hi):
-    t = np.clip((a-lo)/(hi-lo), 0, 1); return t*t*(3-2*t)
-
-def colours(h, slope, E, N):
-    rng = np.random.default_rng(1)
-    def noise(m):   # value noise, cells of m raster steps, -1..1
-        k = len(h)//m+2; return ndi.map_coordinates(rng.uniform(-1, 1, (k, k)), [(5488000-N)/R/m, (E-BOX[0])/R/m], order=1, mode='nearest')
-    a, b = noise(20), noise(5)
-    mix = lambda c, col, f: c+(np.array(col, float)-c)*f[..., None]
-    c = np.zeros(h.shape+(3,))+(56, 72, 56)                                  # conifer
-    c = mix(c, (76, 88, 66), smooth(a+.6*b, -.1, .9))                        # second-growth patches
-    c = mix(c, (86, 90, 74), smooth(h, 1100, 1400))                          # thinning subalpine
-    urban = smooth(-h-60*a, -300, -140)*smooth(-slope, -.28, -.12)*smooth(E, 478000, 482000)*smooth(-N, -5470000, -5467000)
-    c = mix(c, (114, 110, 100), urban*(.85+.15*b))
-    c = mix(c, (112, 112, 108), smooth(h+80*b, 900, 1250)*smooth(slope, .7, 1.1))   # rock
-    c = mix(c, (205, 210, 216), smooth(h+90*b, 1360, 1520)*smooth(-slope, -1.3, -.7)*.85)   # early snow
-    return np.clip(c*(1+.06*b[..., None]), 0, 255)
-
 def shrink(path):
     """Gives the file's node the scale that undoes FINE."""
     b = path.read_bytes(); k = struct.unpack('<I', b[12:16])[0]; j = json.loads(b[20:20+k]); j['nodes'][0]['scale'] = [1, 1/FINE, 1]
     t = json.dumps(j, separators=(',', ':')).encode(); t += b' '*(-len(t) % 4); path.write_bytes(b[:8]+struct.pack('<II', len(b)-k+len(t), len(t))+b[16:20]+t+b[20+k:])
 
 def run(out=OUT/'backdrop'):
-    h, w, E, N, city = load(); n = len(h); s = spacing(city)
+    h, w, E, N, city = load(); cover.run(out); n = len(h); s = spacing(city)
     # sunk so the detailed tiles hide it, yet clear of the water where our ground allows that; only at the shore of finished tiles does it go under, or it would stick out into their harbour
     built = np.zeros_like(city)
     for t in (OUT/'terrain/0').glob('*.glb'):
@@ -134,17 +118,19 @@ def run(out=OUT/'backdrop'):
         x, y, vz = mesh(); err = np.abs(surface(Delaunay(np.c_[x, y]), vz, n)-z)*(~w & ~city & ~edge)*(ndi.distance_transform_edt(~P) >= 2)
         P |= (err > np.maximum(11, (s-60)*.2+11)) & (err == ndi.maximum_filter(err, 5))
     x, y, vz = mesh(); ve, vn = en(y, x); i, j = y.round().astype(int), x.round().astype(int)
-    F = Delaunay(np.c_[ve, vn]).simplices   # counter-clockwise seen from above
+    T = Delaunay(np.c_[ve, vn]); F = T.simplices   # counter-clockwise seen from above
     g = ndi.gaussian_filter(np.where(w, 0, h), 1.5); gy, gx = np.gradient(g, R); gy = -gy   # d/dnorth
     N3 = np.stack([-gx, np.ones_like(h), gy], -1); N3 /= np.linalg.norm(N3, axis=-1)[..., None]
     nrm = N3[i, j]; nrm[w[i, j]] = (0, 1, 0)
-    col = colours(g, np.hypot(gx, gy), E, N)[i, j]
+    col, town = cover.seen(ve, vn, vz)      # not for the hills themselves: glass mirrors them in this colour (times `hills` in viewer/src/layers-lib/sky/city.ts), and alpha = how much is built up, for the lights at night
     o = np.array(corner(NAME)); pos = np.stack([*world(ve, vn, vz)], -1)-o
-    m = {'POSITION': pos.astype('f4'), 'NORMAL': (nrm*127).round().astype('i1'), 'COLOR_0': np.c_[col, np.full(len(col), 255)].round().astype('u1'), 'indices': F.astype('u4').ravel()}
-    f = WORK/'tmp/backdrop/backdrop.glb'; m['POSITION'][:, 1] *= FINE; q = nrm*[1, 1/FINE, 1]; m['NORMAL'] = (q/np.linalg.norm(q, axis=1)[:, None]*127).round().astype('i1')
+    m = {'POSITION': pos.astype('f4'), 'NORMAL': (nrm*127).round().astype('i1'), 'COLOR_0': (np.c_[col/[.62, .8, .74], town]*255).round().astype('u1'), 'indices': F.astype('u4').ravel()}
+    f = TMP/'backdrop.glb'; m['POSITION'][:, 1] *= FINE; q = nrm*[1, 1/FINE, 1]; m['NORMAL'] = (q/np.linalg.norm(q, axis=1)[:, None]*127).round().astype('i1')
     tiles.glb(f, [m], NAME, extras={'bits': 16}); shrink(f); tiles.compress(f.parent); out.mkdir(exist_ok=True); os.replace(f, out/f.name)
     print(f'{len(vz)} vertices, {len(F)} triangles, {(out/"backdrop.glb").stat().st_size/1e6:.2f} MB')
     check(np.c_[ve, vn, vz], F, h, E, N); g = lowest(E, N, city, h); up = (surface(Delaunay(np.c_[x, y]), vz, n)-g)[city & ~w]; print(f'above the real ground in the region: {(up > 0).mean():.3%} of cells, worst {up.max():.1f} m')
+    def ground(e, n): q = np.c_[e, n]; t = T.find_simplex(q); b = np.einsum('ijk,ik->ij', T.transform[t, :2], q-T.transform[t, 2]); return (vz[F[t]]*np.c_[b, 1-b.sum(1)]).sum(1)
+    clumps.run(ground, out.parent/'trees_far')
 
 def check(V, F, h, E, N):
     for name, e, n0, true in (('Grouse', 494430, 5470360, 1231), ('Seymour', 504000, 5471150, 1449), ('Black', 484150, 5471300, 1217)):

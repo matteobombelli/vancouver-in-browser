@@ -1,4 +1,4 @@
-import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, Matrix3, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
+import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, RedFormat, RepeatWrapping, Texture, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type LayerFactory } from '../core/types'
@@ -22,7 +22,7 @@ function survey(root: Object3D, detailed: (x: number, z: number) => boolean) {
       k.forEach((n, i) => v[i].fromBufferAttribute(P, n).applyMatrix4(o.matrixWorld))
       const [a, b, c] = v, det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
       if (!det) continue
-      const red = k.map(n => C.getX(n) - C.getY(n))
+      const built = k.map(n => C.getW(n)) // pipeline/backdrop/build.py: the share of roofs and paving
       const i0 = Math.max(0, Math.ceil((Math.min(a.x, b.x, c.x) - X0) / CELL - .5)), i1 = Math.min(NX - 1, Math.floor((Math.max(a.x, b.x, c.x) - X0) / CELL - .5))
       const j0 = Math.max(0, Math.ceil((Math.min(a.z, b.z, c.z) - Z0) / CELL - .5)), j1 = Math.min(NZ - 1, Math.floor((Math.max(a.z, b.z, c.z) - Z0) / CELL - .5))
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
@@ -31,9 +31,7 @@ function survey(root: Object3D, detailed: (x: number, z: number) => boolean) {
         if (p < -1e-6 || q < -1e-6 || r < -1e-6) continue
         const y = p * a.y + q * b.y + r * c.y
         height[j * NX + i] = y
-        town[j * NX + i] = +(p * red[0] + q * red[1] + r * red[2] > -.012 && y > 1 && y < 330
-          && Math.hypot((x + 1150) / 850, (z + 4650) / 1250) > 1.05 // Stanley Park
-          && !detailed(x, z))                                       // the detailed city lights itself
+        town[j * NX + i] = +(p * built[0] + q * built[1] + r * built[2] > .28 && y > 1 && !detailed(x, z)) // the detailed city lights itself
       }
     }
   })
@@ -176,50 +174,75 @@ function blocks(root: Object3D, mat: MeshStandardMaterial) {
   const parts: BufferGeometry[] = [], v = new Vector3(), n = new Matrix3(); let verts = 0, idx = 0; root.updateMatrixWorld(true)
   root.traverse(o => {
     if (!(o instanceof Mesh)) return
-    const { position: P, normal: N, color: C } = o.geometry.attributes, I = o.geometry.index!, cells = new Map<string, number[]>(); n.getNormalMatrix(o.matrixWorld)
+    const { position: P, normal: N } = o.geometry.attributes, I = o.geometry.index!, cells = new Map<string, number[]>(); n.getNormalMatrix(o.matrixWorld)
     for (let t = 0; t < I.count; t += 3) { v.fromBufferAttribute(P, I.getX(t)).applyMatrix4(o.matrixWorld); const k = `${Math.floor(v.x / 4000)},${Math.floor(v.z / 4000)}`; let c = cells.get(k); if (!c) cells.set(k, c = []); c.push(I.getX(t), I.getX(t + 1), I.getX(t + 2)) }
     for (const list of cells.values()) {
-      const at = new Map<number, number>(), index = list.map(i => { let j = at.get(i); if (j === undefined) at.set(i, j = at.size); return j }), pos = new Float32Array(at.size * 3), nor = new Int8Array(at.size * 4), col = new Uint8Array(at.size * 4)
-      for (const [i, j] of at) { v.fromBufferAttribute(P, i).applyMatrix4(o.matrixWorld).toArray(pos, j * 3); v.fromBufferAttribute(N, i).applyMatrix3(n).normalize(); nor.set([v.x * 127, v.y * 127, v.z * 127], j * 4); col.set([C.getX(i) * 255 + .5, C.getY(i) * 255 + .5, C.getZ(i) * 255 + .5, 255], j * 4) }
-      parts.push(new BufferGeometry().setIndex(new BufferAttribute(new Uint32Array(index), 1)).setAttribute('position', new BufferAttribute(pos, 3)).setAttribute('normal', new BufferAttribute(nor, 4, true)).setAttribute('color', new BufferAttribute(col, 4, true))); verts += at.size; idx += index.length
+      const at = new Map<number, number>(), index = list.map(i => { let j = at.get(i); if (j === undefined) at.set(i, j = at.size); return j }), pos = new Float32Array(at.size * 3), nor = new Int8Array(at.size * 4)
+      for (const [i, j] of at) { v.fromBufferAttribute(P, i).applyMatrix4(o.matrixWorld).toArray(pos, j * 3); v.fromBufferAttribute(N, i).applyMatrix3(n).normalize(); nor.set([v.x * 127, v.y * 127, v.z * 127], j * 4) }
+      parts.push(new BufferGeometry().setIndex(new BufferAttribute(new Uint32Array(index), 1)).setAttribute('position', new BufferAttribute(pos, 3)).setAttribute('normal', new BufferAttribute(nor, 4, true))); verts += at.size; idx += index.length
     }
   })
   const out = new BatchedMesh(parts.length, verts, idx, mat); out.name = 'backdrop'; out.frustumCulled = out.sortObjects = false; const boxes = parts.map(g => { const id = out.addInstance(out.addGeometry(g)); g.computeBoundingBox(); const { min, max } = g.boundingBox!; return { id, on: true, box: [min.x, min.y, min.z, max.x, max.y, max.z] } }); return { out, boxes }
 }
+const BOX = [461000, 5488000, 61000, 1525] as const // the picture of pipeline/backdrop/cover.py: its west and north edge, metres across, pixels
+const DOTS = 512, DOT = 3, CROWN = 3 // the spots: pixels of their picture, metres a pixel, pixels from one crown (or roof) to the next
+/** Spots of about 9 m, each a crown or a roof. Red = chance, one number for the whole spot; green = its square (so that the filtered picture still tells how much of it is left); blue = height in the crown, 128 on average; alpha = another chance. */
+function spots() {
+  const n = Math.round(DOTS / CROWN), step = DOTS / n, out = new Uint8Array(DOTS * DOTS * 4), near = new Float32Array(DOTS * DOTS).fill(9); let sum = 0
+  for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
+    const x = (a + .15 + .7 * rand(a, b)) * step, y = (b + .15 + .7 * rand(a, b + 500)) * step, u = rand(a, b + 1000), v = rand(a, b + 1500)
+    for (let j = Math.floor(y) - 3; j <= y + 3; j++) for (let i = Math.floor(x) - 3; i <= x + 3; i++) {
+      const p = (j & DOTS - 1) * DOTS + (i & DOTS - 1), dx = Math.abs(i + .5 - x), dy = Math.abs(j + .5 - y), d = Math.max(dx, dy) + .35 * Math.min(dx, dy)
+      if (d < near[p]) { near[p] = d; out.set([u * 255, u * u * 255, 0, v * 255], p * 4) }
+    }
+  }
+  for (const d of near) sum += 1 - .3 * Math.min(d, 2.5); sum /= near.length
+  near.forEach((d, p) => { out[p * 4 + 2] = 128 * (1 - .3 * Math.min(d, 2.5)) / sum })
+  const t = new DataTexture(out, DOTS, DOTS); t.wrapS = t.wrapT = RepeatWrapping; t.magFilter = LinearFilter; t.minFilter = LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true; return t
+}
 /** The far mountains and suburbs: one static mesh, loaded whole. Built by pipeline/backdrop. */
 const make: LayerFactory = ctx => {
-  const mat = new MeshStandardMaterial({ roughness: 1, vertexColors: true })
-  // COLOR_0 holds sRGB bytes. Low flat land is one "built-up" colour there (redder than it is green): break it
-  // into streets-and-gardens here, and deepen the forest. Noise fades to its average before it gets smaller than a pixel.
+  const mat = new MeshStandardMaterial({ roughness: 1 }), blank = new DataTexture(new Uint8Array([90]), 1, 1, RedFormat); blank.needsUpdate = true
+  const cover = [0, 1, 2].map(() => ({ value: blank as Texture })), lots = { value: spots() as Texture }
+  fetch('/tiles/backdrop/cover.webp').then(r => r.blob()).then(b => Promise.all(cover.map(async (u, k) => {
+    const t = new Texture(await createImageBitmap(b, 0, k * BOX[3], BOX[3], BOX[3], { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+    t.format = RedFormat; t.flipY = false; t.wrapS = t.wrapT = ClampToEdgeWrapping; t.minFilter = LinearMipmapLinearFilter; t.anisotropy = 4; t.needsUpdate = true; u.value = t
+  }))).catch(err => console.error('backdrop cover failed', err))
+  // The colours are measured: what our own trees, lawns and roofs add up to from 2 to 6 km away.
+  // What stands on each spot is drawn by lot from the shares of conifers, broadleaf trees and shrubs, roofs and paving in the picture; the rest is grass, higher up rock and snow.
+  // Where the spots get smaller than a pixel they give way to the average of the same colours, so nothing shimmers and the brightness stays.
   mat.onBeforeCompile = s => {
+    Object.assign(s.uniforms, { uFir: cover[0], uLeaf: cover[1], uBuilt: cover[2], uDots: lots, uDayLow: day.u.uDayLow, uDayTop: day.u.uDayTop })
     s.vertexShader = 'varying vec3 vAt;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = (modelMatrix * vec4(transformed, 1.)).xyz;')
-    s.fragmentShader = `varying vec3 vAt;
+    s.fragmentShader = `varying vec3 vAt; uniform sampler2D uFir, uLeaf, uBuilt, uDots; uniform vec3 uDayLow, uDayTop; float gTree = 0., gWet = 0.;
 float hash(vec2 p) { uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * (1. / 4294967295.); }
 float noise(float size, float px) { vec2 p = mat2(.8, .6, -.6, .8) * vAt.xz / size, i = floor(p), f = fract(p); f *= f * (3. - 2. * f);
   float n = mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y);
   return mix(n - .5, 0., smoothstep(.3, .9, px / size)); }
-` + s.fragmentShader.replace('#include <color_fragment>', `
-      float px = length(fwidth(vAt.xz)), fine = noise(34., px), mid = noise(140., px), wide = noise(620., px);
-      vec3 raw = pow(vColor.rgb, vec3(2.2));
-      float town = smoothstep(-.045, .012, vColor.r - vColor.g) * (1. - smoothstep(250., 450., vAt.y));
-      // Stanley Park has the built-up colour in the data (low and flat), but it is forest
-      float park = 1. - smoothstep(.9, 1.1, length((vAt.xz - vec2(-1150., -4650.)) / vec2(850., 1250.)));
-      town *= 1. - park; raw = mix(raw, vec3(.040, .065, .040), park);
-      // a street grid of blocks, each a little different: mostly trees and grey roofs, a few pale flat ones
-      vec2 cell = vAt.xz / vec2(190., 95.) + vec2(.35 * wide, 0.);
-      float one = mix(hash(floor(cell)) - .5, 0., smoothstep(.25, .8, px / 95.));
-      vec2 street = smoothstep(.0, .09, .5 - abs(fract(cell) - .5));
-      float road = (1. - street.x * street.y) * (1. - smoothstep(6., 30., px));
-      vec3 built = mix(vec3(.038, .082, .046), vec3(.098, .132, .112), clamp(.5 + .7 * one + .5 * mid + .5 * fine + .4 * wide, 0., 1.));
-      // roofs: rectangles of about one large lot, more of them in the busier blocks
-      vec2 lot = vAt.xz / vec2(38., 24.);
-      float roof = mix(step(.80 - .3 * mid, hash(floor(lot))), .2 + .3 * mid, smoothstep(.25, .8, px / 24.));
-      built = mix(built, vec3(.22, .235, .225), .75 * roof);
-      built = mix(built, vec3(.12, .135, .13), .45 * road);
-      vec3 wood = raw * vec3(.62, .80, .74) * (1. + .5 * fine + .45 * mid + .3 * wide);
-      // high rock and snow keep their own colour
-      wood = mix(wood, raw, smoothstep(.09, .15, raw.g));
-      diffuseColor.rgb *= mix(wood, built, town);`)
+` + s.fragmentShader.replace('#include <color_fragment>', `{
+  float px = length(fwidth(vAt.xz)), mid = noise(140., px), wide = noise(620., px); vec2 at = (vAt.xz - vec2(${BOX[0] - ORIGIN.e}., ${ORIGIN.n - BOX[1]}.)) / ${BOX[2]}.;
+  vec3 is = vec3(texture2D(uFir, at).r, texture2D(uLeaf, at).r, texture2D(uBuilt, at).r); float all = is.x + is.y + is.z; is /= max(all, 1.); gWet = smoothstep(1.3, 2., all); float river = 1. - smoothstep(2.45, 2.85, all);
+  // trees stand up: the flatter one looks at the land, the more of what lies between them they hide
+  float into = clamp(dot(normalize(vNormal), normalize(vViewPosition)), .05, 1.), flat_ = sqrt(1. - into * into) / into, open = 1. - is.x - is.y, seen = pow(max(open, 0.), 1. + .2 * flat_), more = (1. - seen) / max(1. - open, .001);
+  is = vec3(is.xy * more, is.z / max(open, .001) * seen);
+  vec4 spot = texture2D(uDots, vAt.xz / ${DOTS * DOT}.); float sharp = clamp((spot.g - spot.r * spot.r) * 13. - .08, 0., 1.);
+  #define SHARE(t) mix(t, clamp(((t) * 1.2 - spot.r) / .2, 0., 1.), sharp)
+  float a = SHARE(is.z), b = SHARE(1. - is.x - is.y), c = SHARE(1. - is.x), rest = max(b - a, 0.), leaf = max(c - b, 0.), fir = 1. - max(c, b);
+  float tone = spot.a - .5, crown = spot.b * 2.; gTree = .3 * (leaf + fir) + .15 * a;
+  float up = vAt.y + 160. * wide + 60. * mid, bare = smoothstep(750., 1100., up), snow = smoothstep(1250., 1500., up) * .8;
+  vec3 grass = mix(mix(vec3(.124, .172, .063), vec3(.17, .152, .088), smoothstep(.0, .25, wide + .4 * mid)), mix(vec3(.15, .15, .14), vec3(.62, .66, .72), snow), bare);
+  vec3 col = fir * vec3(.016, .03, .0137) * (1. + .5 * tone) * crown + leaf * vec3(.05, .071, .036) * (1. + .7 * tone) * crown + rest * grass * (1. + .25 * mid) + a * vec3(.196, .2, .164) * (1. + 1.8 * tone);
+  diffuseColor.rgb = mix(col * (1. + .25 * mid + .15 * wide), mix(vec3(.012, .03, .04), vec3(.044, .078, .062), river), gWet);
+}`)
+      // no gloss: it would make the dark woods twice as bright as ours, whose leaves have none either
+      .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
+void dullSun(const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight r) { r.directDiffuse += l.color * m.diffuseContribution * RECIPROCAL_PI * saturate(dot(n, l.direction)); }
+#undef RE_Direct
+#define RE_Direct dullSun
+#undef RE_IndirectSpecular`)
+      // one sees the sides of the crowns, not the ground they stand on: in the sun when it is behind us, in the shade against it
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, normalize(vViewPosition), gTree)); normal = normalize(mix(normal, (viewMatrix * vec4(0., 1., 0., 0.)).xyz, gWet));')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gWet * mix(uDayTop, uDayLow, .6) * (.03 + .8 * pow(1. - clamp(normalize(cameraPosition - vAt).y, 0., 1.), 4.));')
   }
   let busy = true, look = () => {}, night: (Points<BufferGeometry, ShaderMaterial> | Mesh<InstancedBufferGeometry, ShaderMaterial>)[] = []
   new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/tiles/backdrop/backdrop.glb').then(g => {

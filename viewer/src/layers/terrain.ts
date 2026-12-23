@@ -48,7 +48,7 @@ const make: LayerFactory = ctx => {
   // one material per tile: its picture covers the tile exactly, north up (image row 0 = north = smallest z)
   const loaded = new Map<string, Tile>()
   const ground = (mesh: Mesh, uri: string) => {
-    const [, lod, e, n] = uri.match(/([0-3])\/(\d+)_(\d+)\.glb/)!, size = SIZE[+lod], key = `${lod}/${e}_${n}`; loaded.set(key, { mesh }); loadBearings(+e, +n)
+    const [, lod, e, n] = uri.match(/([0-3])\/(\d+)_(\d+)\.glb/)!, size = SIZE[+lod], key = `${lod}/${e}_${n}`; loaded.set(key, { mesh }); if (+lod < 3) loadBearings(+e, +n)
     const map = { value: blank as Texture }, box = { value: new Vector3(+e - ORIGIN.e, ORIGIN.n - +n - size, size) }
     const m = new MeshStandardMaterial({ color: new Color(0xffffff), roughness: 1 })
     m.onBeforeCompile = s => {
@@ -56,7 +56,7 @@ const make: LayerFactory = ctx => {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGround, vUp; varying vec2 vWall; attribute vec4 _wall;')
         .replace('#include <project_vertex>', '#include <project_vertex>\nvGround = (modelMatrix * vec4(transformed, 1.)).xyz; vUp = normalize(mat3(modelMatrix) * normal); vWall = _wall.xy;')
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-uniform sampler2D uGround; uniform vec3 uBox; varying vec3 vGround;
+uniform sampler2D uGround; uniform vec3 uBox; varying vec3 vGround; float gBare = 0.;
 ${GROUND}
 ${CLASSES}
 ${SLOPES}`)
@@ -67,8 +67,11 @@ ${SLOPES}`)
   gNear = 1. - smoothstep(35., 80., length(vViewPosition));       // past this the picture alone: what is left of the detail averages to it
   if (kind > 0) c = gWall(kind, vWall.y * .02 - .6, dx, dy);
   else { c = gGround(c); if (vUp.y < .84) c = gSteep(c, dx, dy); float s = vWall.y / 255.; c *= 1. - .5 * s * s; }
+  // where the clumps of trees end (CLUMP_END of layers-lib/trees/material.ts) the trees painted into the picture stand for them: as dark as they were, the greener the more, and as dull
+  gBare = smoothstep(6500., 8000., length(vViewPosition)); if (gBare > 0.) c *= mix(vec3(1), mix(vec3(1., .96, 1.2), vec3(.42, .41, .48), smoothstep(.95, .58, c.r / max(c.g, .001))), gBare);
   diffuseColor.rgb *= c;
 }`)
+        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= 1. - gBare; material.specularColorBlended *= 1. - gBare; material.specularF90 *= 1. - gBare;')
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= gRough;')
         .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal - mat3(viewMatrix) * (vec3(gSlope.x, 0., gSlope.y) + gBump));')
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>

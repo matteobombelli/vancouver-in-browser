@@ -9,6 +9,7 @@ from pipeline.trees.read import REC, SCALE, H, RAD
 from pipeline.trees.kinds import conifer
 from scipy.ndimage import map_coordinates
 CELL, Q, BLOCK = 24, 6, 6000           # a clump's place is stored in 6 m steps
+OUTSIDE = WORK/'D8/clumps'              # one file a tile outside the region: its u32, its records
 FAR = np.dtype([('x', 'u1'), ('z', 'u1'), ('y', 'u1'), ('what', 'u1')])   # what: conifer << 7 | (radius-2)/1.5 << 4 | height/4-1
 byte = lambda a, hi=255: np.clip(np.round(a), 0, hi).astype(int)
 
@@ -24,7 +25,9 @@ def pack(rec, src, ground, alone=False):
     rec['y'] = byte((y-base*10)/step); return len(rec) | alone << 15 | base << 16 | step-1 << 24, rec
 
 def clumps(src):
-    f = OUT/'trees'/f'{src}.bin'; r = np.fromfile(f, REC) if f.exists() else np.zeros(0, REC)
+    f, out = OUT/'trees'/f'{src}.bin', OUTSIDE/f'{src}.bin'
+    if not f.exists() and out.exists(): b = out.read_bytes(); return int.from_bytes(b[:4], 'little'), np.frombuffer(b, FAR, offset=4)
+    r = np.fromfile(f, REC) if f.exists() else np.zeros(0, REC)
     r = r[r['height']*H > 4.5]; x, z = r['x']*SCALE, r['z']*SCALE; rad = r['radius']*RAD; h = r['height']*H; w = rad*rad
     key, at = np.unique((x//CELL).astype(int)*1000+(z//CELL).astype(int), return_inverse=True); W = np.bincount(at, w); mean = lambda a: np.bincount(at, a*w)/W
     rec = np.zeros(len(key), FAR)
@@ -49,5 +52,5 @@ def block(name, out=OUT/'trees_far'):
 of = lambda src: '_'.join(str(v//BLOCK*BLOCK) for v in parse(src))
 
 if __name__ == '__main__':
-    names = sorted({of(s) for s in sys.argv[1:] or [p.stem for p in (OUT/'trees').glob('*_*.bin')]}); n = [block(b) for b in names]
+    names = sorted({of(s) for s in sys.argv[1:] or [p.stem for d in (OUT/'trees', OUTSIDE) for p in d.glob('*_*.bin')]}); n = [block(b) for b in names]
     print(len(names), 'blocks', sum(n), 'clumps', sum(n)*4//1024, 'KB')
