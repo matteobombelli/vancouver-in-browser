@@ -28,8 +28,8 @@ const make: LayerFactory = ctx => {
   const casts = [light, wide].map((l, i) => { l.castShadow = true; l.shadow.autoUpdate = false; l.shadow.mapSize.setScalar(SHADOWS[i].map); return { ...SHADOWS[i], l, width: 0, done: new Vector3(1e9, 0, 0), drawn: new Vector3(), since: 1, stale: true } })
 
   // what glass and water reflect: the same sky with a ground half, baked again when the light has changed
-  const bakeDome = skyDome(clouds), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome)
-  const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube)
+  const bakeDome = skyDome(clouds), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome); bakeDome.layers.enable(1)
+  const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube); skyCamera.layers.set(1) // the dome alone: the city of the mirrors stands in the same scene
   day.u.uDaySky.value = skyCube.texture
   // what mirrors see (day.u.uDayCity): the sky alone at first, then the city around the camera (layers-lib/sky/city.ts)
   const city = cityMirror(ctx, bake, light, hemi), cityCamera = new CubeCamera(1, 100, cityCube)

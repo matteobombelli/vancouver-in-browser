@@ -474,7 +474,7 @@ def home(W, d, r, q, w, t, num, g, top, wall, rng):
     style = int(rng.integers(3)); porch = int(rng.integers(3)) if top-bottom > 2.75 else 2
     mask = (1 << (style+1)) | (1 << 4) | (1 << 5) | (1 << (6+porch) if porch < 2 else 0)
     t.add(DOOR, 'door', q, bottom, 0, w, h, 0, DOORCOL[rng.integers(len(DOORCOL))], u=mask, v=int(rng.random() < .8))
-    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0xb4afa4, STEEL, 0x6f5a45, 0x6f5a45][int(rng.integers(2 if stucco(W.look.get(r.bid, 0), face_seed(r, q)) else 5))], v=1 << (n-1))   # stucco houses have concrete stepss have concrete ones, siding also wood or grey paint
+    if n: t.add(STEPS, 'steps', q, foot, 0, w+.35, bottom-foot, depth, [0x8d8a83, 0xb4afa4, STEEL, 0x6f5a45, 0x6f5a45][int(rng.integers(2 if stucco(W.look.get(r.bid, 0), face_seed(r, q)) else 5))], v=1 << (n-1))   # stucco houses have concrete steps, siding also wood or grey paint
     if num:                                            # on the wall beside the door, else above it, never on a window; else on the riser of a step, or small on the door itself
         nh, ink = .2, BLACK if lum(wall) > 120 else WHITE; half = nh*atlas.DIGIT*len(str(num))/2; glass = panes(r, q)
         def bare(at, z): return any(a+half+.05 <= at <= b-half-.05 for a, b in r.open) and not any(a < at+half+.16 and b > at-half-.16 and lo < z+nh/2+.2 and hi > z-nh/2-.18 for a, b, lo, hi in glass)   # 13 cm of painted surround, a sill below

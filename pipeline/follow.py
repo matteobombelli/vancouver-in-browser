@@ -16,11 +16,11 @@ NEEDS = {'airport.field': [], 'buildings.build': [], 'streets.ways': ['buildings
 # never common.cuts: its false finds on steep streets were taken out of data/work/dtm/cuts.npy by hand and would come back
 BEFORE = ['furniture.towns', 'names.towns', 'airport.planes', 'airport.models', 'viewer/tools/triangles.mjs', 'places.build']      # triangles: trees, furniture and cars read the landmarks as such; made here, or several jobs would write them at once
 AFTER = ['trees.far', 'terrain.far', 'landmarks/writeall.py', 'viewer/tools/far.mjs', 'backdrop.build', 'places.build']      # the landmarks take their foot heights from the finished ground; every layer's own pack joins its tileset
-HEAVY = {'trees.pack': 3, 'cars.pack': 3, 'ground.paint': 2, 'grass.pack': 3, 'buildings.build': 3}     # at most so many of a kind at once (memory: buildings.build takes 2.5 GB on a dense tile)
+HEAVY = {'trees.pack': 3, 'cars.pack': 2, 'ground.paint': 2, 'grass.pack': 3, 'buildings.build': 3}     # at most so many of a kind at once (memory: buildings.build takes 2.5 GB on a dense tile, cars.pack 3.8)
 FREE, LOAD, LEAST = 25, 16, 3                                        # per cent of the memory; the load of the last minute, and the jobs that run whatever it is (some steps have several threads)
 # seconds on a dense tile, to tell long chains from short ones; steps left out take a few seconds
-COST = {'buildings.build': 150, 'buildings.pack': 20, 'cars.pack': 80, 'streets.ways': 55, 'retaining.level': 36, 'airport.field': 30, 'ground.paint': 30, 'furniture.pack': 25, 'bridges.pack': 24, 'streets.pack': 24, 'rooftops.pack': 22, 'yards.pack': 22, 'ground.pack': 17,
-        'streets.level': 14, 'balconies.pack': 13, 'covers.pack': 13, 'shops.pack': 13, 'trees.pack': 11}
+COST = {'buildings.build': 150, 'cars.pack': 80, 'yards.pack': 72, 'streets.ways': 55, 'ground.paint': 52, 'retaining.level': 38, 'rooftops.pack': 31, 'airport.field': 30, 'ground.pack': 27, 'furniture.pack': 26, 'bridges.pack': 24, 'streets.pack': 24,
+        'buildings.pack': 20, 'balconies.pack': 19, 'shops.pack': 17, 'terrain.pack': 17, 'trees.pack': 16, 'streets.level': 14, 'covers.pack': 13, 'shoreworks.pack': 12, 'grass.pack': 8}
 ok = lambda step, s: LOG/step/f'{s}.ok'
 around = lambda s: [f'{parse(s)[0]+i*SRC}_{parse(s)[1]+j*SRC}' for i in (-1, 0, 1) for j in (-1, 0, 1)]
 

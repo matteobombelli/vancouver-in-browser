@@ -1,3 +1,4 @@
+import './core/unzip' // first: every request of the layers goes through it
 import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
 import type { Ctx, Layer, LayerFactory } from './core/types'
 import { toWorld } from './core/types'

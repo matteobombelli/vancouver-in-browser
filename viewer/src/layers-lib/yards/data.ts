@@ -91,9 +91,9 @@ export function reader(h: Index) {
         const n = Math.max(1, Math.round(L / 1.15)), m = Math.max(1, Math.round(L / 2.3)), reach = reachOf(Math.max(high, w) * 1.4 + .3) // the solid middle in longer pieces than the cards
         for (let i = 0; i < m; i++) B.lump.add(reach, x + dx * i / m, y + dy * i / m, z + dz * i / m, high, dx / m, dy / m, dz / m, w, v, seed / 256, (i === 0 && look & 64 ? 1 : 0) + (i === m - 1 && look & 128 ? 2 : 0), reach)
         for (let i = 0; i < n; i++) B.leaf.add(Math.min(reach, 110), x + dx * (i + .5) / n, y + dy * (i + .5) / n, z + dz * (i + .5) / n, high, dx / n, dy / n, dz / n, w, 32 + v, rnd(seed, i), Math.min(reach, 110), 0)
-      } else if (slabs.has(kind)) {
+      } else if (slabs.has(kind)) { // h: 128 = level, more = higher on the right of its run; the block's own x points to the left
         const bed = kind === 'bed', deep = kind === 'step' ? .42 : bed ? .14 : .3, mat = bed ? 7 + (look & 1) : v, c3 = PAVE[mat], f = .88 + .2 * rnd(seed, 5), reach = kind === 'step' ? 200 : Math.max(130, reachOf(Math.max(L, w) * .55))
-        B.block.add(reach, x + dx / 2, y - deep + dy / 2, z + dz / 2, yaw, w, deep, L + (kind === 'step' ? .03 : .004), dy, c3[0] * f, c3[1] * f, c3[2] * f, mat + seed / 256, (hb - 128) / 200, bed ? -.1 : 0, 1, reach); if (bed) grow(look, seed, x, y, z, dx, dy, dz, w)
+        B.block.add(reach, x + dx / 2, y - deep + dy / 2, z + dz / 2, yaw, w, deep, L + (kind === 'step' ? .03 : .004), dy, c3[0] * f, c3[1] * f, c3[2] * f, mat + seed / 256, (128 - hb) / 200, bed ? -.1 : 0, 1, reach); if (bed) grow(look, seed, x, y, z, dx, dy, dz, w)
       } else if (kind === 'wall') { // a low garden wall with a coping
         const c3 = [[.33, .3, .27], [.24, .1, .07], [.42, .4, .37]][v % 3], mat = [STONE, 3, 0][v % 3] + seed / 256, reach = REACH, f = .85 + .3 * rnd(seed, 6)
         B.block.add(reach, x + dx / 2, y - .3 + dy / 2, z + dz / 2, yaw, w, high + .3, L + .004, dy, c3[0] * f, c3[1] * f, c3[2] * f, mat, 0, 0, 0, reach); B.block.add(150, x + dx / 2, y + high + dy / 2, z + dz / 2, yaw, w + .07, .06, L + .03, dy, .44, .42, .385, seed / 256, 0, 0, 0, 150)

@@ -197,9 +197,10 @@ def vectors(src, margin=60):
     r = load('osm_roads'); r = r[(pd.to_numeric(r.level, errors='coerce').fillna(0) == 0) & ~flag(r, 'is_tunnel') & ~flag(r, 'is_bridge') & ~flag(r, 'is_indoor') & (r.length > .05)].copy()
     r = r[~r['class'].eq('unknown').to_numpy() | unmapped(r, load)].copy(); r.loc[r['class'].eq('unknown'), 'class'] = 'service'
     r = more(r, load); r.geometry = [curve(g) for g in r.geometry]; r = classify(r, load)
-    if (WORK/'vec/ubc_hard.parquet').exists():       # a street of the map that UBC has as a court for people on foot
-        u = load('ubc_hard'); court = minus(U(u.geometry[u.kind.eq('Pedestrian')].values), U(u.geometry[u.kind.isin(['Road', 'Driveway'])].values)); k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, court) > .6); r.loc[k, ['class', 'kind']] = 'pedestrian', 'plaza'; r.loc[k, 'half'] = 2.          # the class too: centre_lines() goes by it
-        k = r.kind.eq('street').to_numpy() & (share(r.geometry.values, U(u.geometry[u.kind.eq('Parking')].values)) > .6); r.loc[k, ['class', 'kind']] = 'service', 'service'; r.loc[k, 'half'] = 3.          # and one that runs over a parking lot
+    if (WORK/'vec/ubc_hard.parquet').exists():       # a dead end of the map that lies on what UBC has surveyed as a parking lot is the way through that lot, not a street with kerbs
+        u = load('ubc_hard'); cars = r.geometry[r['class'].isin([*HALF, 'service'])].values; end = lambda g, i: (shapely.distance(cars, shapely.get_point(g, i)) < .5).sum() < 2
+        for i in np.flatnonzero(r.kind.eq('street').to_numpy() & (share(r.geometry.values, U(u.geometry[u.kind.eq('Parking')].values)) > .6)):
+            if end(r.geometry.iloc[i], 0) or end(r.geometry.iloc[i], -1): r.loc[r.index[i], ['class', 'kind', 'half']] = 'service', 'service', 3.          # the class too: centre_lines() goes by it
     return load, r
 
 def parcels(load):

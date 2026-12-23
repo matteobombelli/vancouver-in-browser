@@ -18,18 +18,18 @@ SIZE = dict(cafe=(11, 13), restaurant=(13, 16), noodle=(10, 14), fastfood=(11, 1
 NAMED = [(k, re.compile(p, re.I)) for k, p in [
     ('goods', r'\bgifts?\b|souvenir|cigar|miniso|\bdollar'), ('shoes', r'\bshoes?\b'),
     ('supermarket', r'\biga\b|safeway|save.on|whole foods|no frills|superstore|costco|t ?& ?t super|supermarket|stong|choices market|nesters|real canadian|h.?mart|urban fare|fresh ?st'),
-    ('liquor', r'liquor|\bwines?\b|beer (and|&)|brewery store|spirits'), ('cannabis', r'cannabis|dispensar|\bvape|smoke shop|\bcannt|\bweed'),
+    ('liquor', r'liquor|\bwines?\b|beer (and|&)|brewery store|spirits'), ('cannabis', r'cannabis|dispensar|\bvape|smoke shop|\bcannt|\bweed|\bcanna\b|canapa|value buds|vapor|smoke city|\bbong'),
     ('noodle', r'pho\b|phở|ramen|noodle|sushi|izakaya|wok\b|szechuan|sichuan|dumpling|dim sum|wonton|hot ?pot|udon|bbq house|congee'),
     ('cafe', r'bubble|boba|\btea\b|gelat|ice cream|creamery|juice|coffee|espresso|caf[eé]\b|starbucks|tim horton|blenz'),
     ('fastfood', r'mcdonald|subway|a&w|burger|pizza|slice|donair|shawarma|falafel|falafal|taco|kfc|wendy|popeyes|dairy queen|five guys|japadog|quesada|freshii|chicken|sandwich|poke\b|hot dog|fries'),
     ('barber', r'barber'), ('salon', r'hair|nails?\b|salon|beauty|lash|\bbrows?\b|\bspa\b|wax|aesthet|tattoo'), ('florist', r'flor(al|ist|a\b)|flower|garden|plant shop|bouquet'),
-    ('books', r'books?\b|bookstore|comics?|records\b|vinyl'), ('shoes', r'shoe|footwear|sneaker|boots?\b|adidas|nike|foot locker|softmoc|fluevog|new balance'),
+    ('books', r'books?\b|bookstore|\bindigo\b(?! pharm)|chapters|comics?|records\b|vinyl'), ('shoes', r'shoe|footwear|sneaker|boots?\b|adidas|nike|foot locker|softmoc|fluevog|new balance'),
     ('optician', r'optic|eyewear|eye ?care|glasses|vision|clearly|jewel|watch|gold\b|diamond|birks|tiffany|cartier'), ('electronics', r'telus|rogers|\bbell\b|\bfido\b|freedom mobile|mobile|wireless|phone|computer|electronic|best buy|apple store|camera|audio|the source|digital|koodo|virgin plus|gadget'),
-    ('hardware', r'hardware|home depot|rona\b|paint|lumber|tools?\b|plumb|electric(al)? supply|lighting|lock ?smith|locks\b'), ('laundry', r'laundr|dry ?clean|cleaners|tailor|alteration'),
+    ('hardware', r'hardware|home depot|rona\b|paint|lumber|tools?\b|plumb|electric(al)? supply|lighting|lock ?smith|locks\b|benjamin moore|sherwin|\bhilti|flooring|\btiles?\b'), ('laundry', r'laundr|dry ?clean|cleaners|tailor|alteration'),
     ('gym', r'fitness|gym\b|yoga|pilates|crossfit|martial|jiu|tae ?kwon|karate|\bmma\b|boxing|spin\b|f45|workout|athletic|dance|barre'), ('gallery', r'galler|fine art|studio art|art ?(box|works)'),
-    ('pets', r'\bpets?\b|\bdog|\bcat\b|groom|veterin|animal'), ('travel', r'travel|tours\b|insurance|realty|real estate|currency|exchange|immigration|\btax\b|postal|ups store|print|copy|canada post'),
-    ('library', r'library|reading room'), ('pharmacy', r'pharm|drug|shoppers|rexall'), ('bank', r'\bbank|\bcredit union|vancity|\btd\b|\brbc\b|cibc|scotia|\bbmo\b|hsbc|coast capital|money ?mart'),
-    ('clothes', r'cloth|fashion|boutique|apparel|denim|lululemon|aritzia|wear\b|thrift|vintage|old navy|\bgap\b|zara|roots|bridal|tailor'), ('bakery', r'bak(ery|e|eshop)|boulang|patisser|bread|donut|bagel|cake|cookie|chocola'),
+    ('pets', r'\bpets?\b|petsmart|bosley|tisol|\bdog|\bcat\b|groom|veterin|animal'), ('travel', r'travel|flight centre|tours\b|insurance|realty|real estate|currency|exchange|immigration|\btax\b|postal|ups store|print|copy|canada post'),
+    ('library', r'library|reading room'), ('pharmacy', r'pharm|drug|shoppers|rexall|vitasave|vitamin|nutrition'), ('bank', r'\bbank|\bcredit union|vancity|\btd\b|\brbc\b|cibc|scotia|\bbmo\b|hsbc|coast capital|money ?mart'),
+    ('clothes', r'cloth|fashion|boutique|apparel|denim|lululemon|aritzia|wear\b|thrift|vintage|old navy|\bgap\b|zara|roots|bridal|tailor|\bh ?& ?m\b|uniqlo|winners|marshalls|nordstrom|simons\b|holt renfrew|hudson.?s bay|sport ?chek|helly hansen|fjallraven|arc.?teryx|patagonia|mountain equipment|running room|value village|salvation army|team store'), ('bakery', r'bak(ery|e|eshop)|boulang|patisser|bread|donut|bagel|cake|cookie|chocola'),
     ('grocery', r'grocer|market|convenience|7-eleven|circle k|produce|\bmeats?\b|seafood|fish\b|deli\b|general store|corner store|mini ?mart'), ('clinic', r'dental|dentist|clinic|medical|physio|chiro|massage|wellness|health|therap')]]
 TRADE = dict(restaurant='restaurant', cafe='cafe', bar='bar', bakery='bakery', grocery='grocery', pharmacy='pharmacy', health='clinic', beauty='salon', bank='bank', clothing='clothes', sport='gym', office='office', services='office',
              auto='garage', culture='gallery', public='hall', school='hall', worship='worship', hotel='hotel', industry='office', vacant='vacant', apartment='flats', other='goods')
@@ -132,11 +132,11 @@ def lobby(b, titles, shops):
 
 def outlines(src):
     """The ground each building takes up as it is drawn: what lies under its roofs. The footprint can be larger (a porch, a notch that the simplified walls left out), and a room there would stand in the street. -> {bid: polygon}"""
-    foot = footprints(src); poly = {}
+    foot = footprints(src); poly = {}; area = lambda g: shapely.make_valid(g).buffer(0)
     for b, g in zip(foot.bid, foot.geometry): poly[b] = g if b not in poly else poly[b].union(g)
     for b in pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')):
         roof = [shapely.polygons(p[:, :2][np.asarray(t).reshape(-1, 3)]) for w, p, t, n in b['lod']['2.2'] if not w and n[2] > .05]
-        if roof and b['bid'] in poly: g = np.concatenate(roof); poly[b['bid']] = shapely.unary_union(g[shapely.area(g) > 1e-4]).buffer(.2, join_style='mitre').buffer(-.2, join_style='mitre').intersection(poly[b['bid']].buffer(.1))   # hairline gaps between two roofs are no walls
+        if roof and b['bid'] in poly: g = np.concatenate(roof); g = shapely.union_all(g[shapely.area(g) > 1e-4], grid_size=.001).buffer(.2, join_style='mitre').buffer(-.2, join_style='mitre'); poly[b['bid']] = shapely.intersection(area(g), area(poly[b['bid']]).buffer(.1), grid_size=.001)   # hairline gaps between two roofs are no walls; on a millimetre grid, or some shapes cannot be cut
     return poly
 
 def run(src):
@@ -196,7 +196,7 @@ def run(src):
         else: why['no way in'] = why.get('no way in', 0)+1; left.append((c['rank'], c['name'], c['kind'], 'no way in', c['b']-c['a'], r['b']-r['a'], False, *(r['o']+r['u']*c['q']))); continue
         if len(ks): ks = ks[(w['head'][ks] > floor+1.2) & (w['sill'][ks] < floor+2.4)]
         if len(ks): ks = np.arange(ks.min(), ks.max()+1)
-        if len(ks) and c['kind'] == 'house' and w['head'][ks].max()-floor > min(3.6, face['top']-floor-.1): ks = ks[:0]           # windows of the floor above the hall stay painted
+        if len(ks) and c['kind'] == 'house' and (w['head'][ks].max()-floor > min(3.6, face['top']-floor-.1) or w['sill'][ks].min() < floor-.1): ks = ks[:0]   # windows of the floor above the hall, or half a floor below it on a slope, stay painted
         if not len(ks) and not d: continue
         top = face['top']; H = (float(np.median(w['top'][ks]))-.35 if len(ks) else min(top-.3, floor+3.2))-floor
         if len(ks): H = max(H, float(w['head'][ks].max())-floor+.06)
