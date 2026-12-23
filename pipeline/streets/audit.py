@@ -112,6 +112,7 @@ def main(names, jobs=2):
     global NET
     t = time.time(); NET = network()
     if not names: from pipeline.common.region import region; names = [s for s in region() if (WORK/'ways'/f'{s}.parquet').exists()]
+    bare = [s for s in names if not all((WORK/'G5'/f'{s}_{k}.parquet').exists() for k in ('buildings', 'around'))]; names = [s for s in names if s not in bare]; bare and print('left out, no building outlines yet:', *bare)
     with get_context('fork').Pool(jobs) as pool: res = pool.map(tile, names, chunksize=1)
     found = [x for f, _, _ in res for x in f]+gaps(NET.iloc[NET.sindex.query(shapely.union_all([shapely.box(*parse(s), parse(s)[0]+SRC, parse(s)[1]+SRC) for s in names]), predicate='intersects')])
     S = {}
