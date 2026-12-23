@@ -1,7 +1,7 @@
 """Streets where the scan's bare ground is the wrong level: a plaza lying over the street (Expo Boulevard), a construction pit across it (Broadway).
 The street then ran up over a cliff and down again. Here its height is drawn straight from the last good point to the next, and ground.padded() puts that in.
 usage: python -m pipeline.common.cuts      once for the whole city, after which terrain and everything on it must be rebuilt for the tiles it names"""
-import os, numpy as np, shapely
+import os, json, pathlib, numpy as np, shapely
 from functools import lru_cache
 from .grid import SRC, WORK, parse
 FILE = WORK/'dtm'/'cuts.npy'
@@ -41,8 +41,21 @@ def find(sample):
     return np.array(out).reshape(-1, 5)
 @lru_cache(1)
 def load(): return np.load(FILE) if FILE.exists() else np.zeros((0, 5))
+@lru_cache(1)
+def drawn():
+    """What is put right by hand (levels.json), whatever lines() finds -> [(outline, height points, decks above it)] in map metres."""
+    at = lambda c: np.array(c, float)+[491000, 5458000, 0][:len(c[0])]; return [(shapely.Polygon(at(p['edge'])), at(p['heights']), [shapely.Polygon(at(d)) for d in p['decks']]) for p in json.loads((pathlib.Path(__file__).parent/'levels.json').read_text())['places']]
+def places(src, pad=0): e0, n0 = parse(src); b = shapely.box(e0-pad, n0-pad, e0+SRC+pad, n0+SRC+pad); return [p for p in drawn() if p[0].intersects(b)]
 def cut(src, g, pad):
     """-> (heights with the streets put right, True where a deck lies over one)."""
+    g, deck = along(src, g, pad); P = places(src, pad)
+    if not P: return g, deck
+    from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+    g, deck = g.copy(), deck.copy(); e0, n0 = parse(src)
+    for area, z, _ in P:
+        x0, y0, x1, y1 = (int(np.clip(v-o+pad, 0, len(g))) for v, o in zip(area.bounds, (e0, n0, e0-2, n0-2))); i, j = np.mgrid[y0:y1, x0:x1]; k = shapely.contains_xy(area, j-pad+e0, i-pad+n0); i, j = i[k], j[k]; q = np.c_[j-pad+e0, i-pad+n0]; h = LinearNDInterpolator(z[:, :2], z[:, 2])(q); h = np.where(np.isnan(h), NearestNDInterpolator(z[:, :2], z[:, 2])(q), h); g[i, j] = h; deck[i, j] = shapely.contains_xy(shapely.union_all([d for *_, D in P for d in D]), *q.T)
+    return g, deck
+def along(src, g, pad):
     e0, n0 = parse(src); C = load(); N = len(g); x, y = C[:, 0]-e0+pad, C[:, 1]-n0+pad; m = (x > -15) & (y > -15) & (x < N+15) & (y < N+15); deck = np.zeros(g.shape, bool)
     if not m.any(): return g, deck
     new = g.copy(); near = np.full(g.shape, np.inf)

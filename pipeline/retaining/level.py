@@ -7,6 +7,7 @@ from rasterio.transform import from_origin
 from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, find_objects, gaussian_filter, label, map_coordinates, median_filter
 from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.cuts import places
 from pipeline.common.ground import DIR, PAD, STEP, N, fixed
 from pipeline.common.scan import read
 from pipeline.common.footprints import footprints
@@ -80,7 +81,11 @@ def build(src):
     if not (WORK/'ways'/f'{src}_levels.parquet').exists(): raise SystemExit(f'{src}: no way heights; run python -m pipeline.streets.level {src} first')          # shoreworks would quietly put the seawall elsewhere
     e0, n0 = parse(src); g0, over = fixed(src); g0, below, abut, lid = under.dig(src, g0.astype('f8')); dug = mask(shapely.transform(below.buffer(6), lambda c: c+[e0, n0]), src); over = over | lid; W = of(src); walk = W.walk; road, pave, low = mask(W.closed, src), mask(walk, src), mask(shapely.buffer(W.low, 1.6, quad_segs=2), src); drive = road | mask(shapely.geometrycollections([W.lanes, W.service, W.apron, W.drive]), src); f = find.OUT/f'{src}.parquet'
     if not f.exists() or f.stat().st_mtime < max((WORK/'ways'/f'{src}.parquet').stat().st_mtime, os.path.getmtime(find.__file__)): find.main(src)
-    L = gpd.read_parquet(f); g, slab = ground(calm(g0), road, pave, low, drive, L, dug, src)
+    L = gpd.read_parquet(f)
+    if P := places(src, PAD):          # drawn by hand, with walls of its own; a sidewalk that is drawn on past such a wall ends at it
+        here = shapely.union_all([a for a, *_ in P]); d, k = distance_transform_edt(~mask(here, src), return_indices=True); on = ~((d > 0) & (d < 8) & (g0 > g0[tuple(k)]+1.5)); road, pave, drive = road & on, pave & on, drive & on; L = L[~shapely.contains(here.buffer(1.5), L.geometry.interpolate(.5, normalized=True).values)].reset_index(drop=True)
+    g, slab = ground(calm(g0), road, pave, low, drive, L, dug, src)
+    if P: g, slab = np.where(on, g, g0), np.where(on, slab, slab[tuple(k)])
     # both tiles along an edge must get the same: there, only what the scan says
     a = np.arange(SRC+1+2*PAD)-PAD; e = np.clip(np.minimum(np.abs(a), np.abs(a-SRC))/7.5, 0, 1); e = np.minimum(e[:, None], e[None]); g = g0+(g-g0)*e; slab = g0-.1+(slab-g0+.1)*e
     # a high edge of a street stays closed though a sidewalk is drawn at its foot; only what crosses it opens it

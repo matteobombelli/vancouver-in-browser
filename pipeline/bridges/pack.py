@@ -1,10 +1,11 @@
 """Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC"""
 import sys, json, time, pickle, numpy as np, shapely
 from shapely import Point
-from scipy.ndimage import binary_closing
+from scipy.ndimage import binary_closing, map_coordinates
 from pipeline.common.grid import WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
-from pipeline.common.ground import lids
+from pipeline.common.cuts import places
+from pipeline.common.ground import lids, PAD
 from pipeline.common.landmarks import all as landmarks
 from pipeline.bridges.decks import Scene, decks, frame, FOOT
 
@@ -144,14 +145,23 @@ def track(M, S, lines, raised):
             c = lambda a, b: np.c_[p+t*a+n*b, h]; M.quads(c(-.13, -1.25), c(.13, -1.25), c(.13, 1.25), c(-.13, 1.25), SLEEPER)
         done = done.union(line.buffer(1.2, cap_style='flat'))
 
+def by_hand(src): return shapely.transform(shapely.union_all([d for *_, D in places(src, PAD) for d in D]), lambda c: c-parse(src))
+def on_lids(S, src):
+    """A path that runs over such a hand-drawn deck lies on it, not high above the street below."""
+    if (hand := by_hand(src)).is_empty: return
+    g = lids(src, PAD)[0]; land = S.terrain; S.terrain = lambda q: np.where(shapely.contains_xy(hand, *np.asarray(q, float).T), map_coordinates(g, np.asarray(q, float).T[::-1]+PAD, order=1, mode='nearest')+.03, land(q))
 def lid(M, src):
-    """The plaza over a street that common/cuts.py put back at its own level: a slab with the old ground on top, 2 m cells."""
+    """What lies over a street that common/cuts.py put back at its own level: a slab with the old ground on top. Its outline is the one drawn by hand (levels.json), else the scan's 1 m cells with the stairs along the edges taken out."""
+    from rasterio.features import shapes
     g, over = lids(src)
     if not over.any(): return
-    c = np.pad(over[1::2, 1::2], 1); i, j = np.nonzero(c); at = lambda i, j, dz=0: np.c_[(j-1)*2., (i-1)*2., g[np.clip((i-1)*2, 0, SRC), np.clip((j-1)*2, 0, SRC)]+dz]
-    k = [(0, 0), (0, 1), (1, 1), (1, 0)]; M.quads(*[at(i+a, j+b) for a, b in k], CONCRETE); M.quads(*[at(i+a, j+b, -1.2) for a, b in k[::-1]], UNDER)
-    for di, dj, a, b in ((-1, 0, (0, 0), (0, 1)), (0, 1, (0, 1), (1, 1)), (1, 0, (1, 1), (1, 0)), (0, -1, (1, 0), (0, 0))):
-        m = ~c[i+di, j+dj]; A, B = (i[m]+a[0], j[m]+a[1]), (i[m]+b[0], j[m]+b[1]); M.quads(at(*A, -1.2), at(*B, -1.2), at(*B), at(*A), FASCIA)
+    tile = shapely.box(0, 0, SRC, SRC); hand = by_hand(src); seen = shapely.union_all([shapely.geometry.shape(q) for q, v in shapes(over.astype('uint8'), over) if v])
+    seen = shapely.transform(seen, lambda c: c-.5).simplify(1.).buffer(0).difference(hand.buffer(1.5)); area = shapely.union_all([q for q in shapely.get_parts(seen) if q.area > 4]+[hand.intersection(tile)]).intersection(tile); z = lambda c, dz: np.c_[c, map_coordinates(g, c.T[::-1], order=1, mode='nearest')+dz]
+    if area.is_empty: return
+    x0, y0, x1, y1 = np.array(area.bounds)//2; X, Y = (v.ravel()*2. for v in np.meshgrid(np.arange(x0, x1+1), np.arange(y0, y1+1))); B = shapely.box(X, Y, X+2, Y+2); shapely.prepare(area); k = shapely.intersects(area, B); whole = shapely.contains(area, B); C = shapely.get_coordinates(B[whole]).reshape(-1, 5, 2)[:, :4]
+    part = shapely.get_parts(shapely.intersection(area, B[k & ~whole])); T = shapely.get_parts(shapely.constrained_delaunay_triangles(part[shapely.get_dimensions(part) == 2])); T = shapely.get_coordinates(shapely.orient_polygons(T)).reshape(-1, 4, 2)[:, [0, 1, 2, 2]]
+    for q in (C, T): M.quads(*[z(q[:, i], .03) for i in range(4)], CONCRETE); M.quads(*[z(q[:, i], -1.2) for i in (3, 2, 1, 0)], UNDER)
+    for r in shapely.get_parts(shapely.boundary(shapely.orient_polygons(shapely.segmentize(area, 2.)))): c = shapely.get_coordinates(r); a, b = c[:-1], c[1:]; M.quads(z(a, -1.2), z(b, -1.2), z(b, .03), z(a, .03), FASCIA)          # the slab is on the left of its outline
 
 def split(M, src, sub, root):
     """One welded mesh per leaf of this source tile (by triangle centre) -> {leaf: mesh}."""
@@ -187,7 +197,7 @@ def node_of(src, A, B, D, out):
 def run(src):
     t0 = time.time(); S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
     S.span, S.own = part('clear'), part('decks').buffer(20, cap_style='flat')      # spans that a landmark's towers carry; decks that it draws itself
-    D = decks(S); main, near = Mesh(), Mesh()
+    on_lids(S, src); D = decks(S); main, near = Mesh(), Mesh()
     for o in D: build(main, S, o)
     lid(main, src)
     rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']

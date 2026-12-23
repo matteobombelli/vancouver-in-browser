@@ -5,6 +5,7 @@ import sys, numpy as np, shapely, geopandas as gpd
 from scipy.ndimage import distance_transform_edt, map_coordinates
 from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.cuts import places
 from pipeline.common.ground import PAD
 HALF = {'motorway': 6.5, 'trunk': 7.5, 'primary': 7.5, 'secondary': 6.5, 'tertiary': 5.5, 'residential': 5, 'unclassified': 5, 'living_street': 4, 'service': 3.5, 'track': 2.5, 'cycleway': 2, 'standard_gauge': 3.2, 'unknown': 3.2, 'subway': 3.2, 'river': 5, 'stream': 1.8, 'ditch': 1.2, 'drain': 1.2, 'canal': 4}
 LONG = 110
@@ -100,9 +101,9 @@ def plaza(src, i, j, z, top):
     q = shapely.union_all([l.buffer(w) for l, w in high]) if high else shapely.Polygon(); shapely.prepare(q); return (distance_transform_edt(seen)[i, j] < 1.6) & (np.abs(z-top) < 1.2) & ~shapely.contains_xy(q, j-PAD, i-PAD)
 def dig(src, g):
     """-> ground with the openings, their outline (tile metres), abutment lines, and True where a lid is missing above."""
-    F = find(src, g); over = np.zeros(g.shape, bool)
-    if not F: return g, shapely.Polygon(), [], over
-    C = [shapely.LineString(l).buffer(w, cap_style='flat', join_style='mitre') for l, w, *_ in F]; area = shapely.union_all(C).buffer(GAP/2, join_style='mitre').buffer(-GAP/2, join_style='mitre')
+    F = find(src, g); over = np.zeros(g.shape, bool); hand = [shapely.transform(p, lambda c: c-parse(src)) for p, *_ in places(src, PAD)]          # those are dug already: only their walls are missing
+    if not F and not hand: return g, shapely.Polygon(), [], over
+    C = hand+[shapely.LineString(l).buffer(w, cap_style='flat', join_style='mitre') for l, w, *_ in F]; area = shapely.union_all(C).buffer(GAP/2, join_style='mitre').buffer(-GAP/2, join_style='mitre')
     x0, y0, x1, y1 = (int(np.clip(v+PAD+o, 0, len(g))) for v, o in zip(area.bounds, (-1, -1, 2, 2))); I, J = np.mgrid[y0:y1, x0:x1]; q = np.c_[J.ravel()-PAD, I.ravel()-PAD]; shapely.prepare(area); on = shapely.contains_xy(area, *q.T); q = q[on]; i, j = I.ravel()[on], J.ravel()[on]
     best, h, lid, top = np.full(len(q), np.inf), np.full(len(q), np.nan), np.zeros(len(q), bool), np.zeros(len(q)); pts = shapely.points(q)
     for l, w, za, zb, cover, dp in F:                  # each point takes the way whose edge it is deepest inside

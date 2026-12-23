@@ -9,7 +9,7 @@ from functools import lru_cache
 from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
 from .grid import LEAF, SRC, WORK, parse
 from .scan import DIR as SCAN, read
-from .cuts import cut
+from .cuts import cut, places
 DIR = WORK/'ground'
 PAD, STEP, N = 64, 2.5, 600            # margin in metres; spacing and number of the near mesh's cells
 def raw(src):
@@ -23,12 +23,15 @@ def raw(src):
     g = np.where(hole, gaussian_filter(g, 4), g).astype('f4'); f.parent.mkdir(exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npy'); np.save(t, g); os.replace(t, f); return g
 @lru_cache(4)
 def fixed(src): return cut(src, raw(src), PAD)
-def lids(src):
-    """-> (old ground, True where it was a deck over a street), without the margin. Past the deck's edge its own height goes on: the street below would pull its corners down to points."""
+def lids(src, pad=0):
+    """-> (old ground, True where it was a deck over a street), without the margin (or with pad metres of it). Past the deck's edge its own height goes on: the street below would pull its corners down to points."""
     from scipy.ndimage import distance_transform_edt, maximum_filter
-    L = level(src); g, over = raw(src)[PAD:-PAD, PAD:-PAD], (fixed(src)[1] if L is None else L['over'])[PAD:-PAD, PAD:-PAD]
+    L = level(src); c = np.s_[PAD-pad:SRC+1+PAD+pad, PAD-pad:SRC+1+PAD+pad]; g, over = raw(src)[c], (fixed(src)[1] if L is None else L['over'])[c]
     if not over.any(): return g, over
-    up = over & (g > maximum_filter(np.where(over, g, -99), 9)-1.5) & (g > fixed(src)[0][PAD:-PAD, PAD:-PAD]+2.5); up = up if up.any() else over; d, k = distance_transform_edt(~up, return_indices=True); return np.where(over | (d < 4), g[tuple(k)], g), over
+    up = over & (g > maximum_filter(np.where(over, g, -99), 9)-1.5) & (g > fixed(src)[0][c]+2.5)
+    hand = bool(places(src))
+    if hand: up &= maximum_filter(np.hypot(*np.gradient(g)), 3) < .4          # a deck drawn by hand reaches past what the scan saw of it: only its level part is carried on
+    up = up if up.any() else over; d, k = distance_transform_edt(~up, return_indices=True); return np.where(over | (d < (12 if hand else 4)), g[tuple(k)], g), over
 @lru_cache(3)
 def level(src): f = DIR/f'{src}.npz'; return dict(np.load(f)) if f.exists() else None
 def padded(src): L = level(src); return fixed(src)[0] if L is None else L['metre']
