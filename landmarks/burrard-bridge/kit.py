@@ -76,7 +76,7 @@ def write(slug, e, n, size, replaces=()):
         _, first, inv = np.unique(np.c_[P, Nn, Cl], axis=0, return_index=True, return_inverse=True)
         idx = inv.ravel().astype('u2' if len(first) < 65536 else 'u4')
         prims.append({'POSITION': P[first], 'NORMAL': Nn[first], 'COLOR_0': Cl[first], 'indices': idx, 'material': len(mats)}); mats.append(m)
-    path = ROOT/'data/work/L2/glb'/f'{slug}.glb'
+    path = ROOT/'data/work/L2/glb'/slug/f'{slug}.glb'      # a folder of its own: others may be written at the same time
     glb(path, prims, tile, [['concrete', 'glass', 'steel', 'lamp'][m] for m in mats])
     subprocess.run(['node', str(ROOT/'viewer/tools/compress.mjs'), str(path.parent)], check=True)
     b = path.read_bytes(); k = struct.unpack('<I', b[12:16])[0]; j = json.loads(b[20:20+k])
