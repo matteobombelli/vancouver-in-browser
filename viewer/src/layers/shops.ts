@@ -249,7 +249,7 @@ const make: LayerFactory = async ctx => {
       const p = camera.position; if (range.value !== quality.range) { range.value = quality.range; dirty = true }
       for (const t of tiles.values()) {
         const d = Math.hypot(Math.max(t.tile.x - p.x, 0, p.x - t.tile.x - 1500), Math.max(t.tile.z - p.z, 0, p.z - t.tile.z - 1500), Math.max(0, p.y - 300))
-        if (t.state === 'away' && d < ATLAS) atlas(t)
+        if (t.state === 'away' && t.most && d < ATLAS) atlas(t) // no letters, no picture
         else if (t.state !== 'away' && d > ATLAS + 300) { free(t); dirty = true }
       }
       upload()
