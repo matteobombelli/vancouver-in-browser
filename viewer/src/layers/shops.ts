@@ -68,7 +68,7 @@ function depthMaterial(kind: number, reach: number) {
 function textMaterial(atlas: ExternalTexture | null, head: any, row: number) {
   const m = new MeshStandardMaterial({ roughness: .55, alphaToCoverage: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })
   m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    s.uniforms.uPx = px; s.uniforms.uRange = range; s.uniforms.uText = { value: atlas }; s.uniforms.uOpen = openDoors
+    s.uniforms.uPx = px; s.uniforms.uRange = range; s.uniforms.uText = { value: atlas }; s.uniforms.uRow = { value: row }; s.uniforms.uOpen = openDoors
     s.vertexShader = `attribute vec3 iSize, iCol; attribute vec2 iExtra, iNum; attribute vec4 iRect; uniform float uPx, uRange; uniform vec4 uOpen[${ROOMS}]; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
 ` + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
 { float far = distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz);
@@ -77,20 +77,20 @@ function textMaterial(atlas: ExternalTexture | null, head: any, row: number) {
   vShow = smoothstep(1.3, 2.4, iSize.y * ${head.cap.toFixed(3)} / (far * uPx)) * (1. - smoothstep(reach * .85, reach, far));
   if (iNum.y > 0.) for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (uOpen[i].w > 2.5 && e.x < .35 && e.z < .35 && e.y < 3.2) vShow = 0.; }
   transformed *= step(.001, vShow); }`)
-    s.fragmentShader = `uniform sampler2D uText; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
+    s.fragmentShader = `uniform sampler2D uText; uniform float uRow; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
 ` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
 { vec2 size = vec2(textureSize(uText, 0)), at = vRect.xy + vQ * vRect.zw;
   vec2 dx = dFdx(vQ) * vRect.zw / size, dy = dFdy(vQ) * vRect.zw / size;
   if (vNum.y > 0.) { // a house number, digit by digit from the strip in row 0
-    float k = floor(min(vQ.x, .999) * vNum.y), digit = mod(floor(vNum.x / pow(10., vNum.y - 1. - k) + .001), 10.), cell = floor(${head.digit.toFixed(3)} * ${row}. + .5);
-    at = vec2((digit + fract(vQ.x * vNum.y)) * cell, vQ.y * ${row}.);
-    dx = dFdx(vQ) * vec2(vNum.y * cell, ${row}.) / size; dy = dFdy(vQ) * vec2(vNum.y * cell, ${row}.) / size;
+    float k = floor(min(vQ.x, .999) * vNum.y), digit = mod(floor(vNum.x / pow(10., vNum.y - 1. - k) + .001), 10.), cell = floor(${head.digit.toFixed(3)} * uRow + .5);
+    at = vec2((digit + fract(vQ.x * vNum.y)) * cell, vQ.y * uRow);
+    dx = dFdx(vQ) * vec2(vNum.y * cell, uRow) / size; dy = dFdy(vQ) * vec2(vNum.y * cell, uRow) / size;
   }
   float d = textureGrad(uText, at / size, dx, dy).r, w = clamp(length(vec2(dFdx(d), dFdy(d))) * .75, .02, .45);
   diffuseColor.rgb = vInk; diffuseColor.a = smoothstep(.47 - w, .47 + w, d) * vShow; if (diffuseColor.a < .03) discard; }`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vLit * uDayNight;')
   }
-  m.customProgramCacheKey = () => 'shopstext' + row
+  m.customProgramCacheKey = () => 'shopstext'
   return share(m)
 }
 

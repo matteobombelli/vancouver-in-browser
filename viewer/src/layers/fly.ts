@@ -2,7 +2,7 @@ import { Raycaster, Vector2, Vector3 } from 'three'
 import type { Material, Mesh } from 'three'
 import type { LayerFactory } from '../core/types'
 import { ORIGIN } from '../core/types'
-import { walker } from '../core/solid'
+import { floorAt, walker } from '../core/solid'
 import { EYE, walk } from '../layers-lib/walk'
 
 const TOP = 6000, RADIUS = 17000, DAMP = 12, LIMIT = 89 * Math.PI / 180
@@ -146,7 +146,7 @@ const make: LayerFactory = ctx => {
   return {
     name: 'fly',
     update(dt) {
-      if ((sampleIn -= dt) <= 0) { sampleIn = .1; ground = ctx.groundAt(cam.position.x, cam.position.z) ?? ground }
+      if ((sampleIn -= dt) <= 0) { sampleIn = .1; ground = floorAt(cam.position.x, cam.position.y, cam.position.z) ?? ctx.groundAt(cam.position.x, cam.position.z) ?? ground }
       // an address saved on foot: go on walking there, once bridges and walls have had a moment to load
       if (pending && ctx.groundAt(cam.position.x, cam.position.z) !== null && (pending = Math.max(pending - dt, 0)) === 0) { vel.set(0, 0, 0); foot.begin(); lastAt.copy(cam.position) }
       if (descent) descend(dt); else if (walker.on) onFoot(dt); else airborne(dt)

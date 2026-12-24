@@ -11,6 +11,7 @@ from pipeline.common import parts
 from pipeline.common.grid import WORK, SRC, parse, world
 from pipeline.common.landmarks import outline
 from pipeline.buildings.build import landmark_bids
+from pipeline.buildings.fronts import Fronts
 from pipeline.streets.pack import Ground
 from pipeline.streets.ways import of
 from pipeline.style import assign
@@ -26,10 +27,10 @@ REC = np.dtype([('x', '<i4'), ('y', '<u2'), ('z', '<i4'), ('yaw', '<u2'), ('pitc
 LEFT, RIGHT, MEASURED, WRAP = 1, 2, 4, 8                # side panels; from the scan; runs past the wall's end by its depth, round a corner
 GLASS, TINT, PICKET, SOLID = 0, 1, 2, 3
 
-def lines(style, fh, top, high):
+def lines(style, fh, top, high, ground=None):
     """The floor lines facade.ts draws, above the building's base: (first line, floor height, number of storeys above it).
     Floors are level and counted from `high`, the pavement on the building's highest side."""
-    ground = high+({5: .3, 6: 0.}.get(style, 4.6))
+    ground = high+(ground or {5: .3, 6: 0.}.get(style, 4.6))
     f = float(np.clip(min(round(fh/.025), 255)*.025, 2.2, 8))
     win = {2: 2.96*f/3, 3: 2.9*f/3.8, 4: 2.6*f/3.4, 5: 2.25*f/2.9}.get(style, f)
     return ground, f, max(0, int(np.floor((top-(.2 if style <= 2 else .5)-ground-min(win, f))/f))+1)
@@ -171,6 +172,7 @@ def main(src):
     f = scan_read(src); k = np.isin(f.label, (1, 5, 6))
     P = np.c_[np.asarray(f.x)[k], np.asarray(f.y)[k], np.asarray(f.z)[k]]; P = P[np.argsort(P[:, 0])]
     recs, rows, stats = [], [], dict(residential=0, buildings=0, low_rise=0, houses_left_bare=0, measured=0, invented=0); cx, cy, cz = parts.corner(src)
+    fronts = Fronts(src)
     for x in built:
         bid = x['bid']
         if bid not in style.index or bid not in info.index or bid in gone: continue
@@ -180,7 +182,7 @@ def main(src):
         if not (sty == 2 or sty in (3, 4, 5) and apts): continue
         W = walls_of(x)
         if not W: continue
-        h = max(w.v1 for w in W); high = float(np.nan_to_num(highs.get(bid, 0.))); g, fh, nf = lines(sty, float(st.floor_height), h, high)
+        h = max(w.v1 for w in W); high = float(np.nan_to_num(highs.get(bid, 0.))); tall, own = fronts.floors(x, sty, float(st.floor_height), high); g, fh, nf = lines(sty, own, h, high, tall)
         if h < 8: continue
         zone = str(a.zone)
         # downtown (DD) keeps the tower rule for everything but plain houses
@@ -215,7 +217,7 @@ def main(src):
             back = min(u1, w.u1)                                         # a corner wrap sticks out past the end of its wall
             if back-u0 < 2: continue
             low, poly = site.free(w, bid, u0, u1, d)
-            _, _, top_nf = lines(sty, float(st.floor_height), w.v1, high)   # this wall's own top, as the shader has it
+            _, _, top_nf = lines(sty, own, w.v1, high, tall)   # this wall's own top, as the shader has it
             first = 1 if sty in (5, 6) else 0 if low_block else int(rng.random() < .25) if not flags & MEASURED else 0
             ok = []
             for i in range(first, top_nf if low_block else top_nf-1):

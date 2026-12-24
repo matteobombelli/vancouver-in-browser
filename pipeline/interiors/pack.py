@@ -9,40 +9,53 @@ from pipeline.common import parts
 from pipeline.shops.pack import windows
 
 KINDS = '''cafe restaurant noodle fastfood bar bakery grocery supermarket clothes shoes books pharmacy bank salon barber florist hardware electronics gallery clinic
-gym laundry office goods optician hotel flats offices hall library worship house vacant garage pets cannabis liquor travel'''.split()
+gym laundry office goods optician hotel flats offices hall library worship house vacant garage pets cannabis liquor travel furniture sports jewels'''.split()   # new ones at the end: tiles packed earlier keep their numbers
 #             widest, deepest room (metres)
 SIZE = dict(cafe=(11, 13), restaurant=(13, 16), noodle=(10, 14), fastfood=(11, 13), bar=(12, 16), bakery=(9, 10), grocery=(13, 18), supermarket=(26, 34), clothes=(14, 18), shoes=(11, 13), books=(12, 18), pharmacy=(14, 18),
-            bank=(14, 13), salon=(9, 13), barber=(7, 12), florist=(8, 10), hardware=(14, 20), electronics=(12, 14), gallery=(12, 14), clinic=(10, 9), gym=(16, 18), laundry=(9, 14), office=(12, 12), goods=(12, 15), optician=(9, 11),
-            hotel=(16, 14), flats=(9, 9), offices=(14, 12), hall=(12, 14), library=(20, 22), worship=(16, 24), house=(9.5, 7), vacant=(12, 14), garage=(14, 12), pets=(10, 13), cannabis=(8, 9), liquor=(13, 16), travel=(8, 10))
-# the first pattern that fits the name decides; then the recorded trade
+            bank=(12, 11), salon=(9, 13), barber=(7, 12), florist=(8, 10), hardware=(14, 20), electronics=(12, 14), gallery=(10, 12), clinic=(8, 8), gym=(13, 15), laundry=(9, 14), office=(12, 12), goods=(11, 14), optician=(9, 11),
+            hotel=(14, 12), flats=(7, 7.5), offices=(11, 9.5), hall=(10, 11), library=(20, 22), worship=(16, 24), house=(9.5, 7), vacant=(11, 13), garage=(13, 12), pets=(10, 13), cannabis=(8, 9), liquor=(13, 16), travel=(8, 10),
+            furniture=(16, 18), sports=(13, 16), jewels=(9, 9))
+# the first pattern that fits the name decides, as far as the recorded trade allows it; then the trade itself
 NAMED = [(k, re.compile(p, re.I)) for k, p in [
-    ('goods', r'\bgifts?\b|souvenir|cigar|miniso|\bdollar'), ('shoes', r'\bshoes?\b'),
-    ('supermarket', r'\biga\b|safeway|save.on|whole foods|no frills|superstore|costco|t ?& ?t super|supermarket|stong|choices market|nesters|real canadian|h.?mart|urban fare|fresh ?st'),
-    ('liquor', r'liquor|\bwines?\b|beer (and|&)|brewery store|spirits'), ('cannabis', r'cannabis|dispensar|\bvape|smoke shop|\bcannt|\bweed|\bcanna\b|canapa|value buds|vapor|smoke city|\bbong'),
+    ('clinic', r'dental|dentist|denture|orthodon|physio|chiro(?!n)|acupunct|veterin|animal (hosp|clin|emerg|med|well|derm)|pet hosp|pet clinic|cat clinic|\bclinic\b(?!al)|medical|hearing|imaging|\blab\b.*blood|lifelabs|health care'),
+    ('gym', r'fitness|\bgym(?!bor)|yoga|pilates|cross ?fit|martial|jiu|tae ?kwon|karate|judo|\bmma\b|boxing|\bkrav\b|capoeira|kung.?fu|wing chun|fencing|ballet|\bdance|\bbarre\b|spinco|\bf45|workout|athletics?\b|9 ?round|30 minute hit|fit ?4 ?less|barry.s\b|orangetheory|gracie|lagree|conditioning|personal train'),
+    ('gym', r'\b(tennis|golf|curling|badminton|squash|climbing|bowl(s|ing)|billiard|rowing|swim)\w*\b.*\b(club|centre|center|academy|gym)|racquet'), ('goods', r'\bgifts?\b|souvenir|cigar|miniso|\bdollar|stationer|\btoys?\b|hobb(y|ies)'), ('laundry', r'laundr|dry ?clean|\bcleaners|fabricare|\btailor|alteration'), ('pets', r'\bpets?\b|petsmart|bosley|tisol|\bdog(s|go)?\b|\bcats?\b|groom(?!ing)|\bpaws?\b'),
+    ('shoes', r'\bshoes?\b|bootery'), ('supermarket', r'\biga\b|safeway|save.on|whole foods|no frills|superstore|costco|t ?& ?t super|supermarket|stong|choices market|nesters|real canadian|h.?mart|urban fare|fresh ?st|thrifty foods|buy.low|donald.s market'),
+    ('liquor', r'liquor|\bwines?\b(?! bar)|beer (and|&)|brewery store|spirits'), ('cannabis', r'cannabis|dispensar|\bvape|smoke shop|\bcannt|\bweed|\bcanna\b|canapa|value buds|vapor|smoke city|\bbong|\bkush\b'), ('bar', r'tasting (room|bar)|distill|brew(ing|ery|pub)|\bpub\b|tavern|\bwine bar'),
     ('noodle', r'pho\b|phở|ramen|noodle|sushi|izakaya|wok\b|szechuan|sichuan|dumpling|dim sum|wonton|hot ?pot|udon|bbq house|congee'),
-    ('cafe', r'bubble|boba|\btea\b|gelat|ice cream|creamery|juice|coffee|espresso|caf[eé]\b|starbucks|tim horton|blenz'),
-    ('fastfood', r'mcdonald|subway|a&w|burger|pizza|slice|donair|shawarma|falafel|falafal|taco|kfc|wendy|popeyes|dairy queen|five guys|japadog|quesada|freshii|chicken|sandwich|poke\b|hot dog|fries'),
-    ('barber', r'barber'), ('salon', r'hair|nails?\b|salon|beauty|lash|\bbrows?\b|\bspa\b|wax|aesthet|tattoo'), ('florist', r'flor(al|ist|a\b)|flower|garden|plant shop|bouquet'),
-    ('books', r'books?\b|bookstore|\bindigo\b(?! pharm)|chapters|comics?|records\b|vinyl'), ('shoes', r'shoe|footwear|sneaker|boots?\b|adidas|nike|foot locker|softmoc|fluevog|new balance'),
-    ('optician', r'optic|eyewear|eye ?care|glasses|vision|clearly|jewel|watch|gold\b|diamond|birks|tiffany|cartier'), ('electronics', r'telus|rogers|\bbell\b|\bfido\b|freedom mobile|mobile|wireless|phone|computer|electronic|best buy|apple store|camera|audio|the source|digital|koodo|virgin plus|gadget'),
-    ('hardware', r'hardware|home depot|rona\b|paint|lumber|tools?\b|plumb|electric(al)? supply|lighting|lock ?smith|locks\b|benjamin moore|sherwin|\bhilti|flooring|\btiles?\b'), ('laundry', r'laundr|dry ?clean|cleaners|tailor|alteration'),
-    ('gym', r'fitness|gym\b|yoga|pilates|crossfit|martial|jiu|tae ?kwon|karate|\bmma\b|boxing|spin\b|f45|workout|athletic|dance|barre'), ('gallery', r'galler|fine art|studio art|art ?(box|works)'),
-    ('pets', r'\bpets?\b|petsmart|bosley|tisol|\bdog|\bcat\b|groom|veterin|animal'), ('travel', r'travel|flight centre|tours\b|insurance|realty|real estate|currency|exchange|immigration|\btax\b|postal|ups store|print|copy|canada post'),
-    ('library', r'library|reading room'), ('pharmacy', r'pharm|drug|shoppers|rexall|vitasave|vitamin|nutrition'), ('bank', r'\bbank|\bcredit union|vancity|\btd\b|\brbc\b|cibc|scotia|\bbmo\b|hsbc|coast capital|money ?mart'),
-    ('clothes', r'cloth|fashion|boutique|apparel|denim|lululemon|aritzia|wear\b|thrift|vintage|old navy|\bgap\b|zara|roots|bridal|tailor|\bh ?& ?m\b|uniqlo|winners|marshalls|nordstrom|simons\b|holt renfrew|hudson.?s bay|sport ?chek|helly hansen|fjallraven|arc.?teryx|patagonia|mountain equipment|running room|value village|salvation army|team store'), ('bakery', r'bak(ery|e|eshop)|boulang|patisser|bread|donut|bagel|cake|cookie|chocola'),
-    ('grocery', r'grocer|market|convenience|7-eleven|circle k|produce|\bmeats?\b|seafood|fish\b|deli\b|general store|corner store|mini ?mart'), ('clinic', r'dental|dentist|clinic|medical|physio|chiro|massage|wellness|health|therap')]]
+    ('cafe', r'bubble|boba|\btea\b|gelat|ice cream|creamery|juice|coffee|espresso|caf[eé]\b|starbucks|tim horton|blenz|waffle'),
+    ('fastfood', r'mcdonald|subway|a&w|burger|pizza|slice|donair|shawarma|falafel|falafal|taco|kfc|wendy|popeyes|dairy queen|five guys|japadog|quesada|freshii|chicken|sandwich|poke\b|hot dog|fries|salad'),
+    ('barber', r'barber'), ('salon', r'hair|nails?\b|salon|beauty|lash|\bbrows?\b|\bspa\b|\bwax|\baesthet|\besthet|tattoo|massage|skin ?care|tanning|grooming'), ('florist', r'\bflor(al|ist|a$)|flower|garden (cent|suppl|works)|plant shop|bouquet'),
+    ('jewels', r'jewel|goldsmith|\bgold$|watch(es)?\b|\bbirks|tiffany(?! br)|cartier|rolex|hublot|breitling|bvlgari|ben bridge|chow tai fook|^graff$|yurman|swarovski|pandora$|montecristo|\bdiamonds?$'),
+    ('optician', r'optic|optom|eye ?wear|eye ?care|eye ?glass|glasses|spectacle|specsaver|sunglass|vision\b|^clearly|warby parker|bailey nelson|oliver peoples|ollie quinn'),
+    ('sports', r'\bbikes?\b|bicycl|\bcycles?\b|cycling|cyclery|velo\b|\bskis?\b|snowboard|skate|\bsurf|kayak|sporting|\bsports?\b|sport ?chek|(?<!urban )outfitters|scuba|diving|golf|hockey|tennis|soccer|\bmec\b|mountain equipment|running room|\bcomor\b'),
+    ('furniture', r'furnitur|furnish|\bsofas?|\bcouch|mattress|sleep country|\bbeds?\b|bedding|interiors?\b|west elm|crate (&|and) barrel|pottery barn|\bikea|structube|^the brick$|\beq3|carpets?\b(?!.*(clean|floor))|\brugs?\b|\bblinds\b|closets|kitchens\b|cabinets?\b|upholster|antiques?\b|h[aä]stens|roche bobois|ligne roset|avenue road|lazzoni|appliance|home ?(decor|wares)|house ?wares'),
+    ('books', r'books?\b|bookstore|\bindigo\b(?! pharm)|chapters|comics?\b|records\b|vinyl'), ('shoes', r'shoe|footwear|sneaker|boots?\b|adidas|nike|foot locker|softmoc|fluevog|new balance'),
+    ('electronics', r'telus|rogers(?!.{0,2} choc)|\bbell\b|\bfido\b|freedom mobile|\bmobile|wireless|(?<!franco)phones?\b|computer|electronic|best buy|apple store|camera|\baudio|hi.?fi\b|the source$|digital|koodo|virgin plus|gadget|game ?stop'),
+    ('hardware', r'hardware|home depot|rona\b|paints?\b|lumber|plywood|tools?\b|plumb|electric(al)? supply|lighting|lock ?smith|\blocks?\b|benjamin moore|sherwin|\bhilti|flooring|\btiles?\b'),
+    ('travel', r'travel|flight centre|tours\b|insurance|realty|real estate|(cald|cold)well banker|currency|exchange|immigration|\btax\b|postal|ups store|parcel|courier|\b(im)?print(ing|ers?|s)?(\b|\d)|cop(y|ies)|canada post'),
+    ('library', r'library(?!.*tool)|reading room'), ('pharmacy', r'pharm|drugs?\b|shoppers|rexall|vitasave|vitamin|nutrition|herbal|ginseng|chinese med'), ('hall', r'food bank|funeral|memorial|theat(re|er)|cinema|cineplex|playhouse'),
+    ('bank', r'\bbank\b|\bcredit union|vancity$|\btd\b|\brbc\b|cibc|scotia|\bbmo\b|hsbc|coast capital|money ?mart|blueshore'),
+    ('clothes', r'cloth|fashion|boutique|apparel|denim|lululemon|aritzia|wear\b|thrift|vintage|old navy|\bgap\b|zara|roots|bridal|\bh ?& ?m\b|uniqlo|winners|marshalls|nordstrom|simons\b|holt renfrew|hudson.?s bay|helly hansen|fjallraven|arc.?teryx|patagonia|value village|salvation army|team store|brooks brothers|abercrombie|lingerie'),
+    ('bakery', r'bak(ery|e|eshop|ehouse)\b|boulang|patisser|bread|donut|bagel|cakes?\b|cookie|chocola'), ('grocery', r'grocer|market|convenience|7-eleven|circle k|produce|\bmeats?\b|butcher|seafood|fish\b|\bdeli\b|general store|corner store|mini ?mart|\bfoods?\b(?! (hall|equip))|fruit|\bcheese|jerky|organics?$'),
+    ('gallery', r'galler(y|ies)|fine art|studio art|art ?(box|works)|framing'), ('clinic', r'wellness|health\b|therap')]]
 TRADE = dict(restaurant='restaurant', cafe='cafe', bar='bar', bakery='bakery', grocery='grocery', pharmacy='pharmacy', health='clinic', beauty='salon', bank='bank', clothing='clothes', sport='gym', office='office', services='office',
-             auto='garage', culture='gallery', public='hall', school='hall', worship='worship', hotel='hotel', industry='office', vacant='vacant', apartment='flats', other='goods')
-FIXED = {'vacant', 'hotel', 'worship', 'bar'}
+             auto='garage', culture='hall', public='hall', school='hall', worship='worship', hotel='hotel', industry='office', vacant='vacant', apartment='flats', other='goods')
+# what a name may make of a recorded trade: "Flora Lee Physiotherapy" sells no flowers, "The Library" may well be a bar
+MAY = dict(vacant='', hotel='', worship='', auto='', bar='cafe fastfood salon', restaurant='noodle cafe fastfood bakery salon', cafe='cafe bakery noodle fastfood books', health='clinic gym optician pharmacy salon laundry', beauty='salon barber clinic florist shoes clothes optician pets', public='library gym clinic hall travel florist', school='library gym', culture='gym gallery hall florist clothes books', sport='gym sports clothes shoes grocery cannabis')
+MAY = {k: set(v.split()) for k, v in MAY.items()}; FUEL = re.compile(r'petro.?can|chevron|\besso\b|^shell\b|husky|^mobil\b|\bgas\b|^domo\b|fuel', re.I); ART = re.compile(r'\bart|museum|photo|print|studio', re.I)
 def kind_of(name, trade):
-    if trade not in FIXED:
-        for k, p in NAMED:
-            if p.search(name) and not (trade == 'restaurant' and k in ('goods', 'clothes', 'pets', 'florist', 'hardware', 'optician', 'grocery', 'gallery', 'electronics', 'books')): return k
-    return TRADE.get(trade, 'goods')
+    if trade == 'auto' and FUEL.search(name): return 'grocery'          # one pays for petrol in a small shop
+    if trade == 'culture' and ART.search(name) and not NAMED[1][1].search(name): return 'gallery'
+    return next((k for k, p in NAMED if (trade not in MAY or k in MAY[trade]) and p.search(name)), TRADE.get(trade, 'goods'))
 
 REC = np.dtype([('x', '<u4'), ('z', '<u4'), ('y', '<u2'), ('yaw', '<u2'), ('w', '<u2'), ('d', '<u2'), ('h', 'u1'), ('kind', 'u1'), ('seed', '<u2'),
                 ('px', '<i2'), ('pitch', '<u2'), ('n', 'u1'), ('lo', 'u1'), ('hi', 'u1'), ('y0', '<i2'), ('y1', '<i2'), ('s0', 'i1'), ('s1', 'i1'), ('back', 'u1'), ('look', 'u1'),
                 ('dx', '<u2'), ('dw', 'u1'), ('dh', 'u1'), ('dcol', '<u2'), ('dkind', 'u1'), ('dform', 'u1'), ('wall', '<u2'), ('num', '<u2'), ('sl', 'u1'), ('sr', 'u1'), ('name', 'u1')])
+# the second shop window of a room at a street corner, in its right or left side wall: these records follow the names. Bays run from the left as seen from that street
+CORNER = np.dtype([('room', '<u2'), ('right', 'u1'), ('px', '<i2'), ('pitch', '<u2'), ('n', 'u1'), ('lo', 'u1'), ('hi', 'u1'), ('y0', '<i2'), ('y1', '<i2'), ('s0', '<i2'), ('s1', '<i2'), ('back', 'u1'), ('look', 'u1')])
+VIEW = 4.                                              # so far a second shop window must look into the open, not at the next house
+THICK = .22                                            # of a front wall, as T in layers-lib/interiors/plan.ts
 PAD, WALL, STEP = 60, .1, .25                          # reach beyond the tile; half a party wall; grid in which the free floor is looked for
 NODOOR, SINGLE, DOUBLE, MAIN, HOME = range(5)
 
@@ -119,6 +132,30 @@ def place(poly, todo):
         tried.add(late); order.remove(late); order.insert(0, late)
     return best[1]
 
+def corner(r, sides, g, near, l, rr, deep, door):
+    """Does the room end at a wall of the same building that has a shop window too? Then its side moves up to that wall and its back to a pier there. -> (left, right, depth, right?, windows, which, first bay's place) or None"""
+    best = None; quad = lambda a, b, D: shapely.polygons([r['o']+r['u']*x-r['n']*d for x, d in ((a, 0), (a, D), (b, D), (b, 0))])
+    for right, s in ((k, s) for k in (0, 1) for s in sides if s['n']@r['u']*(1 if k else -1) > .99):
+        to = 1 if right else -1; x = rr if right else l; at = r['o']+r['u']*x; q0 = (at-s['o'])@s['u']                         # along that wall, where this room begins; from there it runs to the right or to the left
+        for f in s['faces']:
+            if not (w := windows(f)): continue
+            a, b = w['x']+w['lo']*w['B'], w['x']+w['hi']*w['B']; shut = np.any([(p0 < b) & (p1 > a) for p0, p1 in s.get('leaf', [])], 0) if s.get('leaf') else np.zeros(len(a), bool)      # where another door stands the paint stays
+            d0, d1 = (a-q0, b-q0) if right else (q0-b, q0-a); ends = w['x']+w['B']-q0 if right else q0-w['x']
+            ends = ends[(ends <= deep+.05) & (ends >= max(3, .6*deep))]; D = float(ends.max()) if len(ends) else deep; ks = np.flatnonzero(w['ok'] & ~shut & (d0 > .1) & (d1 < D-.1)); ks = max(np.split(ks, np.flatnonzero(np.diff(ks) > 1)+1), key=len)
+            if not len(ks) or best and len(ks)*w['B'] <= best[0]: continue
+            mid = (d0[ks].min()+d1[ks].max())/2; gap = (s['o']-at+r['n']*mid)@s['n']; edge = x+to*(gap-THICK); a, b = (l, edge) if right else (edge, rr)      # the two streets need not meet at a right angle
+            if not .04 < gap < 1.3 or abs(r['n']@s['n'])*len(ks)*w['B'] > .07 or door and (door[1] > edge-.03 if right else door[0] < edge+.03) or shapely.area(shapely.difference(quad(a, b, D), g)) > .15: continue
+            see = s['o']+s['u']*(w['x'][ks[0]]+w['x'][ks[-1]]+w['B'])/2
+            if len(near.query(shapely.linestrings([see+s['n']*.5, see+s['n']*VIEW]), predicate='intersects')): continue
+            best = len(ks)*w['B'], (a, b, D, right, w, ks, w['x'][ks[0]]-q0+(0 if right else D), f['top'])
+    return best and best[1]
+
+def even(ks, w):
+    """The longest stretch of these bays whose sills and heads rise or fall evenly: a record can say no more. On a steep street the shop window takes a step of a whole storey; what lies beyond the step stays painted."""
+    best = ks[:1]; flat = lambda k: k[-1]-k[0] == len(k)-1 and all(np.abs(v[k]-np.linspace(v[k[0]], v[k[-1]], len(k))).max() < .04 and np.ptp(v[k[:2]]) < 1.2 for v in (w['sill'], w['head']))
+    for i in range(len(ks)): best = max([best]+[ks[i:j] for j in range(i+2, len(ks)+1) if flat(ks[i:j])], key=len)
+    return best
+
 def rgb565(c): return (c >> 19 & 31) << 11 | (c >> 10 & 63) << 5 | (c >> 3 & 31)
 
 def lobby(b, titles, shops):
@@ -140,7 +177,8 @@ def outlines(src):
     return poly
 
 def run(src):
-    T = time.time(); e0, n0 = parse(src); names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); f = WORK/'C6'/f'{src}_fronts.pkl'
+    T = time.time(); e0, n0 = parse(src); g = WORK/'names'/f'{src}_names.parquet'; names = pd.read_parquet(g); f = WORK/'C6'/f'{src}_fronts.pkl'
+    if g.stat().st_mtime > f.stat().st_mtime: sys.exit(f'{src}: its names are newer than its fronts, so rooms would get the wrong names: run pipeline.shops.pack first')
     F = pickle.load(open(f, 'rb')); runs = F['runs']; poly = outlines(src)
     B = pd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet', columns=['bid', 'class', 'ground', 'roof_max']).drop_duplicates('bid').set_index('bid').rename(columns={'class': 'cls'})
     st = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').drop_duplicates('bid').set_index('bid'); B['style'] = st['style'].reindex(B.index).fillna(3).astype(int); B = {b.Index: b for b in B.itertuples()}
@@ -175,6 +213,8 @@ def run(src):
             c = cs[0]; c['l'], c['r'] = min(c['l'], c['q']-2.4), max(c['r'], c['q']+2.4)
     todo.sort(key=lambda t: (t[0]['rank'], t[0]['seed']))
 
+    sides = {}; [sides.setdefault(r['bid'], []).append(r) for r in runs]; second = []; near = shapely.STRtree([g for g in poly.values()])
+    for _, k, q, _, w, *_ in F['doors']: runs[k].setdefault('leaf', []).append((q-w/2-.1, q+w/2+.1))
     out, blob, why, left, front = [], [], {}, [], {}; cx, cy, cz = parts.corner(src); area, wait = {}, {}
     for t in todo: wait.setdefault(t[1]['bid'], []).append(t)
     for c, r in todo:
@@ -185,7 +225,9 @@ def run(src):
             for (o, _), rect in zip(wait[bid], place(area[bid], wait[bid])): o['got'] = rect
         got = c['got']
         if not got: why['no space'] = why.get('no space', 0)+1; left.append((c['rank'], c['name'], c['kind'], 'no space', c['b']-c['a'], r['b']-r['a'], bool(c['door']), *(r['o']+r['u']*c['q']))); continue
-        l, rr, deep = got; W = rr-l; c['door'] = c['door'] and (max(c['door'][0], l+.03), min(c['door'][1], rr-.03)); mid = sum(c['door'])/2 if c['door'] else c['q']
+        l, rr, deep = got; two = c['kind'] != 'house' and corner(r, sides[bid], g.buffer(.1), near, *got, c['door']) or None
+        if two: l, rr, deep = two[:3]
+        W = rr-l; c['door'] = c['door'] and (max(c['door'][0], l+.03), min(c['door'][1], rr-.03)); mid = sum(c['door'])/2 if c['door'] else c['q']
         # the face that carries the door, and its painted windows inside this room
         face = min(r['faces'], key=lambda f: (max(f['a']-mid, mid-f['b'], 0), -f['top'])); w = r['win'].get(id(face)); ks = []
         if w:
@@ -195,11 +237,16 @@ def run(src):
         elif len(ks): floor = float(w['sill'][ks].min()-.33)
         else: why['no way in'] = why.get('no way in', 0)+1; left.append((c['rank'], c['name'], c['kind'], 'no way in', c['b']-c['a'], r['b']-r['a'], False, *(r['o']+r['u']*c['q']))); continue
         if len(ks): ks = ks[(w['head'][ks] > floor+1.2) & (w['sill'][ks] < floor+2.4)]
-        if len(ks): ks = np.arange(ks.min(), ks.max()+1)
+        ks = even(ks, w) if len(ks) else ks
         if len(ks) and c['kind'] == 'house' and (w['head'][ks].max()-floor > min(3.6, face['top']-floor-.1) or w['sill'][ks].min() < floor-.1): ks = ks[:0]   # windows of the floor above the hall, or half a floor below it on a slope, stay painted
         if not len(ks) and not d: continue
         top = face['top']; H = (float(np.median(w['top'][ks]))-.35 if len(ks) else min(top-.3, floor+3.2))-floor
         if len(ks): H = max(H, float(w['head'][ks].max())-floor+.06)
+        if two:                                        # its panes that a person sees through, on whatever slope that street has
+            _, _, _, right, w2, k2, px, top2 = two; k2 = even(k2[(w2['head'][k2] > floor+1.2) & (w2['sill'][k2] < floor+2.4) & (w2['head'][k2] < min(top, top2)-.14)], w2)
+            if len(k2):
+                H = max(H, float(w2['head'][k2].max())-floor+.06); v = lambda a: (a[k2[-1]]-a[k2[0]])/max(len(k2)-1, 1)*100; k0 = two[5][0]
+                second.append((len(out), right, *(int(round(float(q))) for q in ((px+(k2[0]-k0)*w2['B'])*100, w2['B']*100, len(k2), w2['lo']*250, w2['hi']*250, (w2['sill'][k2[0]]-floor)*100, (w2['head'][k2[0]]-floor)*100, v(w2['sill']), v(w2['head']), w2['back']*100, w2['look']))))
         H = float(np.clip(min(H, top-floor-.08), 2.3, 7.)) if c['kind'] != 'house' else float(np.clip(min(H, top-floor-.05), 2.25, max(2.9, float(w['head'][ks].max())-floor+.06) if len(ks) else 2.9))
         if d and d['h'] > H: H = d['h']+.05
         rec = np.zeros((), REC); p = r['o']+r['u']*l; x, _, z = world(p[0], p[1], 0.); yaw = np.arctan2(r['n'][0], -r['n'][1])
@@ -226,10 +273,10 @@ def run(src):
                     q['n'] -= 1
                     if side < 0: q['px'] += q['pitch']; q['y0'] += q['s0']; q['y1'] += q['s1']
     rec = np.array(out, REC) if out else np.zeros(0, REC); names_ = b''.join(blob)
-    head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], pad=PAD, kinds=KINDS)
-    size = parts.publish('interiors', src, rec.tobytes()+names_ if len(rec) else b'', head, dict(n=len(rec)))
+    head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], pad=PAD, kinds=KINDS, corner=[[k, CORNER[k].str, CORNER.fields[k][1]] for k in CORNER.names]+[['', '', CORNER.itemsize]])
+    size = parts.publish('interiors', src, rec.tobytes()+names_+np.array(second, CORNER).tobytes() if len(rec) else b'', head, dict(n=len(rec), corners=len(second)))
     (WORK/'I1').mkdir(exist_ok=True); pd.DataFrame(left, columns='rank name kind why wide wall door x y'.split()).to_parquet(WORK/'I1'/f'{src}_left.parquet') # fronts that stay painted, for check.py
     count = pd.Series([KINDS[k] for k in rec['kind']]).value_counts().to_dict() if len(rec) else {}
-    print(f'{src}: {len(rec)} rooms of {len(todo)} fronts, {size//1024} KB ({REC.itemsize} bytes each + names), {(rec["dkind"] > 0).sum()} with a door, {(rec["n"] > 0).sum()} with glass, {why}, {lost} spare doors, {time.time()-T:.1f} s\n  {count}')
+    print(f'{src}: {len(rec)} rooms of {len(todo)} fronts, {size//1024} KB ({REC.itemsize} bytes each + names), {(rec["dkind"] > 0).sum()} with a door, {(rec["n"] > 0).sum()} with glass, {len(second)} of them on two streets, {why}, {lost} spare doors, {time.time()-T:.1f} s\n  {count}')
 
 if __name__ == '__main__': run(sys.argv[1])

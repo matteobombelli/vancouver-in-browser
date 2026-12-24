@@ -134,7 +134,8 @@ if (vKind.x < .5) {
   vec3 d = vec3(dot(V, T), V.y, max(-dot(V, N), .12)), sun = vec3(dot(uDaySun, T), uDaySun.y, dot(uDaySun, N));
   float sunOn = smoothstep(.03, .15, sun.z) * (1. - .8 * uDayNight);
   // what it is and how old (pipeline/style/assign.py, look): type 1 house, 2 flats, 3 church; age 1 before 1930, 2 to 1949, 3 to 1964, 4 to 1985, 5 to 2004, 6 later
-  int look = int(vColor.a * 255. + .5), type = look / 10, age = look % 10;
+  // + 100: the wall is a shopfront, + 200: the back of a building with shops (pipeline/buildings/fronts.py)
+  int look = int(vColor.a * 255. + .5), front = look > 250 ? 0 : look / 100; look -= front * 100; int type = look / 10, age = look % 10;
   if (look > 99) { type = style == 5 ? (top < 11. ? 1 : 2) : style == 2 ? 2 : 0; age = style == 5 ? 1 + int(r3 * 5.99) : style == 4 ? 1 : style == 3 ? 3 + int(r2 * 2.) : 5; }
   bool house = style == 5 && type == 1;
   float roof = roofAt(x), eave = min(vEave.x, vEave.y); // top of the wall here; where a gable starts
@@ -184,7 +185,7 @@ if (vKind.x < .5) {
     bay = 2.8 + 1.2 * r3; fh = 2.9; ground = 0.; win = vec4(.33, .67, 1., 2.25);
     if (r4 < .35) { win.xy = vec2(.2, .8); panes = 2.; } else if (r4 < .5) { win = vec4(.22, .78, .75, 2.3); panes = 3.; } else transom = r1 < .5 ? .5 : 0.;
     D = .05 + .05 * r1; office = 0.; share = .35;
-    float two = high + .3 + clamp(vKind.z > 0. ? vKind.z : 2.9, 2.2, 8.), pale = dot(base, vec3(.3, .6, .1)); // two = the second floor
+    float two = high + (front > 0 ? 4.2 : .3 + clamp(vKind.z > 0. ? vKind.z : 2.9, 2.2, 8.)), pale = dot(base, vec3(.3, .6, .1)); // two = the second floor
     trim = pale > .3 ? (r2 < .7 ? vec3(.7, .69, .65) : base * .35) : vec3(.62, .6, .54); frame = vec3(.6, .6, .57);
     if (age == 1) { // character house, Craftsman: lap siding, shingles upstairs or in the gable, wide painted trim
       mat = r2 < .72 ? SURF_SIDING : r2 < .86 ? SURF_SHINGLE_WALL : SURF_STUCCO; casing = .115; bars = r3 < .55 ? 1. : 0.; frame = r1 < .6 ? vec3(.62, .61, .57) : r1 < .8 ? vec3(.05, .08, .06) : vec3(.12, .025, .02);
@@ -210,6 +211,7 @@ if (vKind.x < .5) {
     bay = 6. + 2. * r3; fh = 5.; ground = 0.; win = vec4(.36 - .2 * r4, .64 + .2 * r4, 3.3, 4.1); panes = 3.; D = .1;
     mat = age < 4 ? (r1 < .45 ? SURF_BRICK_PAINTED : r1 < .7 ? SURF_METAL : SURF_STUCCO) : r1 < .6 ? SURF_METAL : SURF_CAST; share = .12; footTop = pave + .5;
   } else { con = .7; mat = top < 5.5 ? (r1 < .45 ? SURF_SIDING : r1 < .85 ? SURF_STUCCO : SURF_CAST) : r1 < .5 ? SURF_WEATHERED : SURF_CAST; } // garages and sheds; parkades
+  if (front > 0 && (style == 5 || style == 6)) ground = 4.2;
   if (vKind.z > 0.) { float f = clamp(vKind.z, 2.2, 8.); win.zw *= f / fh; fh = f; }
 
   // ---- where the windows are ----
@@ -222,7 +224,7 @@ if (vKind.x < .5) {
   float colId = 0., rowId = 0., k = 0., upper = 0., inside = 0., cx = 0., cy = 0., area = 0., jamb = 0., flatR = 0., lit = 1., winPx = 0., det = 0.;
   vec4 w = win; vec2 a = vec2(0.), b = vec2(0.), cell = vec2(0.), o = vec2(0.);
   if (glazed) {
-    gf = ground > 0. && v < gtop - .3 && shopTop > foot + fall + 1.5; one = gf;
+    gf = ground > 0. && front != 2 && v < gtop - .3 && shopTop > foot + fall + 1.5; one = gf;
     inside = band(x, wx, 0., width);
     if (gf) { // shopfronts and lobby
       H = gtop; nf = 1.;

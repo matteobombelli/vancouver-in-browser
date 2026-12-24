@@ -1,5 +1,5 @@
 """The scan as rasters, and the complete footprint set of a source tile: OSM, then the town's own record (City 2015, District of North Vancouver, UBC), then found in the scan.
-Each building keeps the outline that fits the scan best, moved onto it where all of it is off, squared up, and with one wall between neighbours that touch."""
+Each building keeps the outline that fits the scan best, moved onto it where all of it is off, squared up, and with one wall between neighbours that touch. Last, what was built or pulled down since the scan (renew.py)."""
 import numpy as np, geopandas as gpd, pandas as pd, shapely, rasterio.features as rf
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
@@ -10,6 +10,7 @@ from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import RAW, WORK, SRC, LEAF, parse
 from pipeline.water.mask import masks
 from pipeline.buildings.shape import tidy, share_walls, polys
+from pipeline.buildings.renew import change
 R, M = 0.5, 60
 FOOT = ['footway', 'path', 'steps', 'pedestrian', 'cycleway', 'corridor']
 N = int((SRC+2*M)/R)
@@ -247,4 +248,5 @@ def footprints(s):
     used = set(); t['bid'] = number(t, used); c = t.geometry.centroid; t['mine'] = (c.x >= e0) & (c.x < e0+SRC) & (c.y >= n0) & (c.y < n0+SRC)
     s['town'] = L; t = cleared(refine(t, L, s), box, s); k = t.bid.duplicated().values; t.loc[k, 'bid'] = number(t[k], used); t['lid'] = t.lid.fillna(False).astype(bool)
     known = shapely.STRtree(t.geometry.values[(t.source != 'scan').values]); t = t[np.array([r != 'scan' or not doubtful(g, s, known) for r, g in zip(t.source, t.geometry)], bool)]
+    t = change(t, s, box, used)
     return t[t.mine.astype(bool)].drop(columns='mine').reset_index(drop=True), t.drop(columns='mine')

@@ -4,6 +4,7 @@ from pipeline.common import parts
 from pipeline.common.grid import WORK, ORIGIN, SRC, parse
 from pipeline.streets.pack import Ground
 from pipeline.streets.ways import of
+from pipeline.buildings.fronts import Fronts
 from pipeline.balconies.pack import OUTSIDE, SLAB, RAIL, WRAP, MEASURED
 
 def main(src):
@@ -43,7 +44,12 @@ def main(src):
     # floor lines of facade.ts
     sty = style['style'].reindex(owner).values.astype(int); fh = np.clip(np.minimum(np.round(style.floor_height.reindex(owner).values/.025), 255)*.025, 2.2, 8)
     high = pd.Series(fp['high'].values if 'high' in fp else 0., index=fp.bid.values).reindex(owner).fillna(0).values
-    line = (y-ground-high-np.select([sty == 5, sty == 6], [.3, 0.], 4.6))/fh; miss = np.abs(line-np.round(line))*fh
+    fronts = Fronts(src); up = np.select([sty == 5, sty == 6], [.3, 0.], 4.6)
+    for x in built:                                         # flats over shops have a ground floor of their own
+        if fronts.shops(x['bid']) and len(m := np.flatnonzero(owner == x['bid'])):
+            g, f = fronts.floors(x, int(sty[m[0]]), float(style.floor_height[x['bid']]), high[m[0]])
+            if g: up[m], fh[m] = g, np.clip(min(round(f/.025), 255)*.025, 2.2, 8)
+    line = (y-ground-high-up)/fh; miss = np.abs(line-np.round(line))*fh
     # plan samples against every drawn roof, neighbours, and the road
     U, D = np.meshgrid(np.linspace(0, 1, 9), np.linspace(0, 1, 5)); U, D = U.ravel(), D.ravel(); poke = np.zeros(n, bool)
     for u, d in zip(U, D):

@@ -7,6 +7,7 @@ from pipeline.common import labels
 from pipeline.buildings.footprints import load, footprints
 from pipeline.buildings.reconstruct import reconstruct, label
 from pipeline.buildings.shape import polys
+from pipeline.buildings.renew import forget, unlabel
 from pipeline.buildings import pack
 from pipeline.buildings.pack import landmark_bids       # rooftops and balconies ask here
 
@@ -24,9 +25,9 @@ def main(src):
     roofs = [[f for f in x['lod']['2.2'] if not f[0] and f[3][2] > -.5] for x in b]; z = [np.concatenate([f[1][:, 2] for f in r]) if r else np.array([np.nan]) for r in roofs]   # no undersides
     table = fp.assign(method=[x['method'] for x in b], ground=[x['ground'] for x in b], roof_min=[a.min() for a in z], roof_max=[a.max() for a in z], post2022=[x['method'] == 'post2022' for x in b],
               over=[x.get('over', 0.) for x in b], roof_kind=[x.get('kind') for x in b], pitch=[x.get('pitch', 0.) for x in b], high=0.).rename(columns={'cls': 'class'})
-    dump = lambda o: lambda t: pickle.dump(o, open(t, 'wb'))
+    pulled = forget(s, table); dump = lambda o: lambda t: pickle.dump(o, open(t, 'wb'))
     swap(src, {'around.parquet': all_fp[['bid', 'geometry']].to_parquet, 'roofs.pkl': dump({x['bid']: r for x, r in zip(b, roofs)}), 'built.pkl': dump(b), 'buildings.parquet': table.to_parquet,           # what check.py needs: the roofs, the truth raster, and the footprints of the neighbours
-        'scan.npz': lambda t: np.savez_compressed(open(t, 'wb'), roof=s['roof'], hgt=s['hgt'], planar=s['planar'], veg=s['veg'], mf=s['mf'].astype('f2'), water=s['water'], g=s['g'], x0=s['x0'], y1=s['y1'])}, lambda: (s.clear(), labels.run(src), lap('labels'), subprocess.run([sys.executable, '-m', 'pipeline.style.assign', src], cwd=ROOT, check=True, stdout=subprocess.DEVNULL), lap('style')))     # `high`: pack.py fills it in
+        'scan.npz': lambda t: np.savez_compressed(open(t, 'wb'), roof=s['roof'], hgt=s['hgt'], planar=s['planar'], veg=s['veg'], mf=s['mf'].astype('f2'), water=s['water'], g=s['g'], x0=s['x0'], y1=s['y1'])}, lambda: (s.clear(), labels.run(src), unlabel(src, pulled), lap('labels'), subprocess.run([sys.executable, '-m', 'pipeline.style.assign', src], cwd=ROOT, check=True, stdout=subprocess.DEVNULL), lap('style')))     # `high`: pack.py fills it in
 
 def simple(g):
     """One valid polygon without pinholes."""

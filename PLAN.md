@@ -2,7 +2,7 @@
 
 **Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into. No traffic or people yet.
 
-## Status, 23 December 2026: the region is built
+## Status, 23 December 2026: the region is built, the main streets are corrected from street photos
 
 159 tiles, about 358 km²: the City of Vancouver (84), North Vancouver (36), Richmond down to the airport (30) and UBC (9). To open it: `cd viewer && npm run dev`, then http://localhost:5199. To put it on a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files that need no server settings. The sections further down are the original plan, kept as written; where they differ, this one is right.
 
@@ -10,22 +10,30 @@
 |---|---|---|
 | Frame, 18 views, day and night, 1600x900 | 2.6 to 6.5 ms | 10 ms |
 | Same by day at 2560x1440 | 5.0 to 10.7 ms | 16 ms |
-| Test flight: typical / slowest 1% / worst frame | 8.8 / 17.3 / 22 ms | 33 ms worst |
+| Test flight: typical / slowest 1% / worst frame | 9.2 / 17.7 / 23 ms | 33 ms worst |
+| Same on a first visit, before the browser has kept any shaders | worst 45 ms, at most one frame over 33 ms | 50 ms |
 | Draw calls | 32 to 268 | 300 |
 | Triangles | 0.5 to 2.1 million | 3 million |
 | First view, published copy | 24.4 MB | 25 MB |
-| Everything in that view there, at 50 Mbit/s | 4.7 s | 5 s |
+| Everything in that view there, at 50 Mbit/s | 4.8 s | 5 s |
 | Whole region, published copy | 1.1 GB (1.5 GB unzipped) | - |
 
-The first two rows keep the graphics chip busy without a pause; at the browser's own pace, where the chip slows its clock, the bench gives 6 to 8 ms.
+The first two rows keep the graphics chip busy without a pause; at the browser's own pace, where the chip slows its clock, the bench gives 6 to 8 ms. They were measured before the main streets were corrected; old and new viewer side by side on the new tiles differ by 0 to 0.5 ms.
 
-**In it:** 225,625 buildings, 91 landmarks, 1.41 million trees, 272,000 parked cars, 273,000 pieces of street furniture, 9,600 km of streets, lanes, paths, trails and steps, about 148,000 furnished rooms behind doors and windows (123,500 in houses, the rest shops, cafés, restaurants, offices, lobbies), and fences, hedges and front gardens. Detail falls off with distance in every layer.
+**In it:** 223,595 buildings, 91 landmarks, 1.40 million trees, 272,000 parked cars, 273,000 pieces of street furniture, 9,600 km of streets, lanes, paths, trails and steps, about 149,000 furnished rooms behind doors and windows (122,000 in houses, the rest shops, cafés, restaurants, offices, lobbies), and fences, hedges and front gardens. Detail falls off with distance in every layer.
+
+**Main streets, brought up to date** (4th, Broadway, 12th, 16th, Kingsway, King Edward, 41st; Alma/Dunbar, Macdonald, Arbutus, Burrard, Fir, Granville, Oak, Main, Commercial, Renfrew, Rupert, and other busy shopping streets)
+- *Shops stand where they are.* Each shop now goes to the right side of the street and the right spot in the row, by house number and map position, everywhere in the region. Shops on the avenues that sat on the wrong side: 20% before, 1.1% now; on a side wall 23.5% before, 1.3% now; on the north-south streets 29.2% before, 1.9% now.
+- *Street photos.* 359 strips of Mapillary photos were read: 2,035 of 14,506 shops were placed, and their sign, door and wall colours set, from a photo (`pipeline/photos/`, how to read them in `READING.md`). By street: Kingsway 43%, Oak 43%, Broadway 30%, Rupert 25%, Main 23%, Burrard 19%, Granville 18%, Renfrew 15%, Arbutus 13%, 4th 12%, 16th 11%, Alma 8%, 12th 7%, Fir 6%, 41st 5%, King Edward 5%, Commercial 4%, Dunbar and Macdonald 0%. Mapillary has no usable photos for the rest; those shops stand by house number and OpenStreetMap.
+- *Newer buildings.* 2,320 sites built since the 2022 scan were found from permits and maps: 2,762 outlines added, 551 redrawn, 4,681 old ones taken away, 59 sites shown as under construction (`pipeline/buildings/renew.py`). A sample of 30: 29 confirmed. Pits the scan caught are levelled (`pits.py`).
+- *Rooms.* Nothing stands in front of the glass any more (18.7% of rooms before), shelves are stocked, and a corner shop shows the same room through both windows.
+- The first example, the south-west corner of 4th and Dunbar, was entered by hand: Banyen Books in one red building with its green sign.
 
 **Real:** ground, building shapes and heights, trees, street layout, most lamps, hydrants and signals, shop and building names, from the 2022 laser scan and open records.
 **Invented where nothing is recorded:** windows, wall materials, all rooms, garden planting and most fences, many doors, some parked cars and poles, rooftop details, far roofs and crowns, night lights outside the region. Totem poles and public art are simple stand-ins.
-**Put right by hand or by rule, because the data was wrong:** Expo Boulevard under the BC Place terrace and six underpasses (`pipeline/common/levels.json`), river beds, streets that jumped at walls, trees and lamps on the carriageway, buildings the scan had filled with trees.
+**Put right by hand or by rule, because the data was wrong:** Expo Boulevard under the BC Place terrace and six underpasses (`pipeline/common/levels.json`), river beds, streets that jumped at walls, trees and lamps on the carriageway, buildings the scan had filled with trees, cranes and stacked containers taken for trees, building pits of 2022.
 
-**Checks:** 11.9 of 9,600 km of mapped ways are not drawn (6.4 km of it footways). 0.07% of the street surface lies under the ground. Every layer has a check a tile; tiles that pass, of 159: buildings, bridges, balconies, lamps' light, wires 159; covers and rooftops 158; interiors 152; cars and trees 151 (the other 8 have no trees); shops 150; furniture 146; gardens 140; names 131 (mostly: few house numbers on record outside the city). What fails is small: a door off its wall, a fence end over a line, a file slightly too big.
+**Checks:** 11.9 of 9,600 km of mapped ways are not drawn (6.4 km of it footways). 0.07% of the street surface lies under the ground. Every layer has a check a tile; tiles that pass, of 159: buildings, bridges, balconies, lamps' light, wires 159; covers and rooftops 158; interiors 153; cars and trees 151 (the other 8 have no trees); shops 148; furniture 146; gardens 141; names 136 (mostly: few house numbers on record outside the city). What fails is small: a door off its wall, a fence end over a line, a file slightly too big.
 
 **Known weak spots**
 - No aerial-photo colours: the photos need the MrSID decoder in `tools/mrsid/`, which is not installed. `pipeline/ortho/decode.py` is written but has never run.
@@ -34,7 +42,9 @@ The first two rows keep the graphics chip busy without a pause; at the browser's
 - Long foot tunnels climb over the hill instead of going through it.
 - 72 places where lane paint crosses another carriageway; a jumble of crosswalks at Grant McConachie Way and Aviation Avenue; Diggins Crossing is missing 142 m; the Stanley Park Causeway has no railing.
 - Seen from 1.5 to 3 km, mixed land is up to a third too dark; grass beyond 8 km too.
-- Some shop names are out of date or odd, because the public records are.
+- Shops without a photo can still be out of date, and stand only as well as house numbers and OpenStreetMap say: most of Dunbar, Macdonald, 41st and Commercial. Own recordings of those streets would fill the gap.
+- About 1,900 newer laneway houses are left out, for want of an outline. New buildings with no floors on record have a guessed height. Curv, Brewery Creek and 1229/1277 Hornby could not be told from the records.
+- Oakridge Park: the new towers stand, but the mall roof park between them is bare ground.
 
 **Next, when wanted:** moving traffic and people; aerial-photo colours; Burnaby and the rest of Metro Vancouver, by the same scripts (`python -m pipeline.follow`).
 

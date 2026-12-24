@@ -8,7 +8,7 @@ import fcntl, functools, os, subprocess, sys, time, collections
 from pipeline.common.grid import ROOT, WORK, OUT, SRC, parse
 from pipeline.common.region import region
 LOG = WORK/'logs'
-NEEDS = {'airport.field': [], 'buildings.build': [], 'streets.ways': ['buildings.build', 'airport.field*'], 'streets.level': ['streets.ways'], 'retaining.level': ['streets.level'], 'buildings.pack': ['buildings.build', 'retaining.level'], 'terrain.pack': ['retaining.level'], 'water.pack': ['retaining.level'],
+NEEDS = {'airport.field': [], 'buildings.build': [], 'streets.ways': ['buildings.build', 'airport.field*'], 'streets.level': ['streets.ways'], 'retaining.level': ['streets.level'], 'buildings.pack': ['buildings.build', 'retaining.level', 'names.build'], 'terrain.pack': ['retaining.level'], 'water.pack': ['retaining.level'],
          'bridges.pack': ['retaining.level'], 'shoreworks.pack': ['bridges.pack'], 'rooftops.pack': ['buildings.pack'], 'balconies.pack': ['streets.ways', 'buildings.pack'], 'names.build': ['buildings.build'], 'trees.pack': ['streets.ways', 'retaining.level'],
          'streets.pack': ['streets.ways', 'retaining.level'], 'furniture.pack': ['trees.pack', 'streets.pack'], 'wires.pack': ['furniture.pack'], 'covers.pack': ['furniture.pack'], 'shops.pack': ['names.build', 'furniture.pack', 'buildings.pack'],
          'interiors.pack': ['shops.pack'], 'yards.pack': ['shops.pack*', 'trees.pack*', 'covers.pack', 'wires.pack'], 'cars.pack': ['furniture.pack', 'ground.paint'], 'ground.paint': ['yards.pack'], 'ground.pack': ['ground.paint', 'trees.pack', 'buildings.pack'], 'grass.pack': ['ground.paint', 'trees.pack'],

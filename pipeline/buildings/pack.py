@@ -13,6 +13,7 @@ from pipeline.common.grid import OUT, WORK, LEAF, parse, leaves, corner
 from pipeline.common.ground import height
 from pipeline.common import tiles
 from pipeline.common.landmarks import replaced, outline
+from pipeline.buildings.fronts import Fronts
 from pipeline.buildings.reconstruct import prism
 from pipeline.buildings import porch
 TRIM = 300                               # metres from a 500 m leaf at which its fascias, soffits and porches appear
@@ -85,14 +86,15 @@ def mesh(items, name, fine=16):
     e0, n0 = parse(name); P, N, U, C, F, A, G, E, I, k = [], [], [], [], [], [], [], [], [], 0; cm = lambda *v: np.clip(np.round(np.array(v)*100), -32000, 32000)
     for x, faces, ground in items:
         base, bid = x['ground'], x['bid']; wall, roof, kind, fh, look = skin(x, max(f[1][:, 2].max() for f in faces)-base)
-        sides, high = ground or ({}, 0.)
+        sides, high = ground or ({}, 0.); front = x.get('fronts') if ground and look < 100 else None
+        if front: fh = round(front.floors(x, kind, fh*.025, high)[1]/.025)
         for i, (w, p, t, n) in enumerate(faces):
             q = p.copy()
             if w: q[q[:, 2] < base+.05, 2] -= 3  # sink wall feet so nothing floats on a slope
             tan = np.array([-n[1], n[0]]); tan = tan/(np.linalg.norm(tan) or 1); g = sides.get(i, (0., 0.)); v = q[:, 2]-base
             u = (p[:, :2]-p[0, :2])@tan; wide = np.ptp(u); wide = 0 if not w or wide < 1.8 or v.max()-max(v.min(), 0) < 2.5 else wide
             P.append(np.c_[q[:, 0]-e0, q[:, 2], -(q[:, 1]-n0)]); N.append(np.tile([n[0], n[2], -n[1]], (len(p), 1)))
-            U.append(np.c_[u, v] if w else p[:, :2]-[e0, n0]); C.append(np.tile([*(wall if w else roof), look], (len(p), 1))); F.append(np.tile([w, kind, bid % 251, fh], (len(p), 1))); I.append(t+k); k += len(p)
+            U.append(np.c_[u, v] if w else p[:, :2]-[e0, n0]); C.append(np.tile([*(wall if w else roof), look+100*front.side(bid, kind, p, n) if w and front else look], (len(p), 1))); F.append(np.tile([w, kind, bid % 251, fh], (len(p), 1))); I.append(t+k); k += len(p)
             A.append(np.tile(cm(u.min(), wide, v.max(), high) if w else np.zeros(4), (len(p), 1))); G.append(np.tile(cm(*g), (len(p), 1))); E.append(np.tile([*(gable(u, v, np.asarray(t)) if wide and ground else (0, 0, 0)), 0], (len(p), 1)))
     if not P: return None
     m = {'POSITION': np.concatenate(P).astype('f4'), 'NORMAL': (np.concatenate(N)*127).round().astype('i1'), 'TEXCOORD_0': (np.round(np.concatenate(U)*fine)/fine).astype('f4'), 'COLOR_0': np.concatenate(C).astype('u1'), '_FACADE': np.concatenate(F).astype('u1'), '_FACE': np.concatenate(A).astype('i2')}
@@ -167,6 +169,8 @@ def main(src):
     b = pickle.load(open(d/f'{src}_built.pkl', 'rb')); fp = gpd.read_parquet(d/f'{src}_buildings.parquet'); style = {r.bid: r for r in pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').itertuples()}
     for x in b: x['style'] = style.get(x['bid'])
     gone = landmark_bids(fp); print('left to landmarks:', [n if isinstance(n, str) else i for i, n in zip(fp.bid, fp['name']) if i in gone]) if gone else None
+    fronts = Fronts(src)
+    for x in b: x['fronts'] = fronts
     b = [x for x in b if x['bid'] not in gone]; high = {}; print('buildings with no style row:', sum(x['style'] is None for x in b))
     def write(tmp):
         if not b: return None

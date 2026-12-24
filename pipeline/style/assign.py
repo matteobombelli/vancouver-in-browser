@@ -7,6 +7,7 @@ from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.style.palettes import ERAS, ROOF, wall
 from pipeline.style.known import KNOWN
+from pipeline.photos import seen
 
 RES = {'apartments', 'residential', 'house', 'detached', 'semidetached_house', 'terrace', 'dormitory', 'bungalow'}
 MATERIAL = {'glass': 1, 'brick': 4, 'stone': 4, 'clay': 4, 'concrete': 3, 'cement_block': 3, 'wood': 5, 'metal': 6}
@@ -102,6 +103,7 @@ def decide(x):
         elif zone.startswith('RM') or (x.rows >= 20 and h > 18): res = True
         else: com = True
     old = y < 1940
+    if cls == 'construction': return 3, .6, 'under construction, bare concrete'
     mat = MATERIAL.get(x.facade_material)
     if mat:
         if mat == 1 and res and h > 25: mat = 2
@@ -163,9 +165,10 @@ def main(src):
         facade_color=o.facade_color, facade_material=o.facade_material, roof_color=o.roof_color, roof_material=o.roof_material,
         year=par.year, rows=par.rows.fillna(0), zone=par.zone, herit=heritage(b), pct=roofs_intensity(b, src)))
     d[['cls', 'sub', 'zone']] = d[['cls', 'sub', 'zone']].astype(object).where(d[['cls', 'sub', 'zone']].notna(), None)
+    late = b.method.eq('post2022').values if 'method' in b else np.zeros(len(b), bool); d['year'] = d.year.where(~late | (d.year >= 2021), 2024.)      # newer than the scan: the roll's year is that of the house before
     house = (d.h < 14) & (d.area < 330) & (d.cls.isin(['house', 'detached', 'semidetached_house', 'bungalow']) | d.cls.isna() & d.zone.map(lambda z: z is None or str(z).startswith('R')))
     d['y'] = d.year.fillna(pd.Series(np.where(d.h > 60, 1995, np.where(house, guess_years(b, d.year.to_numpy(float), house.to_numpy()), 1972)), d.index))     # no year: guess
-    known = {}
+    known = {}; SEEN = seen.table('walls')
     for key, v in KNOWN.items():
         hit = d.name == key if isinstance(key, str) else b.geometry.intersects(shapely.Point(key))
         if not hit.any(): print('known not found:', key)
@@ -179,7 +182,11 @@ def main(src):
             style, conf, why = decide(x)
             if np.isnan(x.year): conf -= .2; why += ' (no year)'
             pal = wall(style, era(x.y), int(np.searchsorted(EDGE, x.y, 'right'))); w = hexrgb(x.facade_color)
-            if w: why += ', osm colour'
+            p = SEEN.get(x.bid); p = p and max(p, key=lambda q: q['year']); p = None if p and late[x.Index] and float(p['year'] or 0) < 2024 else p          # a photo from before shows what stood there
+            if p and p['matter'] == 'brick' and style in (1, 2, 3): style = 4
+            elif p and p['matter'] in ('stucco', 'concrete', 'metal') and style == 4: style = 3
+            if p: w = seen.paint(p['wall']); why += ', photo'
+            elif w: why += ', osm colour'
             else: w = shade(pal[mix(x.bid, 1) % len(pal)], x.bid, 2, .05)
             r, rw = roof(x, style); why += f'; {rw}'; fh = floor_height(x, style)
         out.append((x.bid, x.id, style, *w, *r, fh, look(x, style), conf, why))

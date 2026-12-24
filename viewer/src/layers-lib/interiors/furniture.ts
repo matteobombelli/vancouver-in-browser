@@ -102,7 +102,7 @@ const PATTERN: Partial<Record<Goods, number>> = { books: 1, bottles: 2, wine: 2,
 /** One shelf's worth from x0 to x1, standing at y with its front at z. From afar it is a painted panel, close by the things themselves stand before it. */
 export function stock(m: Maker, r: Rng, x0: number, x1: number, y: number, z: number, deep: number, high: number, what: Goods, full = .92) {
   const set = SETS[what]
-  m.param = (PATTERN[what] ?? 0) * 16 + Math.floor(r() * 16); m.panel((x0 + x1) / 2, y, z - deep + .012, x1 - x0, high * .82, pick(r, set), MAT.goods, [x0, 0, x1, 0, x1, 1, x0, 1]); m.param = 128
+  m.param = (PATTERN[what] ?? 0) * 16 + Math.floor(r() * 16); m.panel((x0 + x1) / 2, y, z - Math.min(deep - .012, what === 'folded' || what === 'linen' ? .3 : .21), x1 - x0, high * .82, pick(r, set), MAT.goods, [x0, 0, x1, 0, x1, 1, x0, 1]); m.param = 128
   m.small(() => {
     for (let x = x0 + .01; x < x1 - .05;) {
       const c = pick(r, set), gap = r() > full, left = x1 - x, n = 1 + Math.floor(r() * 4)
@@ -137,7 +137,7 @@ export interface Rack { frame: number; mat: number; back: number; board: number;
 export function shelves(m: Maker, r: Rng, w: number, h: number, deep: number, levels: number, k: Rack, what: Goods | Goods[], foot = .12) {
   const bays = Math.max(1, Math.round(w)), s = w / bays, zf = deep / 2, zb = -zf, step = (h - foot) / levels
   m.panel(0, foot, zb + .005, w, h - foot, k.back, k.mat, [0, 0, w, 0, w, h, 0, h])
-  for (let i = 0; i <= bays; i++) { const inner = i % bays > 0, t = inner ? .012 : .02, X = Math.min(Math.max(-w / 2 + s * i, -w / 2 + t), w / 2 - t); m.box(X - t, X + t, 0, h, zb, zf - (inner ? .02 : 0), k.frame, k.mat, 'kb') }
+  for (let i = 0; i <= bays; i++) { const inner = i % bays > 0, t = inner ? .012 : .02, X = Math.min(Math.max(-w / 2 + s * i, -w / 2 + t), w / 2 - t); m.box(X - t, X + t, 0, h - .005, zb, zf - (inner ? .02 : 0), k.frame, k.mat, 'kb') }
   m.box(-w / 2, w / 2, 0, foot, zb, zf - .03, tone(k.frame, .6), k.mat, 'bk')
   for (let l = 0; l <= levels; l++) { const y = foot + step * l; m.box(-w / 2, w / 2, y - (l === levels ? .025 : 0), y + (l === levels ? 0 : .022), zb, zf - (l ? .015 : 0), k.board, k.boardMat, 'klr') }
   for (let l = 0; l < levels; l++) for (let i = 0; i < bays; i++) { const x = -w / 2 + s * i + .025; stock(m, r, x, x + s - .05, foot + step * l + .022, zf - .02, deep - .02, step - .05, Array.isArray(what) ? pick(r, what) : what) }
@@ -246,7 +246,7 @@ export function picture(m: Maker, r: Rng, w: number, h: number, y: number, frame
 export function screen(m: Maker, w: number, y: number, c = 0x3a6a9a, z = 0) { m.cube(0, y - .015, z - .02, w + .03, w * .5625 + .03, .04, 0x17181a, MAT.gloss, 'k'); m.panel(0, y, z + .002, w, w * .5625, c, MAT.screen) }
 export function mirror(m: Maker, w: number, h: number, y: number, frame: number) { m.cube(0, y - .03, .01, w + .06, h + .06, .03, frame, MAT.wood, 'k'); m.panel(0, y, .027, w, h, 0xd8dee0, MAT.mirror) }
 export function door(m: Maker, w: number, h: number, c: number, trim: number, sign?: Lettering, lit = false) { // a closed door in a wall, its face at z = 0
-  m.box(-w / 2 - .07, w / 2 + .07, 0, h + .07, 0, .03, trim, MAT.paint, 'kb'); m.box(-w / 2, w / 2, 0, h, .02, .045, c, MAT.wood, 'kb'); m.box(w / 2 - .12, w / 2 - .04, .98, 1.0, .045, .09, STEEL, MAT.metal, 'k')
+  m.box(-w / 2 - .07, w / 2 + .07, 0, h + .07, 0, .03, trim, MAT.paint, 'kb'); m.box(-w / 2, w / 2, 0, h, .02, .045, c, WOODS.includes(c) ? MAT.wood : MAT.paint, 'kb'); m.box(w / 2 - .12, w / 2 - .04, .98, 1.0, .045, .09, STEEL, MAT.metal, 'k')
   if (sign && lit) { m.param = 130; m.cube(0, h + .1, .04, .36, .17, .06, 0xb3231b, MAT.lamp, 'k'); m.param = 128; m.text(sign, 0, h + .11, .071, .15, 0xc8322a, .33) } else if (sign) m.text(sign, 0, h * .72, .047, .07, 0xe8e6e0, w * .8)
 }
 export function lift(m: Maker, w: number, h: number, metal: number, num?: Lettering) {
@@ -326,3 +326,28 @@ export function pegboard(m: Maker, r: Rng, w: number, h: number, y: number) {
     if (k < .3) { m.cube(x, v, .035, .03, .13, .03, c, MAT.gloss); m.cube(x, v + .13, .035, .012, .12, .012, STEEL, MAT.metal) } else if (k < .5) { m.cube(x, v, .035, .025, .22, .025, 0x9a6b40, MAT.wood); m.cube(x, v + .2, .04, .1, .035, .03, STEEL, MAT.metal) } else if (k < .85) { m.param = Math.floor(r() * 255); m.panel(x, v, .04, .09, .17, c, MAT.label); m.param = 128 }
   } })
 }
+export function bed(m: Maker, w: number, c: number, wood: number) { // its head at -z
+  m.soft(0, .12, 0, w, .2, 2.05, .02, wood, MAT.wood); m.soft(0, .3, .02, w - .06, .24, 1.96, .08, WHITE); m.soft(0, .36, .32, w + .02, .22, 1.4, .07, c); m.soft(0, .1, -1.03, w + .08, .95, .08, .03, wood, MAT.wood); for (const x of w > 1.2 ? [-w / 4, w / 4] : [0]) m.soft(x, .52, -.72, Math.min(.62, w / 2 - .06), .15, .4, .07, WHITE); m.block(w, 2.1, .6)
+}
+/** A wheel that stands on y, its axle across x. */
+export function wheel(m: Maker, x: number, y: number, z: number, R: number, w: number, rim: number) { for (let i = 0, n = 12; i < n; i++) { const p = (k: number, dx: number, q = R): V3 => [x + dx, y + R + Math.sin(k / n * 6.283) * q, z + Math.cos(k / n * 6.283) * q]; m.quad(p(i, -w / 2), p(i, w / 2), p(i + 1, w / 2), p(i + 1, -w / 2), 0x1f2022, MAT.fabric); for (const s of [-1, 1]) for (const [a, b, c] of [[.66, 1, 0x1f2022], [.001, .66, rim]]) { const t = [p(i, s * w / 2, R * a), p(i, s * w / 2, R * b), p(i + 1, s * w / 2, R * b), p(i + 1, s * w / 2, R * a)] as const; s < 0 ? m.quad(...t, c, MAT.gloss) : m.quad(t[3], t[2], t[1], t[0], c, MAT.gloss) } } }
+/** A plain car, 4.4 m long, its nose towards z; y = how high it hangs on a hoist. */
+export function car(m: Maker, c: number, y = 0) {
+  // its outline from the front bumper over the roof to the back, half as wide as the first number; then the sides, pillars, lights
+  const P: V3[] = [[.8, .26, 2.12], [.84, .5, 2.2], [.8, .76, 2.1], [.8, .96, 1.02], [.6, 1.42, .28], [.6, 1.44, -.95], [.76, 1.06, -1.72], [.8, 1, -2.08], [.84, .62, -2.18], [.8, .28, -2.1]], at = (i: number, s: number): V3 => [P[i][0] * s, y + P[i][1], P[i][2]], dark = 0x1c2429, G = MAT.gloss, glass = (i: number) => i === 3 || i === 5
+  for (let i = 0; i < 9; i++) m.quad(at(i, -1), at(i, 1), at(i + 1, 1), at(i + 1, -1), glass(i) ? dark : i === 0 || i === 8 ? tone(c, .5) : c, glass(i) ? MAT.glassy : G)
+  m.quad(at(9, -1), at(9, 1), at(0, 1), at(0, -1), 0x2a2b2d, MAT.paint)
+  for (const s of [-1, 1]) { const side = (a: V3, b: V3, d: V3, e: V3, k: number, mat: number) => s > 0 ? m.quad(a, b, d, e, k, mat) : m.quad(e, d, b, a, k, mat), belly = (z: number, h: number): V3 => [s * .87, y + h, z]
+    side(at(0, s), at(9, s), belly(-2, .6), belly(2, .6), tone(c, .8), G); side(belly(2, .6), belly(-2, .6), at(7, s), at(3, s), c, G); side(belly(2, .6), at(3, s), at(2, s), at(1, s), c, G); side(at(0, s), belly(2, .6), at(1, s), at(1, s), c, G); side(at(9, s), at(8, s), at(8, s), belly(-2, .6), c, G); side(belly(-2, .6), at(8, s), at(7, s), at(7, s), c, G)
+    side(at(3, s), at(7, s), at(6, s), at(6, s), c, G); side(at(3, s), at(6, s), at(5, s), at(4, s), dark, MAT.glassy); for (const [i, j, w] of [[3, 4, .06], [6, 5, .12], [4, 5, .05]]) m.bar(at(i, s), at(j, s), w, c, G); m.bar([s * .8, y + .98, -.4], [s * .61, y + 1.42, -.4], .07, dark, G); m.soft(s * .95, y + .94, .72, .16, .13, .1, .03, c, G)
+    for (const z of [-1.32, 1.34]) { const k = 9; for (let i = 0; i < k; i++) { const q = (t: number): V3 => [s * .876, y + .33 + Math.sin(t / k * Math.PI) * .39, z - s * Math.cos(t / k * Math.PI) * .39]; m.quad([s * .876, y + .27, z], q(i), q(i + 1), q(i + 1), 0x111214, MAT.paint) } wheel(m, s * .79, y, z, .33, .2, 0x9a9fa3) }
+    m.soft(s * .6, y + .62, 2.1, .36, .13, .16, .04, 0xe8eaec, G); m.soft(s * .62, y + .72, -2.08, .3, .14, .14, .04, 0x9a1f1a, G) }
+  m.cube(0, y + .4, 2.2, .9, .16, .02, 0x17181a, G); m.cube(0, y + .5, -2.19, .4, .11, .02, WHITE, G); m.block(1.75, 4.4, y + 1.44, 0, 0, y ? y + .2 : 0)
+}
+export function bike(m: Maker, c: number) { // seen from the side along x, its front wheel towards z
+  for (const z of [-.52, .52]) for (let i = 0; i < 12; i++) { const p = (k: number): V3 => [0, .34 + Math.sin(k / 12 * 6.283) * .32, z + Math.cos(k / 12 * 6.283) * .32]; m.bar(p(i), p(i + 1), .035, 0x232426, MAT.gloss) }
+  const B: V3 = [0, .3, -.06], S: V3 = [0, .82, -.2], H: V3 = [0, .84, .36], R: V3 = [0, .34, -.52]; for (const [a, b] of [[R, B], [B, S], [S, H], [B, [0, .72, .39] as V3], [R, S]]) m.bar(a, b, .032, c, MAT.gloss); m.bar(H, [0, .34, .52], .03, c, MAT.gloss); m.bar(S, [0, .93, -.23], .025, STEEL); m.soft(0, .93, -.25, .13, .05, .26, .02, BLACK, MAT.gloss); m.bar(H, [0, .98, .34], .025, STEEL); m.bar([-.26, .98, .36], [.26, .98, .36], .028, BLACK, MAT.gloss); m.block(.5, 1.7, 1)
+}
+/** A television or a poster in a light box: a lit picture, no words. */
+export function tv(m: Maker, w: number, y: number, seed: number, z = 0) { m.cube(0, y - .015, z - .02, w + .03, w * .5625 + .03, .04, 0x17181a, MAT.gloss, 'k'); m.param = Math.floor(seed * 100); m.panel(0, y, z + .002, w, w * .5625, 0x3a6a9a, MAT.view); m.param = 128 }
+export function lampOn(m: Maker, r: Rng) { m.lathe(0, 0, 0, [[.07, 0], [.08, .1], [.03, .24], [.015, .3]], 12, pick(r, [0xe4ddc9, 0x2f5d6b, 0xb08d4c, 0x3a3c3f]), MAT.gloss); m.param = 140; m.lathe(0, 0, .28, [[.16, 0], [.11, .2]], 14, 0xffe6c0, MAT.lamp); m.param = 128 }

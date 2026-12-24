@@ -3,24 +3,26 @@ import type { Font } from './text'
 import { pick, tone, WOODS, BLACK, WHITE, CHROME, BRASS, type Rng } from './furniture'
 // What pipeline/interiors/pack.py says about a room, and the colours and materials it gets by trade.
 export interface Bays { px: number; pitch: number; n: number; lo: number; hi: number; y0: number; y1: number; s0: number; s1: number }
-export interface Shop { x: number; y: number; z: number; yaw: number; W: number; D: number; /** to the ceiling, and to the head of the wall by the window */ H: number; top: number; kind: string; seed: number; name: string; num: number; bays: Bays; back: number; panes: number; transom: number; frame: number; house: boolean
+export interface Pane { bays: Bays; back: number; panes: number; transom: number; frame: number; house: boolean }
+export interface Shop extends Pane { x: number; y: number; z: number; yaw: number; W: number; D: number; /** to the ceiling, and to the head of the wall by the window */ H: number; top: number; kind: string; seed: number; name: string; num: number;
   /** Left and right of the room, how much of a painted window it hides behind a pier. */ sl: number; sr: number
+  /** A corner shop's second shop window: in the right or left side wall, its bays counted from the left as seen from that street. */ side?: Pane & { right: boolean }
   door: { x: number; w: number; h: number; colour: number; /** 0 none, 1 single, 2 pair, 3 main door of a building, 4 front door of a home */ kind: number; form: number }; wall: number }
 export interface Look { floor: number; floorMat: number; wall: number; wallMat: number; accent: number; accentMat: number; ceiling: number; ceilingMat: number; trim: number; wood: number; metal: number; seat: number; lamp: 'panel' | 'pot' | 'pendant' | 'strip' | 'track' | 'globe'; shade: number; light: number; power: number; font: Font; /** a chain whose colours people know */ brand?: boolean; style: number; /** the lower part of the walls, where it differs: height, colour, material */ dado?: [number, number, number] }
 
 const WARM = 0xffd9a8, SOFT = 0xffe8cc, COOL = 0xf2f6ff
 const PALETTES: { [k: string]: number[][] } = { // wall, accent, seat, metal
   cosy: [[0xe9e2d3, 0x3f5148, 0x7a4a2e, BLACK], [0xd9cdb8, 0x7a3a2c, 0x33403c, BLACK], [0xf0ece2, 0x26384a, 0xb0793e, BRASS], [0xe4ded6, 0x8a5a3c, 0x4a4640, BLACK], [0xdfe3dc, 0x55684f, 0x94622f, BRASS], [0xefe6da, 0xb56a4a, 0x2e4644, BLACK]],
-  dark: [[0x4a4440, 0x2b2320, 0x6a2a22, BRASS], [0x37423f, 0x1f2b29, 0x5a4030, BRASS], [0x5a4a40, 0x3a2418, 0x2a2a2c, BLACK], [0x3d4250, 0x22283a, 0x7a5a34, BRASS]],
+  dark: [[0x7d7268, 0x4a3a32, 0x7a3228, BRASS], [0x5c6e68, 0x33473f, 0x6a4a36, BRASS], [0x8f7a68, 0x573a28, 0x3a3a3c, BLACK], [0x5f6880, 0x343e58, 0x8a653c, BRASS]],
   bright: [[0xf0eee8, 0x5a7688, 0x55595c, CHROME], [0xeeeee9, 0x688472, 0x4a4d50, CHROME], [0xf1eee6, 0x9a6048, 0x3a3c3f, CHROME], [0xecedec, 0x4f5a6c, 0x2f3336, CHROME], [0xf0ece2, 0xa88c58, 0x47433e, CHROME]],
   calm: [[0xf0eeea, 0xc7b8a4, 0x9a8f80, BRASS], [0xeceeed, 0x8fa39a, 0x5f6b66, CHROME], [0xf2ede8, 0xd9b8a8, 0x7a6a62, BRASS], [0xe6e4e0, 0x55585c, 0x3a3c40, BLACK]],
 }
 const { planks, tile, checker, terrazzo, concrete, carpet, marble, herringbone, hex, paint, brick, subway, wood: WOOD, slats, wallpaper, ceiling: GRID } = MAT
 const FLOORS: [string, [number, number][]][] = [
-  ['grocery supermarket pharmacy laundry goods hardware electronics', [[0xd9d6cc, terrazzo], [0xcfd2d2, concrete], [0xe2dfd6, terrazzo], [0xb9b7b0, concrete]]], ['noodle fastfood', [[0xc9b79a, tile], [0x8f8a80, tile], [0xb5b2ab, checker], [0xa9a69e, concrete], [0xd8d4c8, hex]]],
+  ['grocery supermarket pharmacy laundry hardware electronics', [[0xd9d6cc, terrazzo], [0xcfd2d2, concrete], [0xe2dfd6, terrazzo], [0xb9b7b0, concrete]]], ['noodle fastfood', [[0xc9b79a, tile], [0x8f8a80, tile], [0xb5b2ab, checker], [0xa9a69e, concrete], [0xd8d4c8, hex]]],
   ['barber', [[0xc4c1ba, checker], [0x9a6b45, planks]]], ['bank clinic office travel', [[0x6a7078, carpet], [0xcfc8ba, tile], [0x7c746a, carpet], [0xb89468, planks]]], ['hotel offices flats', [[0xddd8ce, marble], [0xcfcac0, terrazzo], [0xb8b0a4, marble], [0xc9b79a, tile]]],
   ['gym', [[0x35373a, carpet], [0x2f3134, concrete]]], ['garage vacant', [[0x9a9a96, concrete]]], ['hall library', [[0xb08a5c, planks], [0xcfc8ba, tile], [0x5f6b72, carpet]]], ['worship', [[0x8a5a34, planks], [0x7a2f2a, carpet]]],
-  ['clothes shoes gallery optician', [[0xc9a677, planks], [0xb9b7b0, concrete], [0xe0dcd2, terrazzo], [0xa5784a, herringbone]]], ['house', [[0xa5784a, planks], [0x7d5636, planks], [0xc49a66, planks], [0xb07d4a, herringbone], [0xb8ad9a, carpet]]],
+  ['clothes shoes gallery optician furniture sports jewels', [[0xc9a677, planks], [0xb9b7b0, concrete], [0xe0dcd2, terrazzo], [0xa5784a, herringbone]]], ['house', [[0xa5784a, planks], [0x7d5636, planks], [0xc49a66, planks], [0xb07d4a, herringbone], [0xb8ad9a, carpet]]],
   ['', [[0xa5784a, planks], [0x7d5636, planks], [0xc49a66, planks], [0xa9a69e, concrete], [0xb07d4a, herringbone], [0xd8d4c8, hex], [0xb5b2ab, checker]]],
 ]
 // The plain colours people expect of a chain: wall, back wall and counter, seats. No marks, no lettering of theirs.
@@ -35,27 +37,31 @@ const BRANDS: [string, number, number, number][] = [
   ['telus|koodo', 0xf1f0f2, 0x543a74, 0x5f8240], ['rogers', 0xf2f0ef, 0xa8262c, 0x4a4c50], ['\\bbell\\b|best buy', 0xf0f1f3, 0x244c86, 0xcfa832], ['\\bfido\\b', 0xf1efe6, 0xcfa832, 0x3a3c3f], ['freedom mobile', 0xf2efea, 0xb8581f, 0x3a3c3f], ['staples|canadian tire', 0xf2f0ef, 0xa0262c, 0x3a3c3f], ['home depot', 0xefece6, 0xb8601f, 0x3a3c3f], ['indigo|chapters', 0xefe9dd, 0x23405a, 0x6b4a34], ['purdys', 0xf1ecee, 0x5a2f64, 0xcfc2ae], ['cobs bread', 0xf1e9da, 0x8a3a24, 0xb98a58], ['liquor store', 0xf0eee8, 0x2a3f5f, 0x6b2a22],
 ]
 const known = BRANDS.map(([k, ...c]) => [new RegExp(k, 'i'), ...c] as [RegExp, number, number, number])
-const HIGH: { [k: string]: number } = { worship: 7, gym: 4.4, garage: 4.6, library: 4.2, supermarket: 4.4, hotel: 4.5, offices: 3.7, hall: 3.7, flats: 3.4, gallery: 3.8, house: 9 }
+const HIGH: { [k: string]: number } = { worship: 7, gym: 4.4, garage: 4.6, library: 4.2, supermarket: 4.4, hotel: 4.5, offices: 3.7, hall: 3.7, flats: 3.4, gallery: 3.8, furniture: 3.9, sports: 3.7, house: 9 }
 /** How high the ceiling hangs: a small shop's is lower than the head of its window; by the glass the room stays open to the full height. */
-export const ceilingOf = (kind: string, area: number, seed: number) => HIGH[kind] ?? 2.95 + Math.min(area, 160) / 160 * .6 + seed % 4 * .08
+const ceilingOf = (kind: string, area: number, seed: number) => HIGH[kind] ?? 2.95 + Math.min(area, 160) / 160 * .6 + seed % 4 * .08
+/** The height of a room and of its strip by the glass: `full` is what the building has, `glass` the head of the tallest window. Where that is only a little above the ceiling, the ceiling is higher. */
+export function heights(kind: string, area: number, seed: number, full: number, glass: number): [number, number] { const c = Math.min(full, ceilingOf(kind, area, seed)), up = Math.min(full, glass + .06), H = up > c && up < c + .5 ? up : c; return [H, Math.max(H, up)] }
 
+/** Shops that sell anything cheaply look like a store, not like a gift shop. */
+export const CHEAP = /dollar|discount|warehouse|surplus|liquidat|trading|import|mart\b/i
 export function look(kind: string, r: Rng, name = ''): Look {
-  const l = plain(kind, r), b = name ? known.find(k => k[0].test(name)) : undefined
+  const l = plain(kind === 'goods' && CHEAP.test(name) ? 'hardware' : kind, r), b = name ? known.find(k => k[0].test(name)) : undefined
   if (b && !'offices flats hotel hall'.includes(kind)) { [, l.wall, l.accent, l.seat] = b; l.brand = true; l.accentMat = l.accentMat === MAT.brick || l.accentMat === MAT.wood || l.accentMat === MAT.slats ? MAT.paint : l.accentMat; l.trim = 0xe9e6de; if (l.dado) l.dado = undefined; l.power = Math.max(l.power, .95) }
   return l
 }
 function plain(kind: string, r: Rng): Look {
   const is = (s: string) => s.split(' ').includes(kind)
-  const group = is('bar cannabis') || is('restaurant') && r() < .4 || is('barber') && r() < .5 ? 'dark' : is('cafe bakery noodle books florist pets restaurant barber house liquor') ? 'cosy' : is('salon clothes shoes gallery optician hotel flats offices worship library') ? 'calm' : 'bright'
+  const group = is('bar cannabis') || is('restaurant') && r() < .4 || is('barber') && r() < .5 ? 'dark' : is('cafe bakery noodle books florist pets restaurant barber house liquor goods furniture') ? 'cosy' : is('salon clothes shoes gallery optician hotel flats offices worship library jewels') ? 'calm' : 'bright'
   const [wall, accent, seat, metal] = pick(r, PALETTES[group]), wood = pick(r, WOODS), [floor, floorMat] = pick(r, FLOORS.find(f => !f[0] || is(f[0]))![1])
-  const tiles = is('grocery supermarket pharmacy bank clinic laundry goods electronics office travel hardware fastfood liquor'), bare = is('gym garage') || !is('flats house hotel worship') && r() < .3
+  const tiles = is('grocery supermarket pharmacy bank clinic laundry electronics office travel hardware fastfood liquor'), bare = is('gym garage') || !is('flats house hotel worship') && r() < .3
   const [ceiling, ceilingMat] = tiles ? [0xf2f1ec, GRID] : bare ? pick(r, [[0x2a2b2d, paint], [0x8d8b86, concrete], [0x3a3532, WOOD]]) : [0xf0eee8, paint]
   const accentMat = is('cafe bakery noodle restaurant bar barber') ? pick(r, [brick, subway, WOOD, paint, slats, paint]) : is('house') ? pick(r, [paint, wallpaper, paint]) : is('hotel offices flats') ? pick(r, [WOOD, marble, slats, paint]) : paint
   const back = accentMat === brick ? pick(r, [0xa8674a, 0x8a5540, 0xc9c0b4]) : accentMat === subway ? pick(r, [0xe9e8e2, 0x3f6a60, 0x2f4a5a, 0xd9e0d8]) : accentMat === WOOD || accentMat === slats ? wood : accentMat === marble ? 0xd8d4cb : accent
-  const lamp = tiles ? 'panel' : is('gym garage') ? 'strip' : is('clothes shoes gallery optician') ? 'track' : is('house') ? 'globe' : is('flats offices hall library salon') ? pick(r, ['pot', 'strip', 'globe'] as const) : is('cafe restaurant bar bakery noodle barber florist books hotel worship') ? pick(r, ['pendant', 'pendant', 'track'] as const) : 'pot'
+  const lamp = tiles ? 'panel' : is('gym garage') ? 'strip' : is('clothes shoes gallery optician furniture sports') ? 'track' : is('house') ? 'globe' : is('flats offices hall library salon') ? pick(r, ['pot', 'strip', 'globe'] as const) : is('cafe restaurant bar bakery noodle barber florist books hotel worship') ? pick(r, ['pendant', 'pendant', 'track'] as const) : 'pot'
   return {
     floor, floorMat, wall: is('garage') ? 0xb9b8b2 : is('vacant') ? 0xd9d6ce : wall, wallMat: paint, accent: is('vacant') ? 0xcfcbc2 : back, accentMat, ceiling, ceilingMat, trim: group === 'dark' ? tone(wall, .7) : 0xe9e6de, wood, metal, seat, lamp, shade: pick(r, [BLACK, 0x2f4a40, BRASS, WHITE, 0x7a2f2a, 0x3a4a5a]),
-    light: tiles || is('gym garage gallery') ? pick(r, [SOFT, COOL]) : is('clothes shoes optician salon') ? SOFT : WARM, power: group === 'dark' ? .85 : is('grocery supermarket pharmacy electronics') ? 1.15 : is('house flats worship') ? .7 : is('vacant') ? .2 : .95,
+    light: tiles || is('gym garage gallery sports') ? pick(r, [SOFT, COOL]) : is('clothes shoes optician salon jewels furniture') ? SOFT : WARM, power: group === 'dark' ? 1.15 : is('grocery supermarket pharmacy electronics') ? 1.15 : is('house flats worship') ? .95 : is('vacant') ? .5 : .95,
     font: is('cafe bakery florist') ? pick(r, ['chalk', 'script', 'serif', 'futura'] as const) : is('bar barber') ? pick(r, ['slab', 'type', 'serif'] as const) : is('books gallery restaurant hotel') ? pick(r, ['serif', 'futura', 'light'] as const) : pick(r, ['sans', 'futura', 'light'] as const), style: Math.floor(r() * 1e6),
     dado: is('cafe bakery restaurant noodle bar barber hotel') && r() < .65 ? pick(r, [[1.12, wood, WOOD], [1.3, tone(wall, .62), paint], [1.05, wood, slats], [1.35, pick(r, [0xe9e8e2, 0x3f6a60, 0x2f4a5a, 0x8a3f30]), subway], [1.2, accent, paint]]) : is('house') && r() < .35 ? [.95, 0xe9e6de, paint] : is('clinic salon library hall flats') && r() < .3 ? [1.1, tone(wall, .8), paint] : undefined,
   }

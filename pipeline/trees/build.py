@@ -112,12 +112,21 @@ def trees(src, walls=None):
         slim = (free & ~t.wood & (t.radius < 1.7) & (t.height > 6) & (ratio > 4.5)).to_numpy(); P = poles(src)
         by = cKDTree(P).query(t[['e', 'n']].to_numpy(float))[0] < 1.5 if len(P) else np.zeros(len(t), bool)
         mast |= slim & ((t.filled < .32).to_numpy() | by) | (free & by & (t.radius < 1.3)).to_numpy()
+        # container cranes, building cranes and pylons: 25-75 m tall and far slimmer than any fir that stands clear, and stretched out, cliff-steep, bare for most of their height or hardly hit by the scan
+        lone = (free & ~t.wood & (t.height > 24) & (ratio > 14)).to_numpy()
+        mast |= lone & ((t.height > 55) | (t.elong > 2.2) | (t.slope > 9) | (t.slope < 1.5) | (t.base > .6) | (t.points < 2.5*t.height)).to_numpy()
+        # in a port terminal what stands clear of the edge is containers, yard cranes, heaps and conveyors
+        yard = docks(src); mast |= free.to_numpy() & shapely.contains_xy(yard, t.e.to_numpy(float), t.n.to_numpy(float))
         # flagpoles, masts and lamps on a landmark's decks pass for trees; keep only recorded ones there
         marks, at = outline(), gpd.GeoSeries.from_xy(t.e, t.n); mast |= free.to_numpy() & np.where(t.wood | (by_fixed(t) < 40), at.intersects(marks.buffer(1)), at.intersects(marks.buffer(5))) # in a wood, and round trees that carry a walk, the forest comes right up to it
     t = understorey(t[~mast].reset_index(drop=True), d, wood, src); t['wood'] = shapely.contains_xy(wood, t.e.to_numpy(float), t.n.to_numpy(float)); t['city'] = t.city.fillna(False).astype(bool)
     if 'base' not in t: t['base'] = np.nan
     e0, n0 = parse(src)
     return t, int(((c.e >= e0) & (c.e < e0+SRC) & (c.n >= n0) & (c.n < n0+SRC)).sum()), int(mast.sum())
+
+def docks(src):
+    e0, n0 = parse(src); g = vec('osm_land_use', shapely.box(e0-MARGIN, n0-MARGIN, e0+SRC+MARGIN, n0+SRC+MARGIN)); g = g[g['class'].eq('industrial') & g.name.fillna('').str.contains('Terminal|Centerm|Vanterm')]
+    y = shapely.buffer(shapely.union_all(g.geometry.values), -15) if len(g) else shapely.Polygon(); shapely.prepare(y); return y
 
 def poles(src):
     e0, n0 = parse(src); box = shapely.box(e0-MARGIN, n0-MARGIN, e0+SRC+MARGIN, n0+SRC+MARGIN); g = vec('osm_detail', box); g = g[(g.geom_type == 'Point') & g.kind.astype(str).str.contains('pole|tower|lamp')]

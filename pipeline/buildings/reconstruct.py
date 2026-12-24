@@ -183,7 +183,8 @@ def shape_of(job):
     """One building, in its own frame -> dict for the tile (see reconstruct)."""
     bid, g, P, z0, near, known, front, built, tall, guess = job; a = bearing(g); c = np.array(g.centroid.coords[0]); to = lambda x: shapely.transform(x, lambda t: turn(t-c, a)); O = orient(to(g), 1.); S = np.c_[turn(P[:, :2]-c, a), P[:, 2:]]; shapely.prepare(O); known = [orient(to(k), 1.) for k in known]; S = S[shapely.contains_xy(O, S[:, 0], S[:, 1])]
     area = O.area; sure = S[S[:, 3] > .4]; method = 'roof'; n = len(sure); seen = len(np.unique(np.floor(sure[:, :2]), axis=0))/max(area, 1) if n else 0
-    if tall:                                                                       # built after the scan: the height on record
+    if isinstance(tall, list): parts, e, method = [house.Part((*b[::2], *b[1::2]), np.array([[z0+h, 0, 0]]), poly=orient(q, 1.)) for x, h in tall for q in polys(O.intersection(to(x)) if x is not tall[0][0] else O) if q.area > 5 for b in [q.bounds]], np.nan, 'post2022'          # the shape renew.py gives it
+    elif tall:                                                                     # built after the scan: the height on record
         parts, e, method = (house.common(O, z0+max(tall-1.6, 2.6), guess) if tall < 11 and area < 400 else [house.Part((O.bounds[0], O.bounds[2], O.bounds[1], O.bounds[3]), np.array([[z0+tall, 0, 0]]), poly=O)]), np.nan, 'post2022'
     elif n < 8: parts, e, method = house.common(O, z0+(guess[2] if guess else 3.), guess), np.nan, 'guess'
     else:
@@ -226,7 +227,7 @@ def road_decks(s):
 
 def reconstruct(s, fp, all_fp):
     """-> list of dicts per footprint: bid, method, ground, lod {'1.2': faces, '2.2': faces} (walls, then the roof within the walls), outline (the walls'), over (overhang), eaves (roof with overhang; fascias and soffits)."""
-    label(s, fp, all_fp); clear = bridges(s, fp); tree = shapely.STRtree(all_fp.geometry.values); jobs, out, lost = [], {}, []; geoms = []; e0, n0 = s['x0'], s['y1']-N*R; part = read('osm_building_parts', shapely.box(e0, n0, e0+N*R, n0+N*R)).geometry.explode(index_parts=False).values; ptree = shapely.STRtree(part); road = read('osm_roads', shapely.box(e0, n0, e0+N*R, n0+N*R)); road = road[road['class'].isin(HALF) & ~road.is_tunnel.fillna(False).astype(bool)].geometry.values; rtree = shapely.STRtree(road)
+    label(s, fp, all_fp); plan = s.pop('plan', {}); clear = bridges(s, fp[~fp.bid.isin(plan)]); tree = shapely.STRtree(all_fp.geometry.values); jobs, out, lost = [], {}, []; geoms = []; e0, n0 = s['x0'], s['y1']-N*R; part = read('osm_building_parts', shapely.box(e0, n0, e0+N*R, n0+N*R)).geometry.explode(index_parts=False).values; ptree = shapely.STRtree(part); road = read('osm_roads', shapely.box(e0, n0, e0+N*R, n0+N*R)); road = road[road['class'].isin(HALF) & ~road.is_tunnel.fillna(False).astype(bool)].geometry.values; rtree = shapely.STRtree(road)
     for row in fp.itertuples():
         g = row.geometry
         if row.lid: i, j, n, tr, top, ok = samples(s, g); z0 = base_of(s, g); st = float(np.median(s['g'][i:i+n, j:j+n][raster([g], n=n, tr=tr, dtype='uint8') > 0])); z = top[ok & (top > st+5)]; b = prism(g, st+4.7, max(float(np.median(z)) if len(z) else 0., st+7.5), under=True); out[row.bid] = dict(bid=int(row.bid), method='bridge', ground=z0, lod={'1.2': b, '2.2': b}, over=0., eaves=None)
@@ -236,10 +237,11 @@ def reconstruct(s, fp, all_fp):
     for k in ('x', 'y', 'z', 'rn', 'nr', 'cell', 'hag'): s.pop(k)
     for row, g, P in zip(fp.itertuples(), geoms, pts):
         if row.bid in out: continue
-        tall = row.height if row.height > 0 else 3.2*row.floors if row.floors > 0 else 0; i, j, n, tr = window(s, g); w = np.s_[i:i+n, j:j+n]; m = raster([g], n=n, tr=tr, dtype='uint8') > 0; bare = (s['open'][w] & (s['hgt'][w] < 1.5))[m].mean() if m.any() else 0; high = np.percentile(s['hgt'][w][m], 90) if m.any() else 0
+        shape = plan.get(row.bid); tall = row.height if row.height > 0 else 3.2*row.floors if row.floors > 0 else 0; i, j, n, tr = window(s, g); w = np.s_[i:i+n, j:j+n]; m = raster([g], n=n, tr=tr, dtype='uint8') > 0; bare = (s['open'][w] & (s['hgt'][w] < 1.5))[m].mean() if m.any() else 0; high = np.percentile(s['hgt'][w][m], 90) if m.any() else 0
         if not tall and bare > .6 and g.area > 300 and row.source != 'scan': tall = 6.                                         # no height on record: one tall storey
         site = tall > 5 and (bare > .3 and tall > max(12, high+8) or bare > .6 and (high < 2 or g.area > 300) or row.built > 2022 and tall > high+3)                 # a building site in the scan, a building on the map: built since
-        if row.source != 'scan' and m.any() and len(k := dtree.query(g, 'intersects')) and shapely.area(shapely.intersection(shapely.union_all(deck[k]), g)) > .3*g.area:
+        if shape: site = True; tall = shape if len(shape) > 1 or shape[0][1] >= 11 or g.area >= 400 else shape[0][1]
+        elif row.source != 'scan' and m.any() and len(k := dtree.query(g, 'intersects')) and shapely.area(shapely.intersection(shapely.union_all(deck[k]), g)) > .3*g.area:
             site = True; tall = min(tall or 5., max(float(np.median(s['hgt'][w][m]))-2.5, 3.))                 # it stands under a road bridge, and the scan sees only that
         if not site and bare > .1: g, *rest = sorted(polys(trimmed(s, g)), key=lambda q: -q.area) or [g]; rest = [q for q in map(lambda q: roofed(s, q), rest) if q is not None] if row.source != 'scan' else []
         else: rest = []

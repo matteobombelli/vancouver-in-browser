@@ -13,3 +13,4 @@
 - Hedge, shrub and flower leaves in the gardens (viewer/public/tiles/yards/leaves.webp, by pipeline/yards/leaves.py): ambientCG LeafSet002, 005, 017, 019, 022, 024 (CC0 1.0, https://docs.ambientcg.com/license/).
 - Leaves and needles of the trees (viewer/public/tiles/trees_art/leaf.webp, by pipeline/trees/atlas.py): ambientCG LeafSet014, 019, 022, 023, 024 (CC0 1.0) and Poly Haven fir_sapling_medium (CC0 1.0, https://polyhaven.com/license).
 - Furniture and plants in rooms, planters and gardens (simplified from data/raw/models): Poly Haven (CC0 1.0).
+- Street photos: shop fronts, doors, sign and wall colours along the main streets were read from pictures by Mapillary contributors, https://www.mapillary.com/ (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/). No picture is shown; the facts read are in pipeline/photos/shops.tsv and walls.tsv.
