@@ -1,5 +1,6 @@
 """Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC"""
 import sys, json, time, pickle, numpy as np, shapely
+from pipeline.bridges.seams import ease
 from shapely import Point
 from scipy.ndimage import binary_closing, map_coordinates
 from pipeline.common.grid import WORK, SRC, LEAF, parse, leaves, corner
@@ -30,6 +31,33 @@ class Mesh:
         for p, q in zip(Q, Q[1:]+Q[:1]): s.quads(at(p, z0), at(q, z0), at(q, z1), at(p, z1), col)
         if top: s.quads(*[at(q, z1) for q in Q], col)
 
+def joins(o, D):
+    """Other decks that lie on this one at its height (a ramp that joins, a path over the ramp): -> on(off), True for each piece whose line `off` m beside the middle lies on such a deck, where the edge stays open: parapets stood across the
+    ramps of Granville Bridge. A path along a bridge does not open the bridge's parapet, one that crosses it does. And -> even(off): the surface there. Every deck is level from side to side, the real ones lean, so they
+    met with a step of up to 0.3 m: where road decks overlap each counts the more the farther inside its own edge a point lies, so both have the same height there and each ends at the other's."""
+    p, t, n, z = o['p'], o['t'], o['n'], o['z']; foot = o['cls'] in FOOT; hw = o['width']/2; me = o['line'].buffer(hw+.5); hit = []; inside = lambda a: np.maximum(a, 0)+.12
+    for q in D:
+        if q is not o and q['cls'] != 'rail' and not q['enclosed'] and q['width'] >= 1.5 and me.distance(q['line']) <= q['width']/2: hit.append(q)
+    def met(P, zP):
+        for q in hit:
+            d = shapely.distance(q['line'], shapely.points(P)); c = d < q['width']/2
+            if not c.any(): continue
+            s = shapely.line_locate_point(q['line'], shapely.points(P)); c &= (s > 0) & (s < q['d'][-1]); h = np.interp(s, q['d'], q['z']); c = c*np.clip((1.2-np.abs(zP-h))/.5, 0, 1); yield q, d, c, h, s      # c: 1 = same deck; it fades where the two part in height
+    def on(off):
+        m = np.zeros(len(p), bool)
+        for q, d, c, h, s in met(p+n*off, z):
+            c = (c > .4) & (d < q['width']/2-.4)
+            if q['cls'] in FOOT and not foot: k = np.clip(np.searchsorted(q['d'], s), 0, len(q['d'])-1); c &= np.abs(t[:, 0]*q['t'][k, 1]-t[:, 1]*q['t'][k, 0]) > .5
+            m |= c
+        return m[1:] | m[:-1]
+    def even(off):
+        if foot: return z
+        w = np.full(len(p), inside(hw-abs(off))); v = w*z
+        for q, d, c, h, s in met(p+n*off, z):
+            if q['cls'] not in FOOT: u = c*inside(q['width']/2-d); w += u; v += u*h
+        return v/w
+    return on, even
+
 def build(M, S, o):
     """One deck: surface, kerbs, parapets, sides, underside, supports."""
     p, t, n, z, gz, d = o['p'], o['t'], o['n'], o['z'], o['gz'], o['d']; hw = o['width']/2; cls = o['cls']; foot = cls in FOOT
@@ -41,10 +69,12 @@ def build(M, S, o):
     near = np.zeros(len(d))
     for k, e in enumerate(o['ends']):
         if e == 'ground': near = np.maximum(near, np.clip(1-np.abs(d-d[-k])/8, 0, 1))
-    Zs = lambda off: z+near*(S.terrain(p+n*off)+.03-z) if near.any() else z
-    xs = np.linspace(-hw, hw, int(np.ceil(2*hw/3))+1); E = [at(x, Zs(x)) for x in xs]
-    top = CONCRETE if foot else ASPHALT
-    for a, b in zip(E[:-1], E[1:]): M.band(a, b, top if cls != 'rail' else CONCRETE)
+    on, even = joins(o, S.decks) if cls != 'rail' else (lambda off: np.zeros(len(p)-1, bool), lambda off: z)
+    def Zs(off):      # and lies on ground that comes up to it (a ramp beside it that common/ramps.py filled in): grass grew across Cambie Street. Never down a bank: the deck of Hastings Street had a hole there
+        g = S.terrain(p+n*off)+.03; h = even(off); h = h+near*np.clip((1.5-np.abs(g-h))/.7, 0, 1)*(g-h); return h if cls == 'rail' else np.where((g > h) & (g < h+.8), g, h)
+    xs = np.linspace(-hw, hw, int(np.ceil(2*hw/3))+1); E = [at(x, Zs(x)) for x in xs]; o['xs'], o['zs'] = xs, np.array([e[:, 2] for e in E], 'f4')      # the surface as it is drawn, for the lanes
+    top = CONCRETE if foot else ASPHALT; free = ~(on(-hw) & on(hw)) if foot else None      # a path is not drawn on a road's deck
+    for a, b in zip(E[:-1], E[1:]): M.band(a, b, top if cls != 'rail' else CONCRETE, free)
     mid = lambda a: (a[1:]+a[:-1])/2
     close = lambda a: a | binary_closing(np.pad(a, 12), iterations=8)[12:-12]      # no 30 m hole in a parapet where the ground humps up
     raised = close(mid(drop) > 1.0); solid = close(mid(drop) > .25)
@@ -52,12 +82,12 @@ def build(M, S, o):
     if road:
         for side in (-1, 1):
             if walk:      # sidewalk edge: a kerb face and a slab 0.15 m up
-                i, e = side*(hw-.3-walk), side*(hw-.3); A, B, K = at(i, Zs(i)+.15), at(e, Zs(e)+.15), at(i, Zs(i))
-                if side > 0: M.band(A, B, CONCRETE, raised); M.band(K, A, PARAPET, raised)
-                else: M.band(B, A, CONCRETE, raised); M.band(A, K, PARAPET, raised)
-            x = side*(hw-.55-walk); M.band(at(x-.07, Zs(x)+.02), at(x+.07, Zs(x)+.02), WHITE)
+                i, e = side*(hw-.3-walk), side*(hw-.3); A, B, K = at(i, Zs(i)+.15), at(e, Zs(e)+.15), at(i, Zs(i)); up = raised & ~on(i) & ~on(e)
+                if side > 0: M.band(A, B, CONCRETE, up); M.band(K, A, PARAPET, up)
+                else: M.band(B, A, CONCRETE, up); M.band(A, K, PARAPET, up)
+            x = side*(hw-.55-walk); M.band(at(x-.07, Zs(x)+.02), at(x+.07, Zs(x)+.02), WHITE, ~on(x))
         if hw > 3.5:
-            for x in (-.12, .12): M.band(at(x-.06, z+.02), at(x+.06, z+.02), YELLOW)
+            for x in (-.12, .12): M.band(at(x-.06, Zs(x)+.02), at(x+.06, Zs(x)+.02), YELLOW)
     thick = 1.9 if cls == 'rail' else .7 if foot else float(np.clip(hw*.22, 1.0, 1.5))
     low = z-np.minimum(thick, np.maximum(drop, 0)+.3)
     for side in (-1, 1):
@@ -67,9 +97,9 @@ def build(M, S, o):
         elif side > 0: M.band(B, A, FASCIA, solid)          # faces out to the left
         else: M.band(A, B, FASCIA, solid)
         h = .8 if cls == 'rail' else 1.0; wall = .2 if foot else .3
-        o1, i1 = at(e, z+h), at(e-side*wall, z+h); o0, i0 = at(e, z), at(e-side*wall, z)
-        if side > 0: M.band(o1, o0, PARAPET, raised); M.band(i0, i1, PARAPET, raised); M.band(i1, o1, PARAPET, raised)
-        else: M.band(o0, o1, PARAPET, raised); M.band(i1, i0, PARAPET, raised); M.band(o1, i1, PARAPET, raised)
+        o1, i1 = at(e, z+h), at(e-side*wall, z+h); o0, i0 = at(e, z), at(e-side*wall, z); up = raised & ~on(e)
+        if side > 0: M.band(o1, o0, PARAPET, up); M.band(i0, i1, PARAPET, up); M.band(i1, o1, PARAPET, up)
+        else: M.band(o0, o1, PARAPET, up); M.band(i1, i0, PARAPET, up); M.band(o1, i1, PARAPET, up)
     under = 1.15 if cls == 'rail' else hw; M.band(at(under, low), at(-under, low), UNDER, solid)
     caps(M, o, at, low, z, hw, np.r_[raised[:1], raised[-1:]], solid)
     if cls == 'rail':
@@ -217,7 +247,7 @@ def run(src):
     t0 = time.time(); S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
     S.span, S.own = part('clear'), part('decks').buffer(20, cap_style='flat')      # spans that a landmark's towers carry; decks that it draws itself
     on_lids(S, src); top = shapely.transform(carried(src, vectors(src)[1]), lambda c: c-parse(src)); D = [o for o in decks(S) if o['marked'] or shapely.intersection(o['line'], top).length < .4*o['line'].length]          # a road over a street that only the scan knows: lid() draws all of it
-    main, near = Mesh(), Mesh()
+    ease(src, D); main, near = Mesh(), Mesh(); S.decks = D
     for o in D: build(main, S, o)
     lid(main, src, D, top)
     rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']

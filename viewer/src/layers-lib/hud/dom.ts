@@ -44,6 +44,7 @@ const CSS = `
 const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
 const OGL = 'https://open-data-portal-metrovancouver.hub.arcgis.com/pages/Open%20Government%20Licence'
 const CREDITS = `
+<p>Route and arrival data used in this product or service is provided by permission of TransLink. TransLink assumes no responsibility for the accuracy or currency of the Data used in this product or service. ${link('https://www.translink.ca/about-us/doing-business-with-translink/app-developer-resources/terms-of-use', 'Terms')}, timetable of 24 December 2026.</p>
 <p>Contains information licensed under the Open Government Licences of <a href="https://opendata.vancouver.ca/pages/licence/" target="_blank" rel="noopener">Vancouver</a> (City open data), ${link(OGL, 'Metro Vancouver')} (LiDAR 2022, land cover 2020), ${link('https://geoweb.dnv.org/', 'North Vancouver')} (District GEOweb), ${link('https://data.burnaby.ca/pages/open-government-licence', 'Burnaby')} (City open data), ${link('https://www2.gov.bc.ca/gov/content?id=A519A56BC2BF44E4A008B33FCF527F61', 'British Columbia')} (ParcelMap BC; not a source for legal boundaries) and ${link('https://open.canada.ca/en/open-government-licence-canada', 'Canada')} (Natural Resources Canada, MRDEM-30).</p>
 <p>University of British Columbia: ${link('https://github.com/UBCGeodata/ubc-geospatial-opendata', 'UBC Geospatial Open Data')}, ${link('http://www.opendatacommons.org/licenses/pddl/1.0/', 'PDDL 1.0')}.</p>
 <p>Overture Maps Foundation, ${link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors')}, Microsoft: ${link('https://opendatacommons.org/licenses/odbl/1-0/', 'ODbL 1.0')}. Our merged building and road tables are offered under the same licence.</p>
@@ -52,7 +53,7 @@ const CREDITS = `
 <p>Far mountains: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.</p>
 <p>Surfaces, leaves, plants and furniture: ${link('https://polyhaven.com/license', 'Poly Haven')} and ${link('https://docs.ambientcg.com/license/', 'ambientCG')} (CC0), with thanks.</p>
 <p>Software: ${link('https://github.com/mrdoob/three.js', 'three.js')} (MIT), ${link('https://github.com/zeux/meshoptimizer', 'meshoptimizer')} (MIT). Built with ${link('https://github.com/3DBAG/roofer', 'roofer')} (GPL-3.0, used as a tool, not shipped).</p>
-<p>What no record shows is invented: windows, wall materials, rooms, gardens, many doors and some cars.</p>`
+<p>What no record shows is invented: windows, wall materials, rooms, gardens, many doors, some cars, and everyone and everything that moves. Lanes, signals, tracks and bus, SeaBus and train lines are real; nobody shown is a real person.</p>`
 
 export function build(ui: HTMLElement, touch: boolean) {
   const style = document.createElement('style')
@@ -62,7 +63,7 @@ export function build(ui: HTMLElement, touch: boolean) {
   root.className = 'hud'
   const hints = touch
     ? ['Drag to look', 'Two fingers to move', 'Pinch to zoom']
-    : ['Drag to look', 'WASD to move', 'F walk or fly', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'H hide', '? help']
+    : ['Drag to look', 'WASD to move', 'F walk or fly', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'R weather', 'M sound', 'H hide', '? help']
   root.innerHTML = `
 <button type="button" class="pill go" aria-expanded="false" aria-controls="hud-list">Go to</button>
 <button type="button" class="pill foot" aria-pressed="false">Walk</button>

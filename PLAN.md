@@ -1,6 +1,8 @@
 # Vancouver in the browser: build plan
 
-**Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into. No traffic or people yet.
+**Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into, with traffic, people, trains, boats, birds and weather.
+
+**In progress:** the life of the city (traffic, people, trains, boats, birds, weather, sounds) is built but not finished everywhere. What is left, and in which order, is in [NEXT.md](NEXT.md). The figures below were measured before it.
 
 ## Status, 24 December 2026: Burnaby, New Westminster and West Vancouver are in
 
@@ -55,7 +57,7 @@ The state before the new towns and this one, flown and loaded in turns on the sa
 - About 1,900 newer laneway houses are left out, for want of an outline. New buildings with no floors on record have a guessed height. Curv, Brewery Creek and 1229/1277 Hornby could not be told from the records.
 - Oakridge Park: the new towers stand, but the mall roof park between them is bare ground.
 
-**Next:** Surrey and White Rock (192 tiles, about 37 GB of laser scan), once Matteo has looked at these three towns and says so; how to add a town is in `docs/CONTRACTS.md`. Three things to settle there first: ground patterns must count from the tile's corner, the mountains behind end at E 522000, and the far lamps' map is full. After that, when wanted: moving traffic and people; aerial-photo colours.
+**Next:** Surrey and White Rock (192 tiles, about 37 GB of laser scan), once Matteo has looked at these three towns and says so; how to add a town is in `docs/CONTRACTS.md`. Three things to settle there first: ground patterns must count from the tile's corner, the mountains behind end at E 522000, and the far lamps' map is full. After that, when wanted: aerial-photo colours.
 
 ## What "1:1" will mean
 

@@ -1,5 +1,6 @@
 // The sky itself. Its colours are display values (not tone mapped), because three mixes fog after tone mapping
 // and the two must meet at the horizon. With env = 1 it gives linear light for reflections instead.
+import { AIR, air } from '../../core/day'
 import { BoxGeometry, DoubleSide, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three'
 /** Warm light of the city on the night sky, at the horizon. */
 export const CITY = new Vector3(.13, .085, .05)
@@ -30,6 +31,7 @@ export function skyDome(clouds: Texture) {
     uniforms: {
       sun: v(), moon: v(), zenith: v(), horizon: v(), glow: v(), halo: v(), disc: v(), cloud: v(), ground: v(),
       shadow: v(), glowAmount: f(), dark: f(), city: f(), env: f(), bright: f(1), px: f(.001), heaps: f(.55), drift: { value: new Vector2() }, clouds: { value: clouds },
+      over: f(), thick: f(), roll: { value: new Vector2() }, haze: v(), uAir: { value: air.low }, uAirUp: { value: air.up }, // bad weather
     },
     // at the far plane, after everything solid, so only the sky you can see is shaded
     vertexShader: `varying vec3 d; void main() { d = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.);
@@ -39,7 +41,8 @@ export function skyDome(clouds: Texture) {
       gl_Position.z = gl_Position.w;
 #endif
     }`,
-    fragmentShader: `uniform vec3 sun, moon, zenith, horizon, glow, halo, disc, cloud, shadow, ground; uniform float glowAmount, dark, city, env, bright, px, heaps; uniform vec2 drift; uniform sampler2D clouds; varying vec3 d;
+    fragmentShader: `${AIR} uniform vec3 haze; uniform float over, thick; uniform vec2 roll;
+      uniform vec3 sun, moon, zenith, horizon, glow, halo, disc, cloud, shadow, ground; uniform float glowAmount, dark, city, env, bright, px, heaps; uniform vec2 drift; uniform sampler2D clouds; varying vec3 d;
       float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
       float noise(vec2 p) { vec2 i = floor(p), t = fract(p); t = t * t * (3. - 2. * t);
         return mix(mix(hash(vec3(i, 1.)), hash(vec3(i + vec2(1, 0), 1.)), t.x), mix(hash(vec3(i + vec2(0, 1), 1.)), hash(vec3(i + 1., 1.)), t.x), t.y); }
@@ -76,16 +79,27 @@ export function skyDome(clouds: Texture) {
           c = mix(c, mix(mix(shadow, horizon, .35 * (1. - near)), cloud, lit), heap * mix(.94, .8, dark));
           if (dark > 0. && env < .5) c += vec3(.8, .85, 1.) * stars(v) * dark * smoothstep(.02, .18, v.y) * (1. - cover) * smoothstep(.01, .08, r);
         }
+        if (over > 0.) { // the closed ceiling: rolls of low cloud, darker where they hang lower, all of it paler towards the horizon
+          vec2 q = v.xz / (up + .11) * .5; float near = smoothstep(0., .1, up);
+          vec4 a = texture2D(clouds, q * .11 - roll * .11), b = texture2D(clouds, q.yx * .27 - roll.yx * .33 + a.g * .06), c3 = texture2D(clouds, q * .7 - roll * .9);
+          float lump = (a.r - .45) * .5 + (b.r - .45) * .34 + (c3.b - .5) * .12 + (b.g - .5) * .3; lump *= near * mix(1., .72, thick);
+          vec3 lid = mix(horizon, zenith, smoothstep(0., .5, up)) * (1. - (.42 + .1 * thick) * clamp(lump, -.4, .8)) + halo * (.16 * pow(s, 5.) + .1 * pow(s, 40.)) * (1. - .7 * thick);
+          lid += vec3(.142, .122, .108) * city * (.62 + .38 * exp(-up * 5.)) * (1. + .5 * lump); // the town's lamps from below
+          c = mix(c, lid, over); cover = max(cover, over);
+        }
+        if (uAir.w > 0.) { // haze and fog up to the clouds, or through them
+          float to = max(uAirUp.y > 0. ? max(uAirUp.x - 2.5 * uAirUp.w, cameraPosition.y + 60.) : 1500., 400.) / max(up, .004); float lose = exp(-airLoss(v * min(to, 60000.)) * uAir.w); c = mix(haze * airTint, c, lose); cover = max(cover, 1. - lose);
+        }
         if (env > .5) {
           c = mix(c, vec3(dot(c, vec3(.3, .6, .1))), .55); c *= vec3(1.03, .98, 1.); /* shade must not turn green */ c = mix(c, ground, smoothstep(0., -.08, v.y));
           gl_FragColor = vec4(pow(c, vec3(2.2)) * mix(1., bright, step(0., v.y)), 1.); return;
         }
         if (moonUp > 0.) {
           float face = smoothstep(.0095 + px, .0095 - px, r);
-          c += vec3(.22, .27, .4) * (.55 * exp(-r * 55.) + .16 * exp(-r * 8.)) * moonUp;
-          c = mix(c, vec3(.95, .94, .87) * (.86 + .28 * noise(v.xy * 260.) * noise(v.yz * 190.)), face * moonUp);
+          c += vec3(.22, .27, .4) * (.55 * exp(-r * 55.) + .16 * exp(-r * 8.)) * moonUp * (1. - over);
+          c = mix(c, vec3(.95, .94, .87) * (.86 + .28 * noise(v.xy * 260.) * noise(v.yz * 190.)), face * moonUp * (1. - smoothstep(.2, .7, over)));
         }
-        c = mix(c, disc, smoothstep(.99994, .99998, s) * smoothstep(-.002, .002, v.y));
+        c = mix(c, disc, smoothstep(.99994, .99998, s) * smoothstep(-.002, .002, v.y) * (over + uAir.y > 0. ? pow(1. - min(cover * over, 1.), 3.) : 1.));
         c += (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.06711, .005837)))) - .5) / 255. * step(.001, up);
         gl_FragColor = vec4(c, 1.);
       }`,

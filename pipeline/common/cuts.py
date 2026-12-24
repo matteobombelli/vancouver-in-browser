@@ -42,18 +42,22 @@ def find(sample):
     return np.array(out).reshape(-1, 5)
 @lru_cache(1)
 def load(): return np.load(FILE) if FILE.exists() else np.zeros((0, 5))
-@lru_cache(1)
-def drawn():
-    """What is put right by hand (levels.json), whatever lines() finds -> [(outline, height points, decks above it)] in map metres."""
-    at = lambda c: np.array(c, float)+[491000, 5458000, 0][:len(c[0])]; return [(shapely.Polygon(at(p['edge'])), at(p['heights']), [shapely.Polygon(at(d)) for d in p['decks']]) for p in json.loads((pathlib.Path(__file__).parent/'levels.json').read_text())['places']]
+@lru_cache(2)
+def drawn(bank=False):
+    """What is put right by hand (levels.json), whatever lines() finds; bank: the places that are only ground, without walls of their own -> [(outline, height points, decks above it)] in map metres."""
+    at = lambda c: np.array(c, float)+[491000, 5458000, 0][:len(c[0])]; return [(shapely.Polygon(at(p['edge'])), at(p['heights']), [shapely.Polygon(at(d)) for d in p['decks']]) for p in json.loads((pathlib.Path(__file__).parent/'levels.json').read_text())['places'] if ('bank' in p) == bank]
 @lru_cache(4)
 def marked(key):
     """-> [(outline, value)] of the places that have this key; with 'clear' the outline is so much wider."""
     at = lambda c: np.array(c, float)+[491000, 5458000]; return [(shapely.Polygon(at(p['edge'])).buffer(p[key] if key == 'clear' else 2), p[key]) for p in json.loads((pathlib.Path(__file__).parent/'levels.json').read_text())['places'] if key in p]
 def places(src, pad=0): e0, n0 = parse(src); b = shapely.box(e0-pad, n0-pad, e0+SRC+pad, n0+SRC+pad); return [p for p in drawn() if p[0].intersects(b)]
-def cut(src, g, pad):
-    """-> (heights with the streets put right, True where a deck lies over one)."""
-    scan = g; g, deck = along(src, g, pad); P = places(src, pad)
+def climbs(src, pad=0):
+    """The roads up to a bridge that the survey took for bridge (ramps.py), in the same form as places()."""
+    from .ramps import load as found
+    e0, n0 = parse(src); b = shapely.box(e0-pad, n0-pad, e0+SRC+pad, n0+SRC+pad); out = [(shapely.Polygon(o['edge']).buffer(0), np.array(o['heights'], float), []) for o in found()]+drawn(True); return [o for o in out if o[0].intersects(b)]
+def cut(src, g, pad, ramps=True):
+    """-> (heights with the streets put right, True where a deck lies over one). ramps=False: without what ramps.py found, for ramps.py itself."""
+    scan = g; g, deck = along(src, g, pad); P = (climbs(src, pad) if ramps else [])+places(src, pad)
     if not P: return g, deck
     from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
     g, deck = g.copy(), deck.copy(); e0, n0 = parse(src); near = shapely.union_all([a for a, _ in marked('clear')]); i, j = np.indices(g.shape); k = shapely.contains_xy(near, j-pad+e0, i-pad+n0); g[k] = scan[k]; deck[k] = False

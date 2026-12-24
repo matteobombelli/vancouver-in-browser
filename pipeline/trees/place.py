@@ -28,7 +28,7 @@ class Land:
         a = load('osm_roads'); bridge = a[flag(a, 'is_bridge') & ~flag(a, 'is_tunnel') & ~a['class'].isin(['steps'])]
         deck_half = bridge['class'].map({**HALF, 'service': 2.5}).fillna(2.)
         rail = load('osm_rail'); el = rail[flag(rail, 'is_bridge') & ~flag(rail, 'is_tunnel')]
-        rail = rail[level0(rail) & ~flag(rail, 'is_tunnel') & ~flag(rail, 'is_bridge') & rail['class'].eq('standard_gauge')]
+        rail = rail[level0(rail) & ~flag(rail, 'is_tunnel') & ~flag(rail, 'is_bridge') & rail['class'].isin(['standard_gauge', 'subway'])]
         inf = load('osm_infrastructure'); pier = inf[inf['class'].eq('pier')]; cross = inf[inf['class'].eq('crossing') & (inf.geom_type == 'Point')]
         names = load('osm_names'); doors = names[names.kind.astype(str).str.startswith('entrance')]
         play = load('osm_land_use'); play = play[play['class'].isin(['pitch', 'track', 'tee', 'green', 'bunker', 'fairway']) & play.geom_type.str.contains('Polygon')]

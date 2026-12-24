@@ -1,17 +1,21 @@
 // Sun, moon, sky, fog, shadows and what glass reflects, all following day.hour.
 import { Color, CubeCamera, CustomToneMapping, DirectionalLight, DoubleSide, FogExp2, HalfFloatType, HemisphereLight, MathUtils, OrthographicCamera, PCFShadowMap, PMREMGenerator, Scene, SRGBColorSpace, Vector2, Vector3, WebGLCubeRenderTarget, type Camera, type WebGLRenderTarget } from 'three'
 import type { LayerFactory } from '../core/types'
-import { cityCube, day } from '../core/day'
+import { air, cityCube, day } from '../core/day'
+import { weather, type Kind } from '../core/weather'
+import { sun as nearSun } from '../core/shade'
 import { CITY, cloudMap, skyDome } from '../layers-lib/sky/dome'
 import { cityMirror } from '../layers-lib/sky/city'
 import { openSky } from '../layers-lib/sky/open'
-import { aim, bright, linear, look, lookAt, moonAt, sunAt } from '../layers-lib/sky/light'
+import { aim, bright, cloudOver, linear, look, lookAt, moonAt, sunAt } from '../layers-lib/sky/light'
 // the sun's two shadow maps: texels, metres across near the ground, how often that is drawn again (share of its width), softness in metres
 const SHADOWS = [{ map: 2560, wide: 145, most: 2600, near: .06, soft: .05 }, { map: 3072, wide: 1500, most: 7000, near: .08, soft: .7 }]
 const SKYLIGHT = .5 // share of the sky's picture that lights things; light.ts's hemisphere adds what is thrown back by the ground
 const TALL = 18, TALL_SOFT = .32 // the edge of a shadow thrown from more than TALL metres away is this soft
 const GROUND = new Vector3(0x75 / 255, 0x73 / 255, 0x6f / 255), MOON = 0x9cacd0
-const smooth = MathUtils.smoothstep
+const smooth = MathUtils.smoothstep, mix = MathUtils.lerp
+/** Bad weather. Where the clouds begin (m; fair: above every mountain here); how thick they are; how high sea fog reaches; light of the town on low cloud and in fog. */
+const BASE: Record<Kind, number> = { clear: 2600, fair: 2600, overcast: 1150, drizzle: 500, rain: 700, downpour: 600, fog: 2600, snow: 400 }, DEEP = 380, FOG = 62, TOWN = new Vector3(.142, .122, .108)
 
 const make: LayerFactory = ctx => {
   const { scene, renderer, sun } = ctx
@@ -22,6 +26,7 @@ const make: LayerFactory = ctx => {
   const clouds = cloudMap(renderer), dome = skyDome(clouds), u = dome.material.uniforms
   scene.add(dome)
   const light = new DirectionalLight(), wide = new DirectionalLight(), hemi = new HemisphereLight(), open = openSky(ctx)
+  nearSun.light = light
   scene.add(light, light.target, wide, wide.target, hemi) // `wide` only lends its shadow map to `light` (core/day.ts)
   const reversed = renderer.state.buffers.depth.getReversed()
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = PCFShadowMap; renderer.shadowMap.autoUpdate = false
@@ -43,15 +48,30 @@ const make: LayerFactory = ctx => {
   }
 
   // the light follows the sun; `dir` is where it comes from now
-  const dir = new Vector3(), moon = new Vector3(), baked = new Float32Array(11).fill(-9), now = new Float32Array(11)
+  const dir = new Vector3(), moon = new Vector3(), baked = new Float32Array(13).fill(-9), now = new Float32Array(13)
   let hour = NaN, sinceBake = 0, moonlit = false, lum = 0, bakedLum = 0
+  const over = new Vector2(NaN, NaN) // where the camera was under the clouds
+  // the weather as the sky needs it: all of it 0 in fair weather, eased towards what the kind asks for
+  const sky = { base: 2600, mist: 0, over: 0, thick: 0, veil: 0, heaps: .55, inside: 0, white: 0 }, was = { over: 0, thick: 0, veil: 0, heaps: .55, inside: 0, white: 0 }; let cloud = NaN
+  function follow(dt: number, y: number) {
+    const n = weather.now, k = Math.abs(n.cloud - cloud) > .12 || cloud !== cloud ? 1 : 1 - Math.exp(-dt / 14); cloud = n.cloud // it was set at once
+    sky.base += (BASE[weather.kind] - sky.base) * k; sky.mist += (+(weather.kind === 'fog') - sky.mist) * k; if (sky.mist < .002) sky.mist = 0
+    const calm = weather.kind === 'fair' && Math.abs(n.cloud - .35) < .004 && n.sight > 44e3 && n.rain + n.snow < .001 && !sky.mist, { low, up } = air, over = smooth(n.cloud, .45, .97), above = smooth(y, sky.base + DEEP - 20, sky.base + DEEP + 160)
+    const sight = calm ? 45e3 : Math.exp(mix(Math.log(n.sight), Math.log(mix(9e3, 32e3, smooth(y, FOG - 10, FOG + 120))), sky.mist)); fog.density = 6e-5 * Math.min(45e3 / sight, 1)
+    low.w = calm ? 0 : smooth(Math.log(45e3 / sight) / Math.log(5), 0, 1); low.x = 3 / sight * low.w; if (sky.mist) low.w = Math.max(low.w, Math.min(sky.mist * 8, 1)); low.y = sky.mist * 3 / Math.max(n.sight, 150); low.z = FOG
+    up.x = sky.base; up.y = calm ? 0 : .016 * over * over; up.z = sky.base + DEEP; up.w = 90; if (up.y > 0) low.w = Math.max(low.w, Math.min(over * 3, 1))
+    sky.inside = 1 - smooth(y, FOG - 14, FOG + 30); sky.over = calm ? 0 : over * (1 - above); sky.thick = Math.min(Math.sqrt(n.rain) * .9 + n.snow, 1); sky.veil = low.y ? 1 - Math.exp(-low.y * Math.max(FOG - Math.max(y, 12), 0) / Math.max(dir.y, .25)) : 0
+    sky.white = weather.lying; sky.heaps = calm ? .55 : .55 + (n.cloud - .35) * (n.cloud < .35 ? 1.3 : .8)
+    let news = false; for (const i in was) { const q = i as keyof typeof was; if (Math.abs(sky[q] - was[q]) > .002 || sky[q] === 0 && was[q] !== 0) { news = true; break } } if (news) for (const i in was) { const q = i as keyof typeof was; was[q] = sky[q] }
+    return news
+  }
   function relight() {
     hour = day.hour
     const el = sunAt(hour, sun), night = 1 - smooth(el, -6, 2), dark = smooth(-el, 3, 11)
-    lookAt(el); moonAt(hour, moon)
+    lookAt(el); if (sky.over || sky.veil || sky.white) cloudOver(sky.over, sky.thick, sky.veil, sky.white); moonAt(hour, moon); u.over.value = sky.over; u.thick.value = sky.thick; u.heaps.value = sky.heaps
     // the sun is dark at the horizon and the moon only fades in well below it, so the hand-over is unseen
     moonlit = el < -3
-    if (moonlit) { dir.copy(moon); light.color.set(MOON); light.intensity = .7 * smooth(-el, 3.5, 10) }
+    if (moonlit) { dir.copy(moon); light.color.set(MOON); light.intensity = .7 * smooth(-el, 3.5, 10) * (1 - look.lost) }
     else { aim(Math.atan2(sun.x, -sun.z) * MathUtils.RAD2DEG, Math.max(el, 1.5), dir); light.color.copy(look.sun); light.intensity = look.sunStrength }
     hemi.color.copy(look.hemiSky); hemi.groundColor.copy(look.hemiGround); hemi.intensity = look.hemiStrength
     day.u.uDayNight.value = night; day.u.uDaySun.value.copy(dir)
@@ -69,11 +89,11 @@ const make: LayerFactory = ctx => {
     const high = light.intensity * Math.max(dir.y, 0) / 5.3
     u.shadow.value.copy(look.horizon).lerp(look.zenith, .45).multiplyScalar(.86 - .2 * night)
     u.bright.value = bright(night)
-    u.ground.value.copy(GROUND).multiplyScalar(moonlit ? .08 : MathUtils.clamp(.35 + .65 * high - .35 * night, .08, 1))
+    u.ground.value.copy(GROUND).multiplyScalar(moonlit ? .08 : MathUtils.clamp(.35 + .65 * high + .3 * look.lost * (1 - night) - .35 * night, .08, 1))
     day.u.uDayFill.value.set(.36, .34, .32); day.u.uDayBounce.value.set(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity * .36)
     // ctx.sun is the true sun; once it has set it points straight down, so that nothing glitters or glows from it
     if (el < -1) sun.set(.001, -1, 0).normalize()
-    now.set([...look.zenith.toArray(), ...look.horizon.toArray(), ...u.glow.value.toArray().map((x: number) => x * look.glowAmount), night * .1, Math.atan2(u.sun.value.x, u.sun.value.z) * look.glowAmount * .1])
+    now.set([...look.zenith.toArray(), ...look.horizon.toArray(), ...u.glow.value.toArray().map((x: number) => x * look.glowAmount), night * .1, Math.atan2(u.sun.value.x, u.sun.value.z) * look.glowAmount * .1, sky.over * .3, sky.veil * .3 + sky.heaps * .1])
   }
   /** The horizon where the camera looks: fog must end in the colour of the sky behind it. */
   const ahead = new Vector3(), tilt = new Vector3()
@@ -82,10 +102,13 @@ const make: LayerFactory = ctx => {
     ahead.addScaledVector(tilt, -ahead.y).setY(0).normalize()
     const s = u.sun.value as Vector3, t = .5 + .5 * (ahead.x * s.x + ahead.z * s.z) / (Math.hypot(s.x, s.z) || 1)
     const w = look.glowAmount * (.25 * t * t + .75 * t ** 6), h = look.horizon, g = look.glow, city = day.u.uDayNight.value
-    fog.color.setRGB(h.x + (g.x - h.x) * w + CITY.x * city, h.y + (g.y - h.y) * w + CITY.y * city, h.z + (g.z - h.z) * w + CITY.z * city, SRGBColorSpace)
+    let x = h.x + (g.x - h.x) * w + CITY.x * city, y = h.y + (g.y - h.y) * w + CITY.y * city, z = h.z + (g.z - h.z) * w + CITY.z * city
+    if (sky.over) { x += (TOWN.x - CITY.x) * city * sky.over; y += (TOWN.y - CITY.y) * city * sky.over; z += (TOWN.z - CITY.z) * city * sky.over }
+    if (sky.mist) { const m = .3 * x + .6 * y + .1 * z, k = sky.mist * .8, l = m * (1.07 - .13 * sky.inside), t = sky.mist * city * (.5 + .5 * sky.inside); x += (l * 1.0 - x) * k + .1 * t; y += (l * 1.005 - y) * k + .085 * t; z += (l * 1.02 - z) * k + .07 * t } // white from above, greyer inside; at night full of the town's light
+    fog.color.setRGB(x, y, z, SRGBColorSpace); u.haze.value.set(x, y, z)
     background.copy(fog.color)
   }
-  relight(); rebake(); baked.set(now)
+  follow(0, ctx.camera.position.y); relight(); haze(ctx.camera); rebake(); baked.set(now)
   u.env.value = 1; cityCamera.update(renderer, bake); u.env.value = 0
 
   // Tiles outside the view still have to be there to cast into it: give each tileset a second, coarse camera over the shadow area.
@@ -94,6 +117,7 @@ const make: LayerFactory = ctx => {
   let ground = 0, tiles = -1, timer = 1, drift = 0
 
   function cast(m: (typeof casts)[number], p: Vector3, h: number) {
+    if (light.intensity <= 0) { m.stale = true; return false } // no sun, no shadow: neither drawn nor looked up
     // coverage follows height, in 25 % steps so the texel size rarely changes
     const w = Math.min(m.most, m.wide * 1.25 ** Math.ceil(Math.log(Math.max(1, h / 50)) / Math.log(1.25)))
     const flat = Math.hypot(fwd.x, fwd.z), hit = fwd.y < -.01 ? h * flat / -fwd.y : 1e9, ahead = Math.min(hit, w * .35)
@@ -122,7 +146,11 @@ const make: LayerFactory = ctx => {
   return {
     name: 'sky', busy: city.busy,
     update(dt, camera) {
-      if (day.hour !== hour) relight()
+      const news = follow(dt, camera.position.y); if (news || day.hour !== hour) relight()
+      if (sky.over) { // the ceiling drifts with the wind, and passes overhead as one flies under it
+        const w = weather.u.uWind.value, r = u.roll.value, q = camera.position, far = .5 / Math.max(sky.base - q.y, 150); let x = q.x - over.x, z = q.z - over.y; if (!(Math.hypot(x, z) < 400 * dt + 1)) x = z = 0
+        over.set(q.x, q.z); r.set((r.x + w.x * dt * .0014 - x * far) % 1000, (r.y + w.y * dt * .0014 - z * far) % 1000)
+      }
       haze(camera)
       drift = (drift + dt * .0004) % 10; u.drift.value.set(drift, drift)
       u.px.value = 2 / (camera.projectionMatrix.elements[5] * renderer.getDrawingBufferSize(size).y)

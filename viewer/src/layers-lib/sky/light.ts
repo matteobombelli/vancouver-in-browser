@@ -43,11 +43,11 @@ const SKY = ROWS.map(r => [rgb(r[1]), rgb(r[2]), rgb(r[3])])
 const other = new Color()
 export const look = {
   zenith: new Vector3(), horizon: new Vector3(), glow: new Vector3(), glowAmount: 0, halo: 0,
-  sun: new Color(), sunStrength: 0, hemiSky: new Color(), hemiGround: new Color(), hemiStrength: 0,
+  sun: new Color(), sunStrength: 0, hemiSky: new Color(), hemiGround: new Color(), hemiStrength: 0, /** share of the sun or moon that cloud and fog take */ lost: 0, /** how closed the ceiling is */ over: 0,
 }
 /** Fills `look` for a sun height in degrees. */
 export function lookAt(el: number) {
-  let i = 0
+  let i = 0; look.lost = look.over = 0
   while (i < ROWS.length - 2 && el > ROWS[i + 1][0]) i++
   const a = ROWS[i], b = ROWS[i + 1], t = MathUtils.clamp((el - a[0]) / (b[0] - a[0]), 0, 1), n = (k: number) => a[k] + (b[k] - a[k]) * t
   look.zenith.lerpVectors(SKY[i][0], SKY[i + 1][0], t); look.horizon.lerpVectors(SKY[i][1], SKY[i + 1][1], t); look.glow.lerpVectors(SKY[i][2], SKY[i + 1][2], t)
@@ -55,6 +55,20 @@ export function lookAt(el: number) {
   look.sun.setHex(a[6]).lerp(other.setHex(b[6]), t)
   look.hemiSky.setHex(a[8]).lerp(other.setHex(b[8]), t); look.hemiGround.setHex(a[9]).lerp(other.setHex(b[9]), t)
 }
+/** Cloud over what lookAt() has set: `over` 0..1 = how closed the ceiling is, `thick` 0..1 = how much rain or snow it holds, `veil` 0..1 = share of the sun that fog takes on its way down here.
+ *  white 0..1 = snow on the ground, which throws the light back up.
+ *  The sun goes, and a softer, cooler light comes from everywhere instead. */
+export function cloudOver(over: number, thick: number, veil: number, white = 0) {
+  look.over = over; const lost = look.lost = 1 - (1 - MathUtils.smoothstep(over, 0, .85)) * (1 - veil), grey = .3 * look.horizon.x + .6 * look.horizon.y + .1 * look.horizon.z, mean = .3 * look.zenith.x + .6 * look.zenith.y + .1 * look.zenith.z
+  const dim = (1 - .3 * thick) * (1 + .14 * (1 - thick) * MathUtils.clamp(look.sunStrength / 9, 0, 1)), low = MathUtils.lerp(grey, mean, .12) * dim, high = MathUtils.lerp(grey, mean, .3) * dim * (1 - .08 * thick), cool = Math.min(look.glowAmount, 1) * .07 // dusk under cloud is blue, not red
+  look.horizon.lerp(tone.set(low * (.985 - cool), low * 1.0, low * (1.022 + cool)), over); look.zenith.lerp(tone.set(high * (.97 - cool), high * 1.0, high * (1.04 + cool)), over)
+  look.glowAmount *= 1 - over; look.halo *= 1 - .92 * over; const sunny = look.sunStrength / 9; look.sunStrength *= 1 - lost
+  // what the ground threw back was mostly the sun's
+  const day = MathUtils.clamp(sunny, 0, 1), k = lost * (1 - .35 * thick * over)
+  for (const c of [look.hemiSky, look.hemiGround]) { const l = .3 * c.r + .6 * c.g + .1 * c.b; c.lerp(other.setRGB(l * .97, l, l * 1.07), over * (1 - day) * .75) }
+  look.hemiSky.lerp(other.setRGB(.62, .645, .68, SRGBColorSpace), lost * day); look.hemiGround.lerp(other.setRGB(.47, .46, .45, SRGBColorSpace), lost * day); look.hemiStrength *= 1 + (1.25 * k - .12 * lost + .22 * white) * day; look.hemiGround.lerp(other.setRGB(.86, .87, .9, SRGBColorSpace), .7 * white)
+}
+const tone = new Vector3()
 /** A display colour as linear values. */
 export function linear(display: Vector3, out: Vector3) {
   other.setRGB(display.x, display.y, display.z, SRGBColorSpace)

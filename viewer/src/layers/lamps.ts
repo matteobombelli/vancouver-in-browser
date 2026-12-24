@@ -1,6 +1,6 @@
 import { AdditiveBlending, Box2, BufferAttribute, DataTexture, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh, RepeatWrapping, ShaderMaterial, Texture, UniformsLib, UniformsUtils, Vector2, type Vector3 } from 'three'
 import { ORIGIN, type LayerFactory } from '../core/types'
-import { day } from '../core/day'
+import { air, day } from '../core/day'
 // Street lamps at night, from pipeline/lamplight/pack.py: the two maps behind lampLight() (2 m a pixel round the camera, 12 m for
 // the whole city) and the glow of the lamp heads in one draw call, every head near by, every third and then every ninth far off.
 
@@ -148,12 +148,12 @@ const make: LayerFactory = async ctx => {
     heads.clearUpdateRanges(); heads.addUpdateRange(0, n * 4); heads.needsUpdate = true
   }
 
-  const view = new Vector2(), uniforms = { ...UniformsUtils.merge([UniformsLib.fog]), night: day.u.uDayNight, screen: { value: view } }
+  const view = new Vector2(), uniforms = { ...UniformsUtils.merge([UniformsLib.fog]), night: day.u.uDayNight, screen: { value: view }, mist: { get value() { return Math.min(Math.sqrt((air.low.x + air.low.y) * 240), 1) * air.low.w } } } // rain and fog round a lamp glow
   const glow = new Mesh(geo, new ShaderMaterial({
     uniforms, fog: true, transparent: true, depthWrite: false, blending: AdditiveBlending,
     vertexShader: /* glsl */`
 #include <fog_pars_vertex>
-attribute vec4 lamp; uniform vec2 screen; uniform float night;
+attribute vec4 lamp; uniform vec2 screen; uniform float night, mist;
 varying vec2 px; varying vec3 colour; varying float core, halo, peak, soft, reach;
 void main() {
   // far off, one head in three stands for three, and farther still one in nine for nine
@@ -170,7 +170,7 @@ void main() {
   peak = mix(1.7, 5., resolved) * exp(-dist / 5500.) * night * pow(weight, .25);
   core *= pow(max(weight, 1e-4), .1);            // a stand-in is mostly brighter, hardly bigger: any bigger and streets run into white blobs
   soft = .22 * smoothstep(2., 9., .55 * perMetre) * night;
-  reach = max(3.2 * core, soft > 0. ? 2.8 * halo : 0.);
+  reach = max(3.2 * core, soft > 0. ? (2.8 + 2.4 * mist) * halo : 0.);
   colour = mix(vec3(1., .86, .66), vec3(1., .46, .1), lamp.w - 2. * rank);
   px = position.xy * reach;
   gl_Position = projectionMatrix * mvPosition;
@@ -180,11 +180,12 @@ void main() {
 }`,
     fragmentShader: /* glsl */`
 #include <fog_pars_fragment>
-varying vec2 px; varying vec3 colour; varying float core, halo, peak, soft, reach;
+uniform float mist; varying vec2 px; varying vec3 colour; varying float core, halo, peak, soft, reach;
 void main() {
   float r2 = dot(px, px);
-  float a = peak * exp(-.5 * r2 / (core * core)) + soft * exp(-.5 * r2 / (halo * halo));
+  float a = peak * exp(-.5 * r2 / (core * core)) + soft * (1. - mist) * exp(-.5 * r2 / (halo * halo));
   a = max(a - .02, 0.) * (1. - smoothstep(.6, 1., sqrt(r2) / reach)); // no faint skirts, or rows of lamps run together; round off before the quad's edge
+  float q = max(1. - sqrt(r2) / (halo * (1.6 + 3.5 * mist)), 0.); a += .7 * soft * mist * q * q * q * q; // in rain and fog a wide soft one
   gl_FragColor = vec4(colour * a, 1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

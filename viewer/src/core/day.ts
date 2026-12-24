@@ -1,5 +1,6 @@
-import { DataTexture, HalfFloatType, LinearMipmapLinearFilter, Matrix4, ShaderChunk, Vector3, Vector4, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
+import { DataArrayTexture, DataTexture, HalfFloatType, LinearMipmapLinearFilter, Matrix4, ShaderChunk, ShaderLib, UniformsLib, Vector3, Vector4, WebGLCubeRenderTarget, type Material, type Texture } from 'three'
 import { SURF, surfaceUniforms } from './surfaces'
+import { weather } from './weather'
 /** Time of day and its light, shared by every layer. The HUD sets `hour` and `speed`; layers/sky.ts reads them and writes the uniforms;
  *  layers/lamps.ts fills the lamp maps. Everyone else only reads. Exposure stays 1: night is made by dimming the lights. */
 // What a face looking down sees is light off the streets: grey, barely warm. The warm ground colour stays for walls (half ground), so shade on them is no colder.
@@ -8,7 +9,7 @@ if (!ShaderChunk.lights_pars_begin.includes(mixed)) console.error('day.ts: hemis
 ShaderChunk.lights_pars_begin = ShaderChunk.lights_pars_begin.replace(mixed,
   'vec3 street = mix( hemiLight.groundColor, dot( hemiLight.groundColor, vec3( .2126, .7152, .0722 ) ) * vec3( 1.02, .995, .97 ), smoothstep( 0., .7, -dotNL ) );\n\t\tvec3 irradiance = mix( street, hemiLight.skyColor, hemiDiffuseWeight );')
 /** Swap a piece of three's shader text (up to `end`, if given), or say loudly that three has changed. */
-const patch = (chunk: 'tonemapping_pars_fragment' | 'lights_fragment_begin' | 'shadowmap_pars_fragment' | 'shadowmap_pars_vertex' | 'shadowmap_vertex' | 'fog_fragment', from: RegExp, to: string, end?: string) => {
+const patch = (chunk: 'tonemapping_pars_fragment' | 'lights_fragment_begin' | 'shadowmap_pars_fragment' | 'shadowmap_pars_vertex' | 'shadowmap_vertex' | 'fog_fragment' | 'fog_pars_fragment' | 'fog_pars_vertex' | 'fog_vertex', from: RegExp, to: string, end?: string) => {
   const s = ShaderChunk[chunk], i = s.search(from), n = s.match(from)?.[0].length ?? 0, j = end ? s.indexOf(end, i) : i + n
   if (i < 0 || j < i) return console.error('day.ts: three has changed', chunk)
   ShaderChunk[chunk] = s.slice(0, i) + to + s.slice(j)
@@ -24,9 +25,34 @@ patch('tonemapping_pars_fragment', /vec3 CustomToneMapping\( vec3 color \) \{ re
   float grey = ( color.r + color.g + color.b ) / 3.;
   return saturate( grey + ( color - grey ) * ( VIVID / ( 1. - MIX ) ) );
 }`)
-// Haze takes blue first and red last, so far hills turn blue before they turn into the horizon.
+/** What hangs in the air besides the usual haze; layers/sky.ts fills it, every material with fog has it. Plain objects: three.js would give each material a copy of a vector, but hands these on as they are.
+ *  low: x = haze and rain, y = sea fog (both: share of light lost a metre), z = the fog's top (m), under which it is thickest, w = 0 the haze of fair weather alone .. 1 weather alone.   up: x = base of the clouds (m), y = light lost a metre inside them, z = their top, w = how ragged (m) */
+export const air = { low: { x: 0, y: 0, z: 60, w: 0 }, up: { x: 2000, y: 0, z: 2300, w: 0 } }
+for (const uniforms of [UniformsLib.fog, ...Object.values(ShaderLib).map(l => l.uniforms)] as Record<string, unknown>[]) if (uniforms.fogColor) Object.assign(uniforms, { uAir: { value: air.low }, uAirUp: { value: air.up } })
+/** GLSL: how much stands between the eye and a point `far` metres away (its offset in the world), as the exponent of what is lost. */
+export const AIR = /* glsl */`
+uniform vec4 uAir, uAirUp; float airTint = 1.;
+float airRise(float y, float from, float soft) { float t = clamp((y - from) / (2. * soft) + .5, 0., 1.); return 2. * soft * (t * t * t - .5 * t * t * t * t) + max(y - from - soft, 0.); } // metres of a path straight up to y that lie above a layer's edge, which is soft
+float airHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float airNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(airHash(i), airHash(i + vec2(1, 0)), f.x), mix(airHash(i + vec2(0, 1)), airHash(i + 1.), f.x), f.y) - .5; }
+float airLoss(vec3 far) {
+  float a = cameraPosition.y, b = a + far.y, len = length(far), sum = uAir.x, near = 1. - exp(-len * len / 1600.); if (abs(b - a) < 1.) b = a + 1.; // things within thirty metres keep their contrast in fog
+  if (uAir.y > 0.) { float top = uAir.z; if (min(a, b) < top + 40.) { vec2 p = cameraPosition.xz + far.xz * (a > top ? clamp((a - top) / max(a - b, 1.), 0., 1.) : 1.); float lump = airNoise(p / 330.) + .6 * airNoise(p / 90.) + .3 * airNoise(p / 31.); top += 26. * lump; float under = airRise(b, top, 14.) - airRise(a, top, 14.); sum += near * (uAir.y * (1. - under / (b - a)) + min(uAir.y * 5., .06) * (airRise(b, top - 30., 14.) - airRise(a, top - 30., 14.) - under) / (b - a));
+    airTint = 1. + .16 * lump * smoothstep(top - 10., top + 60., a); } }
+  if (uAirUp.y > 0. && max(a, b) > uAirUp.x - 2. * uAirUp.w) { vec2 p = cameraPosition.xz + far.xz; float from = uAirUp.x + uAirUp.w * (1.6 * airNoise(p / 900.) + 1. * airNoise(p / 310.) + .5 * airNoise(p / 120.) + .3 * airNoise(p / 45.));
+    sum += uAirUp.y * (airRise(b, from, 70.) - airRise(a, from, 70.) - airRise(b, uAirUp.z, 40.) + airRise(a, uAirUp.z, 40.)) / (b - a); }
+  return sum * len;
+}`
+// Whoever reads vFogDepth gets the distance at which fair weather's haze would take as much. In fair weather that is the distance itself.
+patch('fog_pars_vertex', /varying float vFogDepth;/, 'varying float vFogDepth; varying vec3 vFogRay;'); patch('fog_vertex', /vFogDepth = - mvPosition\.z;/, 'vFogDepth = - mvPosition.z; vFogRay = mvPosition.xyz;')
+patch('fog_pars_fragment', /uniform float fogDensity;/, `uniform float fogDensity; varying vec3 vFogRay;
+${AIR}
+		float airDepth() { if ( uAir.w <= 0. ) return vFogDepth; float fair = fogDensity * vFogDepth; return sqrt( fair * fair * ( 1. - uAir.w ) + airLoss( ( vec4( vFogRay, 0. ) * viewMatrix ).xyz ) ) / fogDensity; }
+		#define vFogDepth airDepth()`)
+// Haze takes blue first and red last, so far hills turn blue before they turn into the horizon; fog and rain take all alike.
+patch('fog_fragment', /float fogFactor = 1\.0 - exp\( - fogDensity \* fogDensity \* vFogDepth \* vFogDepth \);/, '')
 patch('fog_fragment', /gl_FragColor\.rgb = mix\( gl_FragColor\.rgb, fogColor, fogFactor \);/, `#ifdef FOG_EXP2
-		gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, 1. - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth * vec3( .6, 1., 1.75 ) ) );
+		float airFar = vFogDepth; gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor * airTint, 1. - exp( - fogDensity * fogDensity * airFar * airFar * mix( vec3( .6, 1., 1.75 ), vec3( 1. ), uAir.w ) ) );
 	#else
 		gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
 	#endif`)
@@ -38,7 +64,7 @@ patch('shadowmap_vertex', /i < NUM_DIR_LIGHT_SHADOWS;/, 'i < 1;')
 patch('lights_fragment_begin', /#if \( NUM_DIR_LIGHTS > 0 \) && defined\( RE_Direct \)/, /* glsl */`#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )
   getDirectionalLightInfo( directionalLights[ 0 ], directLight );
   #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 1
-    float facing = dot( geometryNormal, directLight.direction ); if ( receiveShadow && facing > 0. ) directLight.color *= sunShadow( vDirectionalShadowCoord[ 0 ].xyz, facing );
+    float facing = dot( geometryNormal, directLight.direction ); if ( receiveShadow && facing > 0. && directLight.color.g > 0. ) directLight.color *= sunShadow( vDirectionalShadowCoord[ 0 ].xyz, facing );
   #endif
   RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
 #endif
@@ -84,7 +110,7 @@ patch('shadowmap_pars_fragment', /#if NUM_SUN_LIGHT_SHADOWS > 0\s+float getSunSh
 
 		float getSunShadow(`)
 export const cityCube = new WebGLCubeRenderTarget(256, { type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter })
-const black = new DataTexture(new Uint8Array(4)); black.needsUpdate = true
+const black = new DataTexture(new Uint8Array(4)), nothing = new DataArrayTexture(new Uint8Array(8), 1, 1, 2); black.needsUpdate = nothing.needsUpdate = true
 export const day = {
   /** Local clock time, 0..24, on 22 September. */ hour: +(new URLSearchParams(location.search).get('hour') ?? 15.2),
   /** City hours per real second; 0 = the clock stands still. */ speed: 0,
@@ -107,8 +133,9 @@ export const day = {
     uDayLampFarBox: { value: new Vector4() },        // world x of its west edge, world z of its north edge, 1 / width, 1 / depth
     uDayFar: { value: new Matrix4() },               // from the near shadow map to the far one
     uDayPenumbra: { value: new Vector4() },          // softness of the sun's shadows, see sunShadow() above
-    uDayOpen: { value: black as Texture },           // round the camera, north up: rgb = share of the sky seen 0, 8 and 30 m above the ground, a = ground height (layers-lib/sky/open.ts)
+    uDayOpen: { value: nothing as Texture },         // two pictures of the ground round the camera, north up (layers-lib/sky/open.ts). 0: rgb = share of the sky seen 0, 8 and 30 m above the ground, a = ground height
     uDayOpenBox: { value: new Vector4() },           // world x, z of its middle, 1 / width, 1 once it is there
+    uDayRoof: { value: new Vector4(0, 0, 0, 0) },    // the same of picture 1, which is only drawn in bad weather, in metres above w: r = what rain falls on (ground, roof, awning), g = tree tops, b = how water gathers on the ground there. 1 / width 0 = not there
     uDayFill: { value: new Vector3() },              // light thrown back by whatever hides the sky, as a share of the sky's own; and
     uDayBounce: { value: new Vector3() },            // what a wall facing the sun adds to the wall across the street
   },
@@ -126,15 +153,27 @@ vec3 lampLight(vec3 p) {
   if (coarse > 0.) t = mix(t, texture(uDayLampFar, (p.xz - uDayLampFarBox.xy) * uDayLampFarBox.zw).rgb, coarse); // its rim is black
   return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.) * step(t.b, .99));
 }
-uniform sampler2D uDayOpen; uniform vec4 uDayOpenBox; uniform vec3 uDayFill, uDayBounce;
+uniform sampler2DArray uDayOpen; uniform vec4 uDayOpenBox, uDayRoof; uniform vec3 uDayFill, uDayBounce;
 /** Share of the sky that a point sees, of what its normal n could see: little in lanes and courts, less under decks. */
 float skyOpen(vec3 p, vec3 n) {
   vec2 at = (p.xz + n.xz * 2.5 - uDayOpenBox.xy) * uDayOpenBox.z, e = abs(at);
   float w = uDayOpenBox.w * (1. - smoothstep(.42, .5, max(e.x, e.y)));
   if (w <= 0.) return 1.;
-  vec4 s = textureLod(uDayOpen, vec2(at.x, -at.y) + .5, 0.);
+  vec4 s = textureLod(uDayOpen, vec3(vec2(at.x, -at.y) + .5, 0.), 0.);
   float y = p.y - s.a, v = y < 8. ? mix(s.r, s.g, clamp(y / 8., 0., 1.)) : mix(mix(s.g, s.b, min((y - 8.) / 22., 1.)), 1., smoothstep(30., 110., y));
   return mix(1., min(v * mix(1., 1.8, clamp(1. - abs(n.y), 0., 1.)), 1.), w); // half of what a wall's foot cannot see is its own wall
+}
+/** Near the camera in bad weather, at a world position: x = metres to the roof overhead (0 or less: under the open sky), y = metres to the tree top overhead, z = how water gathers there, w = 1 if anything is known. */
+vec4 overhead(vec3 p) {
+  vec2 at = (p.xz - uDayRoof.xy) * uDayRoof.z, e = abs(at); if (uDayRoof.z == 0. || max(e.x, e.y) > .495) return vec4(0.);
+  vec3 t = textureLod(uDayOpen, vec3(at.x + .5, .5 - at.y, 1.), 0.).rgb; return vec4(t.xy + uDayRoof.w - p.y, t.z, 1.);
+}
+/** How much of the rain or snow gets there: none under a roof, a third under a tree. */
+float exposed(vec3 p) {
+  vec2 at = (p.xz - uDayRoof.xy) * uDayRoof.z, e = abs(at); if (uDayRoof.z == 0. || max(e.x, e.y) > .495) return 1.;
+  at = vec2(at.x + .5, .5 - at.y) * vec2(textureSize(uDayOpen, 0).xy) - .5; ivec3 i = ivec3(floor(at), 1); vec2 f = fract(at); // four answers mixed, not four heights: a wall is no slope
+  vec2 a = texelFetch(uDayOpen, i, 0).rg, b = texelFetch(uDayOpen, i + ivec3(1, 0, 0), 0).rg, c = texelFetch(uDayOpen, i + ivec3(0, 1, 0), 0).rg, d = texelFetch(uDayOpen, i + ivec3(1, 1, 0), 0).rg; float y = uDayRoof.w - p.y;
+  vec4 r = 1. - smoothstep(.5, 1.1, vec4(a.r, b.r, c.r, d.r) + y), t = 1. - .65 * smoothstep(1.5, 3., vec4(a.g, b.g, c.g, d.g) + y); r *= t; return mix(mix(r.x, r.y, f.x), mix(r.z, r.w, f.x), f.y);
 }
 /** What to multiply light from the sky by. */
 vec3 skyShade(vec3 p, vec3 n) {
@@ -156,20 +195,39 @@ vec3 mirror(vec3 dir, float blur) {
   return uDayCityMix < 1. ? mix(textureLod(uDayCityOld, mirrorFrom(dir, uDayCityWas), blur * 7.).rgb, c, uDayCityMix) : c;
 }
 `
+/** Rain and snow on a surface: n = its normal in the world, p = its place, far = metres from the eye. */
+const WEATHERED = /* glsl */`
+uniform float uWet, uLying;
+float snowHolds = 1.; // share of the snow that stays on it: less on leaves (SNOW_HOLDS). On the ground streets turn to slush (WEATHER_STREETS)
+void weathered(inout vec3 c, inout float rough, vec3 n, vec3 p, float far) {
+  float open = exposed(p), blot = uSurfMix > 0. ? textureLod(uSurfPic, vec3(p.xz * .021, float(2 * SURF_WEAR)), 0.).g : .5; // dries here sooner than there
+  float wet = clamp(uWet * 1.5 - blot * .5, 0., 1.) * open * mix(.3, 1., smoothstep(.05, .6, n.y)), dull = smoothstep(.35, .75, rough); // paint and glass are no darker for being wet
+  float grey = dot(c, vec3(.3, .6, .1)), road = 0.;
+#ifdef WEATHER_STREETS
+  road = (1. - smoothstep(.1, .22, (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) / (grey + .02))) * (1. - smoothstep(.2, .32, grey));
+#endif
+  c = mix(vec3(grey), c, 1. + .18 * wet * dull) * (1. - .42 * wet * dull * smoothstep(-.1, .06, grey));
+  // the last pass mirrors the street in what lies flat near by (layers-lib/sky/paint.ts); everything else shines with the sky here
+  rough = mix(rough, min(rough, mix(.34, .62, smoothstep(.9, .98, n.y) * (1. - smoothstep(140., 260., far)))), wet);
+  if (uLying > 0.) {
+    float s = smoothstep(.42, .62, n.y + .5 * (blot - .5) + .45 * uLying - .3) * smoothstep(0., .25, uLying * 1.35 - .35 * blot) * open; if (snowHolds < 1.) { vec3 q = fract(floor(p * 2.3) * .1031); q += dot(q, q.yzx + 33.33); s *= smoothstep(.45, .8, n.y) * mix(step(fract((q.x + q.y) * q.z), snowHolds), snowHolds, smoothstep(40., 120., far)); } s *= 1. - road * (.42 + .3 * (blot - .5)); c = mix(c, vec3(.86, .885, .92), s); rough = mix(rough, 1., s);
+  }
+}
+`
 /** Give a standard material the world position `vDay`, lampLight(), mirror(), surf() and light from the street lamps. Call it last, after setting onBeforeCompile. */
 export function share<T extends Material>(m: T): T {
   if (m.userData.shared || !(m as any).isMeshStandardMaterial) return m
   const before = m.onBeforeCompile, key = m.customProgramCacheKey() // three's default key is the source of onBeforeCompile, which would now be the same for all
   m.userData.shared = true; m.customProgramCacheKey = () => 'share ' + key
   m.onBeforeCompile = (s, r) => {
-    before.call(m, s, r); Object.assign(s.uniforms, day.u, surfaceUniforms)
+    before.call(m, s, r); Object.assign(s.uniforms, day.u, surfaceUniforms, weather.u)
     s.vertexShader = 'varying vec3 vDay;\n' + s.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
 { vec4 p = vec4(transformed, 1.);
 #ifdef USE_INSTANCING
   p = instanceMatrix * p;
 #endif
   vDay = (modelMatrix * p).xyz; }`)
-    s.fragmentShader = 'varying vec3 vDay;\n#define DAY_AT vDay\n' + DAY + SURF + s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n// pale paving under a lamp glared next to the road: take a quarter off pale things\ntotalEmissiveRadiance += diffuseColor.rgb * lampLight(vDay) * (1. - .25 * smoothstep(.15, .35, dot(diffuseColor.rgb, vec3(.3, .6, .1))));')
+    s.fragmentShader = (s.fragmentShader.includes('gMaterial') ? '#define WEATHER_STREETS\n' : '') + 'varying vec3 vDay;\n#define DAY_AT vDay\n' + DAY + SURF + WEATHERED + s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n#ifdef SNOW_HOLDS\nsnowHolds = SNOW_HOLDS;\n#endif\n#ifndef DAY_INDOORS\nif (uWet + uLying > 0.) weathered(diffuseColor.rgb, roughnessFactor, transformNormalByInverseViewMatrix(normal, viewMatrix), vDay, distance(vDay, cameraPosition));\n#endif\n// pale paving under a lamp glared next to the road: take a quarter off pale things\ntotalEmissiveRadiance += diffuseColor.rgb * lampLight(vDay) * (1. - .25 * smoothstep(.15, .35, dot(diffuseColor.rgb, vec3(.3, .6, .1))));')
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
 #ifndef DAY_INDOORS
 { vec3 k = skyShade(vDay, transformNormalByInverseViewMatrix(normal, viewMatrix)); reflectedLight.indirectDiffuse *= k; reflectedLight.indirectSpecular *= .25 + .75 * k; }

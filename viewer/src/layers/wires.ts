@@ -1,6 +1,6 @@
 import { BufferAttribute, Color, Frustum, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, ShaderMaterial, Vector2, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
-import { DAY, day } from '../core/day'
+import { AIR, air, DAY, day } from '../core/day'
 import { hidden, news, sees } from '../core/hidden'
 import { parts, type Tile } from '../core/parts'
 import { quality } from '../core/quality'
@@ -67,8 +67,8 @@ const make: LayerFactory = async ctx => {
   const view = { value: new Vector2(1600, 900) }, uFar = { value: FAR }
   const wires = new Mesh(ribbon, new ShaderMaterial({
     transparent: true, depthWrite: false,
-    uniforms: { ...day.u, view, uFar, widths: { value: WIDTH }, colours: { value: COLOUR } },
-    vertexShader: DAY + /* glsl */`
+    uniforms: { ...day.u, uAir: { value: air.low }, uAirUp: { value: air.up }, view, uFar, widths: { value: WIDTH }, colours: { value: COLOUR } },
+    vertexShader: DAY + AIR + /* glsl */`
       attribute vec3 from, to; attribute float kind; uniform vec2 view; uniform float uFar; uniform float widths[6]; uniform vec3 colours[6];
       varying vec3 vColour; varying float vAlpha, vAcross, vHalf;
       void main() {
@@ -83,6 +83,7 @@ const make: LayerFactory = async ctx => {
         vec3 w = mix(from, to, position.x);
         vAlpha = max(widths[k] / wide, k == 2 ? .08 : .16) * (1. - smoothstep(uFar - 100., uFar, distance(w, cameraPosition)));
         if (k == 2) vAlpha *= 1. - smoothstep(90., 150., -p.z);
+        if (uAir.w > 0.) vAlpha *= exp(-airLoss(w - cameraPosition)); // fog
         vColour = colours[k] * (mix(1., .08, uDayNight) + lampLight(w));
         gl_Position = projectionMatrix * vec4(p, 1.);
       }`,

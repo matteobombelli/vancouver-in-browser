@@ -2,6 +2,7 @@
 import { ORIGIN } from '../../core/types'
 
 const BLOCK = 6000, CELL = 100, REACH = 150, TRAIL = 60, BESIDE = 7 // a trail counts within 60 m; one that runs along a street has to be 7 m nearer than it
+const OVERHEAD = /Bridge$|^(Georgia|Dunsmuir) Viaduct$|Second Narrows Crossing$/, UNDER = 60 // down on the ground a bridge's name counts only where no other street is within 60 m
 
 type Ring = [string, number[]]
 
@@ -52,10 +53,11 @@ async function load(url: string) {
     return [name, p, { far, x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, z0: Math.min(...zs) - m, z1: Math.max(...zs) + m }] as const
   })
 
-  let last = -1
+  const over = head.names.map(n => OVERHEAD.test(n)); let last = -1
   return {
     at: head.at,
-    street(x: number, z: number): { name: string, cross?: string } | null {
+    /** `low`: near the ground, where the bridges pass overhead. */
+    street(x: number, z: number, low: boolean): { name: string, cross?: string } | null {
       x -= X; z -= Z
       const ci = Math.floor(x / CELL), cj = Math.floor(z / CELL), r = Math.ceil(REACH / CELL)
       let best = REACH, name = -1, held = Infinity
@@ -65,7 +67,7 @@ async function load(url: string) {
         for (let k = 0; k < c.length; k += 2) {
           const o = c[k], ax = d[o], az = d[o + 1], vx = d[o + 2] - ax, vz = d[o + 3] - az
           const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1)))
-          const off = Math.hypot(x - ax - vx * t, z - az - vz * t), dist = c[k + 1] < head.trails ? off : off < TRAIL ? off + BESIDE : Infinity
+          const off = Math.hypot(x - ax - vx * t, z - az - vz * t) + (low && over[c[k + 1]] ? UNDER : 0), dist = c[k + 1] < head.trails ? off : off < TRAIL ? off + BESIDE : Infinity
           if (dist < best) { best = dist; name = c[k + 1] }
           if (c[k + 1] === last) held = Math.min(held, dist)
         }
@@ -75,6 +77,7 @@ async function load(url: string) {
       last = name
       let near = 250, cross: number | undefined
       for (const [jx, jz, other] of crossings[name]) {
+        if (low && over[other]) continue
         const dist = Math.hypot(x - jx, z - jz)
         if (dist < near) { near = dist; cross = other }
       }

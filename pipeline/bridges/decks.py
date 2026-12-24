@@ -3,6 +3,7 @@ All coordinates are metres from the source tile's SW corner."""
 import numpy as np, pandas as pd, geopandas as gpd, shapely
 from shapely import LineString, Point
 from scipy.ndimage import median_filter
+from scipy.spatial import cKDTree
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import RAW, WORK, SRC, parse
@@ -88,6 +89,22 @@ def track_height(C, d, p, gz):
     ok = np.isfinite(z)
     return (np.interp(d, d[ok], z[ok]), s) if ok.any() else (gz.copy(), s)
 
+def steady(d, z, seen, most=.055):
+    """A guideway never climbs a metre or two at more than 9 %: beyond such a step lies a roof, a train or the street below, as far as `most` does not lead there from the longest even stretch. It goes straight on over that. -> z, seen, what was passed over"""
+    k = 5; gone = np.zeros(len(d), bool)
+    if len(d) < 4*k: return z, seen, gone
+    step = np.zeros(len(d), bool)
+    for i in np.flatnonzero(np.abs(z[k:]-z[:-k]) > .09*(d[k:]-d[:-k])+.8): step[i+1:i+k] = True
+    run = [r for r in np.split(np.arange(len(d)), np.flatnonzero(np.diff(step.astype(int)) != 0)+1) if not step[r[0]]]
+    if len(run) < 2: return z, seen, gone
+    best = max(range(len(run)), key=lambda i: (seen[run[i]].sum(), len(run[i]))); ok = np.zeros(len(d), bool); ok[run[best]] = True
+    for way in (run[best+1:], run[:best][::-1]):
+        a = run[best][-1] if way and way[0][0] > run[best][0] else run[best][0]
+        for r in way:
+            r = r[np.abs(z[r]-z[a]) < most*np.abs(d[r]-d[a])+.5]
+            if len(r) > 2: ok[r] = True; a = r[np.abs(r-a).argmax()]
+    q = np.flatnonzero(ok); return np.interp(d, d[q], z[q]), seen & ok, ~ok
+
 def smooth(z, w, pins, lam=60.):
     """Least squares on (data, curvature), Huber weights; pins = {node: height} held exactly."""
     n = len(z); D = np.diff(np.eye(n), 2, axis=0); R = lam*D.T@D; wi = w.copy()
@@ -164,21 +181,31 @@ def fit(S, cls, line, marked, done):
     if covered.mean() > .6 and cls != 'rail': return None              # a guideway runs through its stations, under their roofs
     gz = S.terrain(p); W0 = WIDTH[cls]; enclosed = shapely.intersection(line, S.indoor).length > .4*line.length
     half = min(W0/2, 3.5); W = window(S, p, t, n, half if not enclosed else 2.)
-    C = [modes(z) for _, z in W]; z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz)
+    C = [modes(z) for _, z in W]
+    # what passes under a longer bridge does not lie on it: Anderson Street at Granville Island stood 26 m up in the air
+    over = [] if cls == 'rail' or cls in FOOT else [o for o in done if o['cls'] != 'rail' and o['line'].length > 2*line.length and o['line'].distance(line) < o['width']/2+2 and min(o['line'].distance(Point(q)) for q in (p[0], p[-1])) > 1.]
+    for o in over:
+        q = shapely.points(p); h = np.interp(shapely.line_locate_point(o['line'], q), o['d'], o['z']); near = shapely.distance(q, o['line']) < o['width']/2+3
+        C = [[c for c in cs if not (k and abs(c[0]-v) < 1.6 and v-g > 5)] for cs, k, v, g in zip(C, near, h, gz)]
+    z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz)
+    z, seen, gone = steady(d, z, seen) if cls == 'rail' and marked else (z, seen, np.zeros(len(d), bool))
     # ends: join a deck already fitted, else the ground if the scan says the deck comes down to it
     pins, ends = {}, []
     for k, inner in ((0, min(2, len(d)-1)), (len(d)-1, max(len(d)-3, 0))):
-        q = Point(p[k]); joint = [o for o in done if o['line'].distance(q) < 1.]
+        q = Point(p[k]); joint = [o for o in done if o['line'].distance(q) < 1. and not (cls == 'rail' and marked and seen[k] and abs(np.interp(o['line'].project(q), o['d'], o['z'])-z[k]) > 5 and d[-1] > 30)]          # what only crosses there on another level is no joint
         near = z[min(k, inner):max(k, inner)+1][seen[min(k, inner):max(k, inner)+1]]
         if joint: o = joint[0]; pins[k] = float(np.interp(o['line'].project(q), o['d'], o['z'])); ends.append('joint')
         elif covered[k] and cls != 'rail': ends.append('building')
         elif cls == 'rail' and not len(near): ends.append('open')                # past the scan: goes on as it is
         elif not S.wet(p[k:k+1])[0] and (not len(near) or np.median(near)-gz[k] < 1.5) and not enclosed: pins[k] = float(gz[k])+.03; ends.append('ground')
         else: ends.append('open')
+    if cls == 'rail' and marked and ends == ['joint', 'joint'] and d[-1] < 130:                          # a crossover between two tracks: no roof or train over it counts
+        bar = np.interp(d, [0, d[-1]], [pins[0], pins[len(d)-1]]); off_ = np.abs(z-bar) > 1.2; z, seen, gone = np.where(off_, bar, z), seen & ~off_, gone | off_
     target, weight = z.copy(), np.zeros(len(d))
     for k, (off, zz) in enumerate(W):
         a = np.abs(zz-z[k]) < .3
         if seen[k] and a.sum() >= 3: target[k] = np.median(zz[a]); weight[k] = min(a.sum(), 20)/10
+    weight[gone] = .05
     if (weight > 0).sum() < 2:                                  # nothing seen: straight between the ends
         a, b = pins.get(0, pins.get(len(d)-1, gz[0]+.03) if cls == 'rail' else gz[0]+.03), pins.get(len(d)-1, pins.get(0, gz[-1]+.03) if cls == 'rail' else gz[-1]+.03); target, weight = np.interp(d, [0, d[-1]], [a, b]), np.ones(len(d))
     f = smooth(target, weight, pins, 20. if cls in FOOT else 60.)
@@ -202,6 +229,30 @@ def fit(S, cls, line, marked, done):
     if enclosed: width = max(width, 5.)
     return dict(cls=cls, line=line, d=d, p=p+n*off, t=t, n=n, z=f, gz=gz, seen=seen & (weight > 0), width=width, ends=ends, marked=marked, enclosed=enclosed)
 
+def side_by_side(S, D):
+    """Tracks beside each other on one structure lie at one height. Where the scan gave one of them a roof, a train or the street below, it takes its neighbour's height, all along the stretch where they are apart:
+    if it lies on the ground and the neighbour does not, if it was hardly seen and the neighbour was, or if most of the others agree with it."""
+    R = [o for o in D if o['cls'] == 'rail' and o['marked'] and len(o['d']) > 3]; new = []
+    if len(R) < 2: return
+    m = S.marked[S.marked['class'].eq('rail')]; tree = shapely.STRtree(m.geometry.values); level = [m.lv.to_numpy()[tree.nearest(shapely.points(o['p']))] for o in R]
+    for o, lv in zip(R, level):
+        n = len(o['d']); Z, G, seen, apart = (np.full((len(R), n), np.nan) for _ in range(4)); z = o['z'].copy(); moved = np.zeros(n, bool)
+        for j, b in enumerate(R):
+            if b is o or b['d'][-1] < min(100, .7*o['d'][-1]): continue                          # a crossover has nothing to say to the line it leaves
+            d, k = cKDTree(b['p']).query(o['p'], distance_upper_bound=12.); q = np.flatnonzero(np.isfinite(d) & (d > (.2 if b['d'][-1] > 2*o['d'][-1] else 2.4))); q = q[(np.abs((o['t'][q]*b['t'][k[q]]).sum(1)) > .97) & (level[j][k[q]] == lv[q])]; Z[j, q], G[j, q], seen[j, q], apart[j, q] = b['z'][k[q]], b['gz'][k[q]], b['seen'][k[q]], d[q]
+        for j in sorted(np.flatnonzero(np.isfinite(Z).any(1)), key=lambda j: np.isfinite(Z[j]).sum()):          # who runs beside it the longest has the last word
+            q = np.flatnonzero((np.abs(Z[j]-o['z']) > .5) & (apart[j] < 7))
+            for r in np.split(q, np.flatnonzero(np.diff(q) > 4)+1):
+                if len(r) < 4 or np.abs(Z[j, r]-o['z'][r]).max() < 1: continue
+                up = np.median(Z[j, r]-G[j, r]) > 2.2; low = np.mean((o['z'][r]-o['gz'][r] < 2.2) & (Z[j, r]-G[j, r] > 3)) > .6; blind = seen[j, r].mean()-o['seen'][r].mean() > .4; many = np.median((np.abs(Z[:, r]-Z[j, r]) < .8).sum(0)-(np.abs(Z[:, r]-o['z'][r]) < .8).sum(0)) > 1 and np.ptp(Z[j, r]-o['z'][r]) < 1.2
+                if up and (low or blind or many): z[r] = Z[j, r]; moved[r] = True
+        if not moved.any(): continue
+        off = z-o['z']; d = o['d']
+        for k, side in [(k, -1) for k in np.flatnonzero(np.diff(moved.astype(int)) > 0)+1]+[(k, 1) for k in np.flatnonzero(np.diff(moved.astype(int)) < 0)]:          # past the ends it comes back to its own height at 4 %
+            w = (~moved) & ((d-d[k])*side > 0); ease = off[k]*np.maximum(1-np.abs(d-d[k])*.04/max(abs(off[k]), 1e-6), 0); off[w] = np.where(np.abs(ease[w]) > np.abs(off[w]), ease[w], off[w])
+        new.append((o, o['z']+off, moved))
+    for o, z, moved in new: o['z'] = np.maximum(smooth(z, np.ones(len(z)), {}), o['gz']+.03); o['moved'] = moved
+
 def decks(S):
     done = []
     for c in chains(S):
@@ -217,4 +268,5 @@ def decks(S):
     if own:                                                     # the road a raised deck was found along is the deck, not a road under it
         g = S.ground[~S.ground['class'].isin(FOOT)]; rest = shapely.difference(g.geometry.values, shapely.union_all(own).buffer(4))
         S.below = shapely.union_all(shapely.buffer(rest, g['class'].map(WIDTH).to_numpy(float)/2))
+    for _ in range(2): side_by_side(S, done)
     return done

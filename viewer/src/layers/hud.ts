@@ -6,6 +6,7 @@ import { build } from '../layers-lib/hud/dom'
 import { flight } from '../layers-lib/hud/flight'
 import { places } from '../layers-lib/hud/places'
 import { timePanel } from '../layers-lib/hud/time'
+import { weatherControl } from '../layers-lib/weather/control'
 
 const HIGH = 250 // above this height over the ground only the neighbourhood is named
 
@@ -14,6 +15,7 @@ const make: LayerFactory = ctx => {
   const el = build(ctx.ui, matchMedia('(pointer: coarse)').matches)
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const time = timePanel(el.root, canvas, still)
+  const sky = weatherControl(el.root, canvas, () => { showList(false); showCredits(false); help(0) })
   const names = places(`${import.meta.env.BASE_URL}tiles/places/`)
 
   let fly: ((dt: number) => boolean) | null = null, wait = 0, ground = 0, helpLeft = 8
@@ -21,12 +23,12 @@ const make: LayerFactory = ctx => {
   const showList = (on: boolean) => {
     el.list.hidden = !on
     el.go.setAttribute('aria-expanded', String(on))
-    if (on) { showCredits(false); help(0); el.list.querySelector('button')!.focus({ preventScroll: true }); el.list.scrollTop = 0 }
+    if (on) { showCredits(false); sky.close(); help(0); el.list.querySelector('button')!.focus({ preventScroll: true }); el.list.scrollTop = 0 }
   }
   const showCredits = (on: boolean) => {
     el.credits.hidden = !on
     el.link.setAttribute('aria-expanded', String(on))
-    if (on) { showList(false); help(0); el.close.focus() }
+    if (on) { showList(false); sky.close(); help(0); el.close.focus() }
   }
   const help = (seconds: number) => { helpLeft = seconds; el.help.classList.toggle('off', !seconds) }
 
@@ -61,8 +63,9 @@ const make: LayerFactory = ctx => {
 
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
+    sky.key(e.code)
     if (e.code === 'KeyG') { el.root.classList.remove('bare'); showList(!!el.list.hidden); if (el.list.hidden) canvas.focus() }
-    else if (e.code === 'KeyH') { el.root.classList.toggle('bare'); showList(false) }
+    else if (e.code === 'KeyH') { el.root.classList.toggle('bare'); showList(false); sky.close() }
     else if (e.key === '?') { el.root.classList.remove('bare'); help(helpLeft ? 0 : 8) }
     else if (e.key === 'Escape') {
       if (!el.list.hidden) { showList(false); el.go.focus() }
@@ -79,7 +82,7 @@ const make: LayerFactory = ctx => {
   return {
     name: 'hud',
     update(dt) {
-      time.update(dt)
+      time.update(dt); sky.update()
       if (fly && !fly(dt)) fly = null
       if (helpLeft && (helpLeft = Math.max(helpLeft - dt, 0)) === 0) help(0)
       if ((wait -= dt) > 0) return
@@ -88,7 +91,7 @@ const make: LayerFactory = ctx => {
       const { x, y, z } = cam.position
       ground = ctx.groundAt(x, z) ?? ground
       const height = Math.max(y - ground, 0)
-      const here = names(x, z), area = here?.area(x, z) ?? '', street = height < HIGH ? here?.street(x, z) : null
+      const here = names(x, z), area = here?.area(x, z) ?? '', street = height < HIGH ? here?.street(x, z, height < 5) : null
       if (here !== undefined) set(el.street, street ? street.name + (street.cross ? ` at ${street.cross}` : '') : area || 'Vancouver')
       if (here !== undefined) set(el.area, street ? area : '')
       set(el.height, `${height < 10 ? height.toFixed(1) : Math.round(height)} m above ground`)

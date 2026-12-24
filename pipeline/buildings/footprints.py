@@ -213,6 +213,7 @@ def cleared(t, box, s):
         if scan[b]:
             rest = polys(G[b].difference(shapely.union_all(shapely.buffer(up.geometries[up.query(G[b], 'dwithin', distance=6)], 6))).buffer(-1.75, join_style='mitre').buffer(1.75, join_style='mitre')); G[b] = max(rest, key=lambda q: q.area, default=G[b])
             if not rest or G[b].area < 40: drop.add(b)
+    line = shapely.union_all(shapely.buffer(r.geometry[r['class'].eq('subway') & ~(r.is_tunnel.fillna(False) | r.is_bridge.fillna(False)).astype(bool)].values, 4)); drop |= set(np.flatnonzero((t.source.values != 'osm') & (shapely.area(shapely.intersection(G, line)) > .85*np.maximum(shapely.area(G), 1))).tolist())          # a town's outline of the covered line itself, where it runs on the ground
     drop = sorted(drop)
     if len(i): print('on a street:', len(np.unique(i)), 'dropped', len(drop), 'spanning', sum('lid' in x for x in more), 'further parts', sum('lid' not in x for x in more))
     t = t.assign(lid=False); t['geometry'] = gpd.GeoSeries(list(G), index=t.index, crs=t.crs); t = t.drop(index=t.index[drop])

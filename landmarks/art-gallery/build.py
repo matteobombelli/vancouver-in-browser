@@ -44,8 +44,9 @@ palace((7.5, -31.0), (40.0, -31.0))                    # Howe Street
 palace((40.0, -31.0), (40.3, -8.2))                    # Georgia, both sides of the portico
 palace((40.3, 8.2), (40.3, 30.8))
 palace((40.3, 30.8), (7.3, 31.0))                      # Hornby
-palace((7.3, 31.0), (7.4, 8.0), z0=42.8, pil=False)
-palace((7.4, 8.0), (7.5, -31.0), z0=36.8, pil=False)
+# towards the annex the walls start above the link's roof, but the link stands back from both streets: there they go down to the ground
+palace((7.3, 31.0), (7.3, 26.0), pil=False); palace((7.3, 26.0), (7.4, 8.0), z0=42.8, pil=False)
+palace((7.4, 8.0), (7.5, -23.5), z0=36.8, pil=False); palace((7.5, -23.5), (7.5, -31.0), pil=False)
 m.cap(rect(7.5, 40.1, -30.9, 30.8), 44.45, ROOF)
 for v0, v1 in ((-31.0, -8.0), (8.0, 31.0)):            # the two wings' pitched roofs and end pediments
     m.loft(rect(17.0, 30.8, v0+.3, v1-.3), 44.5, rect(23.8, 24.0, v0+.3, v1-.3), 48.9, ROOF, top=ROOF)
@@ -121,7 +122,7 @@ w = palace((-44.7, 26.0), (-45.0, 11.8))
 palace((-45.0, 11.8), (-40.4, 11.9), pil=False)
 palace((-40.4, 11.9), (-40.5, 6.4), pil=False)
 palace((-40.5, 6.4), (-5.7, 6.6))
-palace((-5.7, 6.6), (-5.8, 30.6), z0=42.6, pil=False)
+palace((-5.7, 6.6), (-5.8, 25.9), z0=42.6, pil=False); palace((-5.8, 25.9), (-5.8, 30.6), pil=False)
 for p in (rect(-40.2, -5.8, 6.6, 30.8), rect(-44.8, -40.2, 11.9, 25.9)): m.cap(p, 44.45, ROOF)
 m.loft(rect(-39.5, -6.5, 10.5, 27.0), 44.5, rect(-35, -11, 18.6, 18.9), 48.8, ROOF, top=ROOF)
 m.loft(rect(-44.0, -36, 13.0, 25.0), 44.6, rect(-37, -36, 18.6, 19.0), 48.4, ROOF, top=ROOF)

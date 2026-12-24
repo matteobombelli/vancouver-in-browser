@@ -4,6 +4,7 @@ import { TWIGS } from './geometry'
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, ShaderMaterial, Vector3, type IUniform, type Material } from 'three'
 import { day, share } from '../../core/day'
 import { SURFACES } from '../../core/surfaces'
+import { weather } from '../../core/weather'
 import { RANKS } from './data'
 import { BARK, BARKS, FORMS, FORM_OF, KINDS, type Form } from './species'
 
@@ -20,6 +21,8 @@ export const THIN = 1000, KEEP = .25, CLUMP_THIN = 4000, CLUMP_KEEP = .3      //
 export const VIEWS = 16, ROWS = [[6, 6, 0], [38, 6, 6], [78, 4, 12]] as const // degrees up, directions, first column
 /** where the crown begins in the pictures, of the height */
 export const BASE = Object.fromEntries(FORMS.map(q => [q, q === 'palm' ? .75 : q === 'pine' ? .35 : ['cedar', 'flame', 'shrub'].includes(q) ? .05 : ['grove', 'firs'].includes(q) ? .06 : .22])) as Record<Form, number>
+/** How the wind moves leaves: x, z = how far the tips of a high crown are pushed (m), y = how much they flutter; 0, 1, 0 in the 3 m/s of fair weather. */
+const push = new Vector3(), uSway = { get value() { const v = weather.now.wind, w = weather.u.uWind.value, more = Math.max(v - 3, 0) * .035 / Math.max(v, 1); return push.set(w.x * more, v / 3, w.y * more) } }
 export type Uniforms = Record<'uLeaf' | 'uKinds' | 'uShots' | 'uRange' | 'uEye' | 'uSunDir', IUniform>
 
 const f = (x: number) => x.toFixed(4)
@@ -158,7 +161,7 @@ void treeVertex(out vec3 P, out vec3 N) {
 #endif
 #if LEVEL == 0 || LEVEL == 6
     // a light wind: the tips move a centimetre or three
-    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15);
+    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15) * uSway.y + vec3(uSway.x, 0., uSway.z) * min(1., h * h * .012) * (.55 + .45 * sin(uDayTime * 1.3 + base.x * .06) + .3 * aUv.y * sin(uDayTime * 5.1 + id * 6.28));
 #endif
   } else vLeafUv = vec3(vec2(aUv.x, length(q) / around) * turns * tile, style);
 #if LEVEL == 5
@@ -177,6 +180,11 @@ void treeVertex(out vec3 P, out vec3 N) {
 }
 `
 const FRAG_PARS = /* glsl */`
+#if LEVEL == 2 // snow slides off broad leaves
+#define SNOW_HOLDS mix(.36, 1., vTree.w)
+#else
+#define SNOW_HOLDS mix(.36, 1., max(vTree.w, 1. - vLit.z))
+#endif
 uniform vec3 uSunDir;
 varying vec3 vTint, vTurned; varying vec4 vLit; flat varying vec4 vTree;
 #if LEVEL == 2
@@ -301,8 +309,8 @@ export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy =
   m.alphaToCoverage = !depth // soft leaf edges, also in the canvas's own alpha: layers/trees.ts puts black behind the canvas. (Blending that kept it opaque cost 5 ms.)
   m.defines = { ...m.defines, LEVEL: level, ...(clump && { CLUMP: 1 }), ...(twiggy && { TWIGGY: 1 }) }
   m.onBeforeCompile = s => {
-    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime })
-    s.vertexShader = 'uniform vec3 uSunDir; uniform float uDayTime;\n' + PARS + s.vertexShader
+    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime, uSway })
+    s.vertexShader = 'uniform vec3 uSunDir, uSway; uniform float uDayTime;\n' + PARS + s.vertexShader
       .replace('void main() {', 'void main() {\n vec3 treeP, treeN; treeVertex(treeP, treeN);')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = treeN;')
       .replace('#include <begin_vertex>', 'vec3 transformed = treeP;')

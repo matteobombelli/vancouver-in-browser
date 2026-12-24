@@ -1,9 +1,15 @@
 // The last step of a frame: the scene is drawn into a picture of its own (ctx.target: 4 samples a pixel and display colours, exactly as the canvas would hold it), then copied
 // to the canvas with contact shade: where the depth picture shows things standing close together, light from the sky is kept out. Main calls paint() instead of renderer.render().
+// In bad weather a second version of that copy also lets wet streets mirror what stands along them (layers-lib/weather/wet.ts).
 // High up, or once core/quality.ts has had to step down, there is no contact shade. ?shade=off and ?shade=on decide for it.
-import { DepthTexture, FloatType, HalfFloatType, MathUtils, Mesh, NearestFilter, LinearFilter, OrthographicCamera, PlaneGeometry, RGFormat, Scene, ShaderMaterial, SRGBColorSpace, Vector2, Vector4, WebGLRenderTarget } from 'three'
+import { DepthTexture, FloatType, HalfFloatType, MathUtils, Matrix3, Mesh, NearestFilter, LinearFilter, OrthographicCamera, PlaneGeometry, RGFormat, Scene, ShaderMaterial, SRGBColorSpace, Vector2, Vector3, Vector4, WebGLRenderTarget } from 'three'
 import type { Ctx } from '../../core/types'
+import { AIR, DAY, air, day } from '../../core/day'
 import { quality } from '../../core/quality'
+import { weather } from '../../core/weather'
+import { classUniforms } from '../ground/classes'
+import { streetUniforms } from '../ground/detail'
+import { STRIPS, strips, WET } from '../weather/wet'
 
 /** Metres around a point that shade it, but never less than this share of the distance: far off, whole streets are shaded. How dark it gets. */
 const REACH = 1.4, SPREAD = .022, DARK = 1.4
@@ -21,8 +27,12 @@ export function painter(ctx: Ctx) {
 uniform highp sampler2D uDepth; uniform sampler2D uPicture, uShade; uniform vec4 uLens; uniform vec2 uSize; uniform int uStep; uniform float uDark; // lens: 1 / projection x, y, then depth to distance
 float raw(ivec2 p) { return texelFetch(uDepth, clamp(p, ivec2(0), ivec2(uSize) - 1), 0).r; }
 float far(ivec2 p) { return uLens.w / (raw(p) ${reversed ? '' : '* 2. - 1.'} + uLens.z); } // metres in front of the eye`
-  const pass = (fragmentShader: string) => new ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false, vertexShader: 'void main() { gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: PARS + fragmentShader })
+  const pass = (fragmentShader: string, more = {}) => new ShaderMaterial({ uniforms: { ...u, ...more }, depthTest: false, depthWrite: false, vertexShader: 'void main() { gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: PARS + fragmentShader })
+  const eye = { uTurn: { value: new Matrix3() }, uEye: { value: new Vector3() } }, through = { ...eye, uAir: { value: air.low }, uAirUp: { value: air.up } }
   const look = pass(/* glsl */`
+#define cameraPosition uEye
+uniform mat3 uTurn; uniform vec3 uEye;
+${AIR}
 vec3 at(ivec2 p) { float d = far(p); return vec3(((vec2(p) + .5) / uSize * 2. - 1.) * uLens.xy * d, -d); }
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy) * uStep; float d = far(c);
@@ -50,9 +60,11 @@ void main() {
     g = n + clamp(g - n, -1.5707963, 1.5707963);
     vec2 arc = .25 * (-cos(2. * g - n) + cos(n) + 2. * g * sin(n)); open += len * (arc.x + arc.y);
   }
-  gl_FragColor = vec4(mix(clamp(open * .5, 0., 1.), 1., max(smoothstep(200., 500., d), smoothstep(.1, .35, max(abs(X.z), abs(Y.z)) / R))), d, 0., 1.); // far off, and where a surface runs away from the eye, there would only be specks
-}`)
-  const copy = pass(/* glsl */`
+  open = mix(clamp(open * .5, 0., 1.), 1., max(smoothstep(200., 500., d), smoothstep(.1, .35, max(abs(X.z), abs(Y.z)) / R))); // far off, and where a surface runs away from the eye, there would only be specks
+  if (uAir.w > 0.) open = mix(1., open, exp(-airLoss(uTurn * P))); // fog lies over the shade too
+  gl_FragColor = vec4(open, d, 0., 1.);
+}`, through)
+  const ending = (wet: boolean) => /* glsl */`
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy); vec3 c = texelFetch(uPicture, p, 0).rgb; float d = uDark > 0. ? far(p) : 0.;
   if (d > 0. && d < 500.) { // sixteen texels of the same surface, four at a time, so that the turning pattern above averages out
@@ -61,19 +73,28 @@ void main() {
     float open = pow(s / w, ${DARK} * uDark), lit = dot(c, vec3(.3, .6, .1));
     c *= mix(open, 1., .55 * smoothstep(.35, .95, lit)); // what the sun lights loses less
   }
-  gl_FragColor = vec4(c, 1.);
-}`)
+  gl_FragColor = vec4(${wet ? 'wetted(c, p, far(p))' : 'c'}, 1.);
+}`
+  const copy = pass(ending(false)), low = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter }), rows = { uStrips: { value: low.texture }, uFirst: { value: new Vector4() }, uDayNight: day.u.uDayNight }
+  const strip = pass(STRIPS, rows)
+  const wet = pass(`\nvec3 wetAt;\n#define DAY_AT wetAt\n${DAY}${AIR.replace(/float[^]*/, '')}${WET}${ending(true)}`, { ...day.u, ...weather.u, ...classUniforms, ...streetUniforms, ...rows, ...through })
+  // both are built, and drawn once, while the page loads: no change of weather has to wait for them
+  let ready = 0; { const o = [strip, wet].map(m => new Mesh(new PlaneGeometry(2, 2), m)), s = new Scene(); s.add(...o); Promise.all([low, null].map((to, i) => { renderer.setRenderTarget(to); const p = renderer.compileAsync(o[i], new OrthographicCamera()); renderer.setRenderTarget(null); return p })).then(() => { ready = 1 }, () => {}) }
   const quad = new Mesh(new PlaneGeometry(2, 2)), stage = new Scene(), flat = new OrthographicCamera(); quad.frustumCulled = false; stage.add(quad)
   const step = (m: ShaderMaterial, to: WebGLRenderTarget | null) => { quad.material = m; renderer.setRenderTarget(to); renderer.render(stage, flat) }
   const asked = new URLSearchParams(location.search).get('shade'); let last = performance.now(), strong = asked === 'off' ? 0 : 1
   return function paint() {
     const now = performance.now(), part = (now - last) / 2000; last = now // comes and goes over two seconds
-    strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); const at = camera.position; u.uDark.value = strong * MathUtils.clamp((400 + Math.max((ctx.groundAt(at.x, at.z) ?? 0) - 150, 0) - at.y) / 100, 0, 1)
+    strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); const at = camera.position, ground = ctx.groundAt(at.x, at.z) ?? 0, high = at.y - ground; u.uDark.value = strong * MathUtils.clamp((400 + Math.max(ground - 150, 0) - at.y) / 100, 0, 1)
     renderer.getDrawingBufferSize(size); const fine = u.uStep.value = Math.max(2, Math.round(2 * renderer.getPixelRatio())) // as coarse on a sharper screen
     if (picture.width !== size.x || picture.height !== size.y) { picture.setSize(size.x, size.y); shade.setSize(Math.ceil(size.x / fine), Math.ceil(size.y / fine)) }
-    picture.resolveDepthBuffer = u.uDark.value > 0; renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
+    const rainy = ready > 0 && (ready === 1 || weather.wet + weather.lying > .02 && high < 260); picture.resolveDepthBuffer = u.uDark.value > 0 || rainy; renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
     const e = camera.projectionMatrix.elements; u.uLens.value.set(1 / e[0], 1 / e[5], e[10], e[14])
-    if (u.uDark.value > 0) step(look, shade)
-    step(copy, null)
+    eye.uTurn.value.setFromMatrix4(camera.matrixWorld); eye.uEye.value.setFromMatrixPosition(camera.matrixWorld); if (u.uDark.value > 0) step(look, shade)
+    if (rainy) {
+      const { first, rows: n } = strips(size.y), w = Math.ceil(size.x / 2); if (low.width !== w || low.height !== n) low.setSize(w, n)
+      rows.uFirst.value.fromArray(first); step(strip, low); if (ready === 1) { ready = 2; step(wet, null) }
+    }
+    step(rainy && weather.wet + weather.lying > .02 ? wet : copy, null)
   }
 }

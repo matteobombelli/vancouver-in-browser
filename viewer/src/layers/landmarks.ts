@@ -1,4 +1,4 @@
-import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three'
+import { BackSide, BatchedMesh, Box3, BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { shared } from '../core/files'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -12,7 +12,7 @@ const KINDS = Object.keys(SURFACES), OLD: Record<string, string> = { masonry: 's
 const kindOf = (m: MeshStandardMaterial) => { const n = m.name === 'wall' && m.metalness > .1 ? 'metal' : OLD[m.name] ?? m.name; return n === 'metal' && m.metalness >= .3 ? 0 : KINDS.indexOf(n) + 1 }
 /** One material for all landmarks. aSurf: roughness, metalness, 1 = glass with rooms behind it, kind of surface (0 = plain); aGlow: square root of a quarter of its own light. */
 function material() {
-  const m = new MeshStandardMaterial({ vertexColors: true })
+  const m = new MeshStandardMaterial({ vertexColors: true, side: DoubleSide, shadowSide: BackSide }) // many models have thin walls with one face only: parapets, fences, the spillway of Cleveland Dam
   m.onBeforeCompile = s => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aSurf; attribute vec3 aGlow; varying vec3 vSurf, vGlow; flat varying int vKind;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = aSurf.xyz; vKind = int(aSurf.w * 255. + .5); vGlow = aGlow * aGlow * 4.;')
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSurf, vGlow; flat varying int vKind; vec3 lBump = vec3(0.); float lRough;')

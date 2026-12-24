@@ -4,7 +4,8 @@ import { turn } from './turn.mjs'
 const out = new URL('../../data/work/S13/', import.meta.url).pathname, errs = [], fails = []
 const ok = (name, v, info = '') => { console.log(v ? 'ok  ' : 'FAIL', name, info); if (!v) fails.push(name) }
 const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }))
-// loads only what the panel needs; add --pictures for whole-city screenshots (slow)
+// loads only what the panel needs; add --pictures for whole-city screenshots (slow); --part keys | wide | small runs a third of it, so that three can run at once
+const part = process.argv[process.argv.indexOf('--part') + 1] ?? '', only = process.argv.includes('--part') ? part : ''
 const full = process.argv.includes('--pictures'); let page
 const open = async (query, opts = { viewport: { width: 1600, height: 900 } }) => {
   await page?.close(); const p = page = await (await b.newContext(opts)).newPage()
@@ -18,7 +19,9 @@ const open = async (query, opts = { viewport: { width: 1600, height: 900 } }) =>
 const AT = 'at=491193,5459081,45,135,8'
 const state = p => p.evaluate(`({hour:van.day.hour,speed:van.day.speed,clock:document.querySelector('.hud .clock').textContent,value:+document.querySelector('.hud .time input').value,spoken:document.querySelector('.hud .time input').getAttribute('aria-valuetext'),search:location.search,cam:van.ctx.camera.position.toArray().map(v=>+v.toFixed(2)).join(),focus:document.activeElement.tagName+'.'+document.activeElement.className})`)
 
-let p = await open(`${AT}&hour=21&x=1`), s = await state(p)
+let p, s, h
+if (!only || only === 'keys') {
+p = await open(`${AT}&hour=21&x=1`); s = await state(p)
 ok('?hour sets start', s.hour === 21 && s.clock === '9:00 pm' && s.spoken === '9:00 pm' && s.value === 1260, s.clock)
 ok('no autoplay, address untouched', s.speed === 0 && s.search.includes('hour=21&x=1'))
 // idle: no DOM writes
@@ -39,7 +42,7 @@ await p.mouse.click(box.x + box.width * .75, y); await p.waitForTimeout(1300); s
 ok('click', Math.abs(s.hour - 18) < .6, s.clock)
 ok('address follows, others kept', s.search.includes(`hour=${+s.hour.toFixed(3)}`) && s.search.includes('x=1') && s.search.includes('at=491193,5459081'), s.search)
 
-let h = s.hour
+h = s.hour
 await p.keyboard.press('.'); await p.waitForTimeout(500); ok('. steps forward 30 min', Math.abs((await state(p)).hour - h - .5) < .001)
 await p.keyboard.press(','); await p.keyboard.press(','); await p.waitForTimeout(500); ok(', steps back', Math.abs((await state(p)).hour - h + .5) < .001)
 await p.evaluate('van.day.hour=23.75'); await p.keyboard.press('.'); await p.waitForTimeout(500); ok('wraps midnight', Math.abs((await state(p)).hour - .25) < .001)
@@ -71,9 +74,11 @@ await p.screenshot({ path: out + 'focus_slider.png', clip: { x: 1100, y: 0, widt
 await p.keyboard.press('h'); await p.waitForTimeout(200)
 ok('H hides it', !(await p.locator('.hud .time').isVisible()))
 await p.keyboard.press('h')
+}
 
 const overlaps = p => p.evaluate(`(()=>{const q=s=>document.querySelector('.hud '+s),t=q('.time').getBoundingClientRect();return ['.where','.go','.help','.credits-link','.list','.credits'].filter(s=>{const e=q(s),r=e.getBoundingClientRect();return !e.hidden&&getComputedStyle(e).visibility!=='hidden'&&r.left<t.right&&r.right>t.left&&r.top<t.bottom&&r.bottom>t.top})})()`)
 for (const [w, hh, extra] of [[1600, 900], [1280, 720], [390, 844, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 }], [360, 640, { reducedMotion: 'reduce' }]]) {
+  if (only && only !== (w > 1000 ? 'wide' : 'small')) continue
   for (const hour of [15.2, 21]) {
     p = await open(`${AT}&hour=${hour}`, { viewport: { width: w, height: hh }, ...extra })
     await p.keyboard.press('?'); await p.keyboard.press('?'); await p.waitForTimeout(800)

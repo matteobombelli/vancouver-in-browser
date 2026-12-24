@@ -13,6 +13,7 @@ from pipeline.common.grid import OUT, WORK, LEAF, parse, leaves, corner
 from pipeline.common.ground import height
 from pipeline.common import tiles
 from pipeline.common.landmarks import replaced, outline
+from pipeline.common.pieces import pieces
 from pipeline.buildings.fronts import Fronts
 from pipeline.buildings.reconstruct import prism
 from pipeline.buildings import porch
@@ -160,10 +161,10 @@ def skyline(out, block):
     t = out/f'.index.{os.getpid()}'; t.write_text(json.dumps({'block': block, 'far': n, **({'wide': high} if high else {}), 'tiles': {f.stem: f.stat().st_size//REC.itemsize for f in sorted((out/'b').glob('*.bin'))}}, separators=(',', ':'))); os.replace(t, out/'index.json')
 
 def landmark_bids(fp):
-    """Buildings a hand-made landmark stands in for: listed by id, or mostly inside the listed outlines (other sources' copies)."""
+    """Buildings that are not drawn: pieces of bridges (common/pieces.py) and those a hand-made landmark stands in for: listed by id, or mostly inside the listed outlines (other sources' copies)."""
     ids, area = replaced(), outline()
     beside = fp.source.eq('scan') & (fp.area < 400) & (fp.distance(area) < 3)          # masts and stairs of it that only the scan has
-    return set(fp.bid[fp.id.astype(str).isin(ids) | (fp.geometry.intersection(area).area > .6*fp.area) | beside])
+    return set(fp.bid[fp.id.astype(str).isin(ids) | (fp.geometry.intersection(area).area > .6*fp.area) | beside | pieces(fp)])
 
 def main(src):
     """Saved shapes (build.py) on the drawn ground (retaining.level) -> `high` in buildings.parquet, the porches, the tiles."""

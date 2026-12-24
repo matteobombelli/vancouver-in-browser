@@ -84,7 +84,7 @@ def across(c, t, n, lo, hi, along, width):
     """Rectangle spanning lateral lo..hi, centred `along` metres down the road from c."""
     m = c+t*along; return shapely.Polygon([m+n*lo-t*width/2, m+n*hi-t*width/2, m+n*hi+t*width/2, m+n*lo+t*width/2])
 
-def highway(r):
+def highway(r, plan=False):
     """Lines of the motorway: each carriageway is a one-way line on the map. -> yellow (left edge), white (lanes and right edge), concrete barrier between the two directions."""
     m = r[r['class'].eq('motorway') & (r.oneway != 0)]; link = m.is_link.astype(str).eq('True'); yellow, white, wall = [], [], []
     def joined(g, o):
@@ -111,13 +111,15 @@ def highway(r):
                 l.lanes = 3 if half > 4.8 else 2
             l.half = l.hw = half
         splits(lines, lambda l, o, through: 0, .5)                 # ramps fork wider than streets
+        if plan: continue
         for l in lines:
             half = l.half
             for k in range(1, l.lanes): white += ribbon(l, half-2*half*k/l.lanes, .12, dash=True, rivals=l.rivals)
             yellow += [g.difference(block) for g in ribbon(l, half, .13, rivals=l.rivals)]; white += [g.difference(block) for g in ribbon(l, -half, .13, rivals=l.rivals)]
-    return U(yellow), U(white), U(wall)
+    return main+ramps if plan else (U(yellow), U(white), U(wall))
 
-def paint(load, r, road, closed, above=shapely.Polygon()):
+def paint(load, r, road, closed, above=shapely.Polygon(), plan=False):
+    """plan=True (pipeline/life/roads.py): only decides, -> lines (l.lay = lane centres off the true centre, their two outer edges, one-way?, a quiet street without lane lines?), stop bars (line, distance, direction), crosswalks."""
     lines = centre_lines(r); J = junctions(lines)
     cross_sections(lines, closed, U(zones(lines, J))); Z = zones(lines, J); zone = U(Z)
     streets = load('city_public_streets'); arterial = U(streets.geometry[streets.streetuse.eq('Arterial')]).buffer(10)
@@ -137,8 +139,8 @@ def paint(load, r, road, closed, above=shapely.Polygon()):
         """Stop bar across the lanes of the traffic that drives along l in the direction way (1 with the line, -1 against it)."""
         p, t, n = (x[0] for x in l.at([d])); p = p+n*np.interp(d, l.s, l.c); f = flow(l, [d])[0]
         if f and f != way: return                                    # traffic leaves the junction here
-        lo, hi = (-l.hw+.3, l.hw-.3) if f else sorted((0, -way*(l.hw-.3))); stops.append(across(p, t, n, lo, hi, 0, .4).intersection(inner))
-    infra = load('osm_infrastructure'); sig = list(load('city_traffic_signals').geometry); white, yellow, green, cross, stops, walkmarks = [], [], [], [], [], []
+        bars.append((l, d, way)); lo, hi = (-l.hw+.3, l.hw-.3) if f else sorted((0, -way*(l.hw-.3))); stops.append(across(p, t, n, lo, hi, 0, .4).intersection(inner))
+    infra = load('osm_infrastructure'); sig = list(load('city_traffic_signals').geometry); white, yellow, green, cross, stops, walkmarks, bars = [], [], [], [], [], [], []
 
     # --- crosswalks
     inf = infra[infra['class'].eq('crossing')]; tags = inf.source_tags.fillna('').astype(str)
@@ -231,6 +233,7 @@ def paint(load, r, road, closed, above=shapely.Polygon()):
                 sides = [side] if side else ([-1] if is_one else [-1, 1])
                 # a side with a cycle path of its own behind the kerb has none on the road
                 k = np.flatnonzero(on); q, _, m = l.at(l.s[k]); sides = [sd for sd in sides if apart.is_empty or np.mean(shapely.dwithin(shapely.points(q+m*(l.c[k]+sd*(np.broadcast_to(W, l.s.shape)[k]/2+3))[:, None]), apart, 4)) < .5]
+                l.bike = [(sd, bw, bool(two), on) for sd in sides]
                 for sd in sides:
                     green += [g.intersection(reach) for g in ribbon(l, sd*(W/2-bw/2-.2), bw)]
                     white += [g.intersection(reach) for g in ribbon(l, sd*(W/2-bw-.26), .12)]
@@ -240,6 +243,8 @@ def paint(load, r, road, closed, above=shapely.Polygon()):
         if drive_w < 5.5: continue
         lanes = int(np.clip(round(drive_w/3.2), 2, 6)); quiet = not arts and l.cls not in ('trunk', 'primary', 'secondary', 'tertiary') and drive_w > 7
         two = max(lanes//2, 1); mid = (lo+hi)/2; at = [mid-1.5, mid+1.5] if quiet else [lo+(hi-lo)*(k+.5)/lanes for k in range(lanes)] if is_one or (l.cls == 'trunk' and lanes == 3) else [mid+(e-mid)*(k+.5)/two for e in (lo, hi) for k in range(two)]
+        l.lay = at, lo, hi, bool(is_one), quiet
+        if plan: continue
         for o in at: worn['track'] += ribbon(l, o-.78, .5)+ribbon(l, o+.78, .5); worn['oil'] += ribbon(l, o, .5)
         if quiet or arts: worn['parked'] += ribbon(l, lo+1.1, 1.1)+ribbon(l, hi-1.1, 1.1)
         line = partial(ribbon, l, rivals=l.rivals)
@@ -255,6 +260,7 @@ def paint(load, r, road, closed, above=shapely.Polygon()):
             else: yellow += line(mid_off, .12)
             for k in range(1, half):
                 white += line(mid_off+(hi-mid_off)*k/half, .12, dash=True)+line(mid_off+(lo-mid_off)*k/half, .12, dash=True)
+    if plan: return lines, bars, cross
     # nothing runs through junctions, crosswalks or onto the pavement
     stop = U(stops) if stops else shapely.Polygon(); cw = U(cross)
     excl = U([U(Z).buffer(1, quad_segs=2), cw.buffer(1.4, quad_segs=2), stop.buffer(.2)])

@@ -225,6 +225,12 @@ def road_decks(s):
     e0, n0 = s['x0'], s['y1']-N*R; r = read('osm_roads', shapely.box(e0, n0, e0+N*R, n0+N*R)); r = r[r.is_bridge.fillna(False).astype(bool) & r['class'].isin(HALF)]
     return np.array([g.buffer(HALF[c], cap_style='flat') for g, c in zip(r.geometry, r['class'])], object)
 
+def beneath(g, m, high, tr, tracks):
+    """Height of a building that the SkyTrain passes over: what the scan sees beside the guideway, at least 5 m lower; None where it stands clear, where the line takes up less than a third of it or where what stands there is higher than any guideway: the train runs through those."""
+    near = tracks.geometries[tracks.query(g, 'intersects')]
+    if not len(near): return None
+    on = raster(shapely.buffer(near, 5.), n=len(m), tr=tr, dtype='uint8') > 0; a, b = high[m & on], high[m & ~on]; return float(np.median(b)) if len(b) > 80 and len(a) > .3*(len(a)+len(b)) and np.mean(b > 2) > .5 and np.median(b)+5 < np.median(a) < 20 else None
+
 def reconstruct(s, fp, all_fp):
     """-> list of dicts per footprint: bid, method, ground, lod {'1.2': faces, '2.2': faces} (walls, then the roof within the walls), outline (the walls'), over (overhang), eaves (roof with overhang; fascias and soffits)."""
     label(s, fp, all_fp); plan = s.pop('plan', {}); clear = bridges(s, fp[~fp.bid.isin(plan)]); tree = shapely.STRtree(all_fp.geometry.values); jobs, out, lost = [], {}, []; geoms = []; e0, n0 = s['x0'], s['y1']-N*R; part = read('osm_building_parts', shapely.box(e0, n0, e0+N*R, n0+N*R)).geometry.explode(index_parts=False).values; ptree = shapely.STRtree(part); road = read('osm_roads', shapely.box(e0, n0, e0+N*R, n0+N*R)); road = road[road['class'].isin(HALF) & ~road.is_tunnel.fillna(False).astype(bool)].geometry.values; rtree = shapely.STRtree(road)
@@ -234,6 +240,7 @@ def reconstruct(s, fp, all_fp):
         elif row.bid in clear: b = prism(g, *clear[row.bid], under=True); out[row.bid] = dict(bid=int(row.bid), method='bridge', ground=base_of(s, g), lod={'1.2': b, '2.2': b}, over=0., eaves=None)
         geoms.append(g)
     deck = road_decks(s); dtree = shapely.STRtree(deck); pts = points(s, geoms); keep = {}; town, theirs = left_out(s, all_fp)
+    rail = read('osm_rail', shapely.box(e0, n0, e0+N*R, n0+N*R)); tracks = shapely.STRtree(rail[rail['class'].eq('subway') & rail.is_bridge.fillna(False).astype(bool)].geometry.values)
     for k in ('x', 'y', 'z', 'rn', 'nr', 'cell', 'hag'): s.pop(k)
     for row, g, P in zip(fp.itertuples(), geoms, pts):
         if row.bid in out: continue
@@ -243,6 +250,7 @@ def reconstruct(s, fp, all_fp):
         if shape: site = True; tall = shape if len(shape) > 1 or shape[0][1] >= 11 or g.area >= 400 else shape[0][1]
         elif row.source != 'scan' and m.any() and len(k := dtree.query(g, 'intersects')) and shapely.area(shapely.intersection(shapely.union_all(deck[k]), g)) > .3*g.area:
             site = True; tall = min(tall or 5., max(float(np.median(s['hgt'][w][m]))-2.5, 3.))                 # it stands under a road bridge, and the scan sees only that
+        elif row.source != 'scan' and row.cls not in ('train_station', 'transportation') and m.any() and (under_ := beneath(g, m, s['hgt'][w], tr, tracks)): site = True; tall = max(under_, 3.)
         if not site and bare > .1: g, *rest = sorted(polys(trimmed(s, g)), key=lambda q: -q.area) or [g]; rest = [q for q in map(lambda q: roofed(s, q), rest) if q is not None] if row.source != 'scan' else []
         else: rest = []
         q = [k for k in tree.query(g.buffer(1)) if all_fp.bid.iat[k] != row.bid]; near = shapely.union_all(all_fp.geometry.values[q]) if q else None; known = [biggest(tidy(x)) for k in ptree.query(g, 'intersects') for x in [part[k].intersection(g)] for x in polys(x) if x.area > 20 and x.area < .97*g.area]

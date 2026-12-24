@@ -305,6 +305,23 @@ def airside(src):
     e0, n0 = parse(src); box = shapely.box(e0-60, n0-60, e0+SRC+60, n0+SRC+60); f = [WORK/'K2'/f'{e0+a*SRC}_{n0+b*SRC}_airfield.parquet' for a in (0, -1, 1) for b in (0, -1, 1)]
     a = [gpd.read_parquet(x) for x in f if x.exists()]; return area(meet(U([p for t in a for p in t.geometry[t.kind.isin(HARD)] if p.intersects(box)]), box)) if a else shapely.Polygon()
 
+def bridgeheads(load, lines):
+    """Where a street goes on over a bridge it is no dead end: -> (carriageway that runs on 3 m under the deck; the first 14 m of the deck and 7 m to each side, where no sidewalk may turn round the street's end; the last 10 m of a town street
+    with 6 m to each side, where the sidewalk is paved up to the deck's own). Curved sidewalks lay across Powell and Cambie Street, and grass before East Hastings."""
+    b = load('osm_roads'); b = b.geometry[(flag(b, 'is_bridge') | (pd.to_numeric(b.level, errors='coerce').fillna(0) > 0).to_numpy()) & ~flag(b, 'is_tunnel') & b['class'].isin(list(HALF)) & (b.length > 3)].values
+    if not len(b) or not lines: return (shapely.Polygon(),)*3
+    ends = shapely.STRtree([shapely.get_point(l.g, k) for l in lines for k in (0, -1)]); G = np.array([l.g for l in lines], object); all_ = shapely.STRtree(G); on, clear, side = [], [], []
+    wide = lambda l: float(max(np.max(l.left), np.max(l.right)))
+    for g in b:
+        for w in (g, shapely.reverse(g)):
+            own = ends.query(shapely.get_point(w, 0), predicate='dwithin', distance=1.)
+            for i in own:
+                l = lines[i//2]; h = float(min(l.left[-(i % 2)], l.right[-(i % 2)])); m = float(max(l.left[-(i % 2)], l.right[-(i % 2)])); part = lambda d, h: shapely.buffer(shapely.ops.substring(w, 0, d), h, cap_style='flat'); on.append(part(3, h))
+                far = part(14, m+7); others = [lines[k] for k in all_.query(far.buffer(14)) if k not in own//2]      # beside another street its own sidewalk stays
+                clear.append(U([part(14, h).buffer(.4, join_style='mitre'), minus(far, U([shapely.buffer(o.g, wide(o)+7) for o in others])) if others else far]))
+                if l.town.any() and h > 3: back = l.g if i % 2 == 0 else shapely.reverse(l.g); side.append(shapely.buffer(shapely.ops.substring(back, 0, 10), m+6, cap_style='flat'))
+    return U(on), U(clear), U(side)
+
 def ways(load, r):
     src = load.src; W = SimpleNamespace(); K = lambda *k: r.kind.isin(k).to_numpy(); g, half = r.geometry.values, r.half.to_numpy(float); buf = lambda m, more=0: U(shapely.buffer(g[m], half[m]+more, quad_segs=4))
     lots = parcels(load)
@@ -322,7 +339,7 @@ def ways(load, r):
     walks, rides = g[K('sidewalk')], g[K('bike', 'path')]; E = widths(src, lines, J, lots[~through], walks, rides, [l.one for l in lines]); S = survey(load); fit(lines, U([S.road, S.service]))
     at = lambda l, v: lambda d: np.interp(d, l.s, v)
     body = np.array([U([ribbon(l, at(l, -l.right), at(l, l.left)), l.g.buffer(float(min(l.left.min(), l.right.min()))*.96, quad_segs=4)]) for l in lines], object)
-    road = U([minus(U(body), closed_lots) if len(lines) else shapely.Polygon(), S.road])
+    ahead, deck, beside = bridgeheads(load, lines); road = U([minus(U(body), closed_lots) if len(lines) else shapely.Polygon(), S.road, ahead])
     # corners: 5 m curves where two streets meet, and nowhere else (a median must stay open)
     c = [q for q, _, _ in J]; disc = shapely.buffer(np.array(c, object), 24, quad_segs=6) if J else np.zeros(0, object)
     pair = safe(shapely.union, meet(body[[i for _, i, _ in J]], disc), meet(body[[j for _, _, j in J]], disc)) if J else np.zeros(0, object)
@@ -339,8 +356,8 @@ def ways(load, r):
     walks = shapely.buffer(walks, .85, quad_segs=3)
     if not S.walk.is_empty: walks = np.array([*polygons(minus(walks, S.walk.buffer(2.5, quad_segs=2))), *polygons(S.walk)], object)
     band = closed.buffer(6.5); shapely.prepare(band); walks_near = area(meet(U(walks[shapely.intersects(walks, band)]), band)) if len(walks) else shapely.Polygon()
-    fast = verge(r); raised = U([minus(meet(closed.buffer(7, quad_segs=4), drive), U([all_lots, flat, fast])), area(U([closed, walks_near]).buffer(2.2, quad_segs=3).buffer(-2.2, quad_segs=3))])
-    air = airside(src); raised = tidy(area(minus(minus(clean(U([raised, closed])), closed), U([*fp.geometry.values, air]))), .35)          # no kerb, sidewalk or tree on the airfield
+    fast = verge(r); raised = U([minus(meet(closed.buffer(7, quad_segs=4), drive), U([all_lots, flat, fast])), minus(meet(closed.buffer(2.2, quad_segs=3), beside), fast), area(U([closed, walks_near]).buffer(2.2, quad_segs=3).buffer(-2.2, quad_segs=3))])
+    air = airside(src); raised = tidy(area(minus(minus(clean(U([raised, closed])), closed), U([*fp.geometry.values, air, deck]))), .35)          # no kerb, sidewalk or tree on the airfield
     cut = U([lanes, service]); W.apron = area(meet(raised, cut)); walk = area(tidy(minus(raised, cut), .3).simplify(.05)); shapely.prepare(walk)
     # which of it is paved
     ring = area(meet(minus(all_lots.buffer(3.35, quad_segs=3), all_lots.buffer(1.65, quad_segs=3)), walk)) if len(lots) else shapely.Polygon()     # no sidewalk on the map: it runs where the mapped ones do, 2.5 m from the lots
@@ -349,7 +366,7 @@ def ways(load, r):
     if missing and not known.is_empty: shapely.prepare(known); missing = [p for p in missing if shapely.dwithin(p, known, 150)]
     track = area(meet(buf(K('bike')), walk)); foot = buf(K('path', 'plaza', 'walkway', 'gravel', 'board')); cross = buf(K('crossing')); W.missing = sum(p.area for p in missing)/1.7
     town = busy(src, walk, fp); paved = meet(U([known, *[meet(p.buffer(.8), ring) for p in missing], cross, foot, town, W.apron.buffer(1.2)]).buffer(.35).buffer(-.35), walk)
-    verge_ = area(minus(meet(clean(tidy(area(planted(E, area(minus(minus(walk, paved), track)))), .4)), walk), track))
+    verge_ = area(minus(meet(clean(tidy(area(planted(E, area(minus(minus(minus(walk, paved), beside), track)))), .4)), walk), track))
     W.road, W.closed, W.walk, W.lanes, W.service, W.boulevard, W.track, W.busy = road, closed, walk, lanes, service, verge_, track, town
     W.paved = area(minus(minus(walk, verge_), track))
     W.low = U([meet(cross, closed.buffer(.05)), W.apron])
