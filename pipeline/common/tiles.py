@@ -43,10 +43,11 @@ def near(n, size=None):
 def within(n, metres):
     """`n`, but only loaded and drawn within this distance of the camera (core/tileset.ts turns 1 m of error into 130 m)."""
     c = np.array(n['boundingVolume']['box']); h = c[[3, 7, 11]]; return node(c[:3]-h, c[:3]+h, metres/130, None, [n], 'ADD')
-def tileset(path, root):
+def tileset(root):
     def short(n): b = n['boundingVolume']['box']; return {**n, 'boundingVolume': {'box': [round(v+(.05 if i in (3, 7, 11) else 0), 1) if v else 0 for i, v in enumerate(b)]}, 'geometricError': round(n['geometricError'], 2), **({'children': [short(c) for c in n['children']]} if n.get('children') else {})}      # centimetres in a box only make the list twice as long
-    path.write_text(json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': short(root)}, separators=(',', ':')))
+    return json.dumps({'asset': {'version': '1.1', 'gltfUpAxis': 'Z'}, 'geometricError': root['geometricError']*2, 'root': short(root)}, separators=(',', ':'))
 BLOCK, FAR = 6000, {'terrain': 46}     # layers with one merged, coarser mesh per 6 km block, OUT/<layer>/3/<the block's SW corner>.glb, and the metres of detail lost by drawing it (46 = used beyond 6 km). After writing one, call join(layer).
+REACH = {'bridges': 20000}             # metres from which nothing of a layer is drawn, whatever its tiles say: a road deck is under a pixel wide there
 def publish(layer, src, build):
     """build(tmp) writes this source tile's GLBs under tmp (same sub-folders as before: 0/E_N.glb ...) and returns its node, or None if there is nothing.
     They are compressed aside, moved into place, files of this tile that no longer exist are removed, and the layer's tileset.json is joined again."""
@@ -65,16 +66,27 @@ def publish(layer, src, build):
     if n is None: p.unlink(missing_ok=True)
     else: q = p.with_suffix(f'.{os.getpid()}'); q.write_text(json.dumps(n)); os.replace(q, p)
     join(layer); return sum((out/f).stat().st_size for f in files)
-def join(layer, group=BLOCK):
-    """All of a layer's nodes -> one tileset.json, grouped by 6 km squares so the viewer skips far ones quickly."""
-    import os
-    from .grid import OUT, WORK, parse, lock
+def join(layer):
+    """All of a layer's nodes -> its lists. tileset.json names one list per 6 km block, block_<SW corner>.json, with the box and the longest range of what is in it; the viewer fetches a block's list when the camera comes that near (core/tileset.ts).
+    A layer in FAR keeps everything in tileset.json: its coarsest shapes are drawn at any distance."""
+    from .grid import OUT, WORK, lock
     held = lock(f'join_{layer}')      # noqa: kept until return, so two tiles finishing together both get in
+    if layer == 'buildings': from pipeline.buildings.pack import skyline; skyline(OUT/layer, BLOCK)
+    lists(layer, WORK/'nodes'/layer, OUT/layer)
+def lists(layer, nodes, out):
+    import os
+    from .grid import parse
     G = {}
-    if layer == 'buildings': from pipeline.buildings.pack import skyline; skyline(OUT/layer, group)
-    for p in sorted((WORK/'nodes'/layer).glob('*.json')): e, n = parse(p.stem); G.setdefault((e//group, n//group), []).append(json.loads(p.read_text()))
+    for p in sorted(nodes.glob('*.json')): e, n = parse(p.stem); G.setdefault(f'{e//BLOCK*BLOCK}_{n//BLOCK*BLOCK}', []).append(json.loads(p.read_text()))
     if not G: return
+    def put(f, text):      # whole or not at all, and only if it differs: others read it at this moment, and publish.mjs goes by its time
+        if not f.exists() or f.read_text() != text: t = f.with_name(f'.{f.name}.{os.getpid()}'); t.write_text(text); os.replace(t, f)
     def over(ns): b = np.array([n['boundingVolume']['box'] for n in ns]); c, h = b[:, :3], b[:, [3, 7, 11]]; return (c-h).min(0), (c+h).max(0)
-    def block(e, n, ns): f = f'3/{e*group}_{n*group}.glb'; return node(*over(ns), FAR[layer], f, ns) if layer in FAR and (OUT/layer/f).exists() else node(*over(ns), 1000, None, ns, 'ADD')
-    groups = [block(*k, ns) for k, ns in G.items()]; root = node(*over(groups), 1000, None, groups, 'ADD'); t = OUT/layer/f'.tileset.{os.getpid()}'
-    tileset(t, root); os.replace(t, OUT/layer/'tileset.json')
+    def reach(n): return 1000 if n.get('content') else min(n['geometricError'], max(map(reach, n.get('children', ())), default=0))
+    def block(name, ns):
+        f = f'3/{name}.glb'
+        if layer in FAR: return node(*over(ns), FAR[layer], f, ns) if (out/f).exists() else node(*over(ns), 1000, None, ns, 'ADD')
+        far = min(max(map(reach, ns)), REACH.get(layer, 1e9)/130); put(out/f'block_{name}.json', tileset(node(*over(ns), far, None, ns, 'ADD'))); return node(*over(ns), far, f'block_{name}.json', refine='ADD')
+    groups = [block(*g) for g in G.items()]; put(out/'tileset.json', tileset(node(*over(groups), 1000, None, groups, 'ADD')))
+    for f in out.glob('block_*.json'):
+        if f.stem[6:] not in G or layer in FAR: f.unlink()

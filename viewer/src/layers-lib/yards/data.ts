@@ -37,7 +37,7 @@ export function reader(h: Index) {
   function* cells(t: Tile, d: DataView): Generator<Omit<Cell, 'id'>> {
     for (let i = 0, o = t.own.n * h.cell; i < t.own.n; i++) {
       const c = i * h.cell, x = t.x + d.getUint8(c) * CELL, z = t.z + d.getUint8(c + 1) * CELL, [y0, y1, a, n] = [2, 4, 6, 8].map(k => d.getUint16(c + k, true)), view = (size: number) => { o += size; return new DataView(d.buffer, d.byteOffset + o - size, size) }
-      yield { x, z, box: [x, y0 / 100 - 10, z, x + CELL, y1 / 100 - 7.5, z + CELL], low: y0 / 100 - 10, high: y1 / 100 - 10, behind: 0, tile: t, runs: view(a), bushes: view(n * 5) }
+      yield { x, z, box: [x, y0 / 100 - 10 + t.up, z, x + CELL, y1 / 100 - 7.5 + t.up, z + CELL], low: y0 / 100 - 10 + t.up, high: y1 / 100 - 10 + t.up, behind: 0, tile: t, runs: view(a), bushes: view(n * 5) }
     }
   }
   /** What a plant of each kind measures in a bed: width, height / width. */
@@ -71,7 +71,7 @@ export function reader(h: Index) {
     }
     for (let o = 0, d = c.runs; o < d.byteLength;) {
       const [px, pz] = pair(d, o), [dx, dz] = pair(d, o + 5).map(v => (v << 20 >> 20) * h.grid), x = c.x - h.frame + px * h.grid, z = c.z - h.frame + pz * h.grid, k = byte(d, o + 8), kind = kinds[k & 31], more = k >> 5, look = byte(d, o + 9), w = byte(d, o + 10) * .05, h8 = byte(d, o + 11), seed = byte(d, o + 12)
-      let y = d.getUint16(o + 3, true) / 100 - 10, t0 = 0
+      let y = d.getUint16(o + 3, true) / 100 - 10 + c.tile.up, t0 = 0
       for (let i = 0; i <= more; i++) { // the pieces of the run: each climbs dy, but a step jumps by dy and lies flat
         const dy = d.getInt8(o + 13 + 2 * i) / 50, t1 = i < more ? byte(d, o + 14 + 2 * i) / 255 : 1, step = kind === 'step'
         piece(kind, x + dx * t0, step ? y + dy : y, z + dz * t0, dx * (t1 - t0), step ? 0 : dy, dz * (t1 - t0), look & ~((i ? 64 : 0) | (i < more ? 128 : 0)), w, h8, slabs.has(kind) ? seed : (seed + 17 * i) % 256); y += dy; t0 = t1

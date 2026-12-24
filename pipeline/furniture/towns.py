@@ -1,6 +1,6 @@
 """What stands along the streets of the towns, for which the City of Vancouver keeps no records: once for the whole region, so that tiles agree along their edges.
 usage: python -m pipeline.furniture.towns        after a change of the OSM or dnv_* tables; about a minute -> data/work/vec/towns_<name>.parquet
-Recorded things first (District of North Vancouver, OpenStreetMap), then the gaps are filled with what such a street usually has, at the City's own density. Tables:
+Recorded things first (District of North Vancouver, Burnaby, OpenStreetMap), then the gaps are filled with what such a street usually has, at the City's own density. Tables:
   lamps      wood: the arm hangs on a power pole; post: a low post; real; geometry, or for filled ones the street's middle line `c` and the side (nx, ny): records() puts them `back` metres behind the drawn kerb
   hydrants, manholes, basins, valves, boxes          signals: one point per junction, `type` as in city_traffic_signals          stops: missing stop signs, on the side street
   poles      wooden poles along streets and lanes: line, k (order), real, and c/nx/ny as above          things: benches, bins, racks...                streets: one line per block, `hblock`, `streetuse` as in city_public_streets, zone, wired
@@ -22,6 +22,7 @@ dice = lambda *k: zlib.crc32(repr(k).encode())/2**32
 flag = lambda g, c: g[c].astype(str).eq('True').to_numpy()
 xy = lambda g: shapely.get_coordinates(shapely.centroid(np.asarray(g.geometry.values if hasattr(g, 'geometry') else g, object)))
 vec = lambda n, **k: gpd.read_parquet(WORK/f'vec/{n}.parquet', **k)
+LISTED = ['DNV', 'by']                                               # these towns' own lists are complete: nothing is added to them
 
 def records(load, closed):
     """closed: the carriageways the tile draws (streets.ways)."""
@@ -63,6 +64,15 @@ def split(lines, names):
         c = np.unique(np.round(c, 1)); c = c[(c > 4) & (c < l.length-4)]; c = c[np.r_[True, np.diff(c) > 4]] if len(c) else c; e = [0, *c, l.length]; out += [(shapely.ops.substring(l, a, b), q) for a, b in zip(e[:-1], e[1:])]
     return out, shapely.get_coordinates(p), np.c_[i[m], j[m]]
 
+def numbers(B):
+    """A number for every block, which its covers and parked cars are drawn by. A block in the table in use keeps its own, so a new town changes nothing in the others (without the table all are numbered afresh)."""
+    f = WORK/'vec/towns_streets.parquet'; old = {}
+    if f.exists(): o = gpd.read_parquet(f, columns=['hblock', 'geometry']); old = dict(zip(o.geometry.to_wkb(), o.hblock.str.split(' ').str[0].astype(int)))
+    n = max(old.values(), default=-1)+1; out = []
+    for g in shapely.to_wkb(B.geometry.values):
+        k = old.pop(g, None); out.append(n if k is None else k); n += k is None
+    return out
+
 def zones(mid):
     """What a street runs through: the smallest patch of land use round its middle; where there is none, houses tell."""
     lu = vec('osm_land_use', columns=['class', 'geometry']); lu = lu[lu['class'].isin(list(ZONE)) & lu.geom_type.str.contains('Polygon')]; i, j = shapely.STRtree(lu.geometry.values).query(mid, predicate='dwithin', distance=20)
@@ -84,7 +94,7 @@ def streets(T):
     B.loc[B.zone.eq('') & (B.built > 1.5), 'zone'] = 'home'; B.loc[B.zone.eq(''), 'zone'] = 'open'
     d = vec('dnv_streets'); d = d[d.town.notna()].reset_index(drop=True); i, dist = shapely.STRtree(d.geometry.values).query_nearest(mid, max_distance=60, return_distance=True, all_matches=False); B['town'] = ''; B.loc[i[0], 'town'] = d.town.to_numpy()[i[1]]
     from pipeline.common.region import town
-    c = shapely.get_coordinates(mid); own = np.array([town(f'{int(a//SRC*SRC)}_{int(b//SRC*SRC)}') or '' for a, b in c]); B.loc[B.town.eq(''), 'town'] = own[B.town.eq('')]
+    tile = lambda p: np.array([town(f'{int(a//SRC*SRC)}_{int(b//SRC*SRC)}') or '' for a, b in shapely.get_coordinates(p)]); own = tile(mid); own = np.where(shapely.contains(shapely.union_all(vec('by_boundary').geometry.values), mid), 'by', np.where(own == 'by', 'nw', own)); B.loc[B.town.eq(''), 'town'] = own[B.town.eq('')]; B['west'] = np.all([tile(shapely.get_point(g, i)) == 'wv' for i in (0, -1)], 0)          # the District's streets reach into West Vancouver ('DWV')
     # airport and campus say more than land use does
     apron = vec('osm_infrastructure', columns=['class', 'geometry']); apron = apron[apron['class'].isin(['runway', 'taxiway', 'apron'])]; air = shapely.union_all(apron.geometry.values); isle = B.town.eq('ri').to_numpy() & shapely.dwithin(mid, air, 900) & ~B['zone'].eq('home').to_numpy(); B.loc[isle, 'zone'] = 'airport'
     campus = vec('ubc_boundary').union_all(); B.loc[shapely.dwithin(mid, campus, 5), 'zone'] = 'campus'
@@ -108,9 +118,10 @@ AT = ('cx', 'cy', 'nx', 'ny', 'back', 'geometry')
 
 # ---------------------------------------------------------------- poles and lamps
 def poles(B, W, T):
-    """Wooden poles along streets. Where some are recorded on a street, the row between them is closed; where none are, only old section roads of Richmond get one: the new quarters and the centres have their wires underground."""
-    det = vec('osm_detail'); o = det[det.kind.isin(['power=pole', 'man_made=utility_pole'])]; h = vec('dnv_light_poles'); h = h[h.kind.eq('hydro')]; P = np.r_[xy(o), xy(h)]; P = P[shapely.contains_xy(T, *P.T)]; tree = shapely.STRtree(shapely.points(P)); out = []; wired = np.zeros(len(B), bool); used, had = Taken(24), set()
-    W = pd.concat([W.assign(lane=False), lanes(T).assign(lane=True)], ignore_index=True)
+    """Wooden poles along streets. Where some are recorded on a street, the row between them is closed; where none are, only old section roads of Richmond get one, most streets of West Vancouver,
+    and in Burnaby and New Westminster the longer streets without a lane behind the houses: the new quarters and the centres have their wires underground."""
+    det = vec('osm_detail'); o = det[det.kind.isin(['power=pole', 'man_made=utility_pole'])]; h = vec('dnv_light_poles'); h = h[h.kind.eq('hydro')]; P = np.r_[xy(o), xy(h)]; b = vec('by_light_poles'); b = xy(b[b.kind.eq('hydro')]); P = np.r_[P, b[cKDTree(P).query(b)[0] > 6]]; P = P[shapely.contains_xy(T, *P.T)]; tree = shapely.STRtree(shapely.points(P)); out = []; wired = np.zeros(len(B), bool); used, had = Taken(24), set()
+    A = lanes(T); alley = shapely.STRtree(A.geometry.values); W = pd.concat([W.assign(lane=False), A.assign(lane=True)], ignore_index=True)
     for i, l in enumerate(W.geometry):
         m = B.line.to_numpy() == i; L = l.length; cls = W.cls[i]; half = 1.9 if W.lane[i] else WIDE[cls]; near = tree.query(l, predicate='dwithin', distance=half+(3 if W.lane[i] else 5.5))
         if W.bridge[i]: continue
@@ -127,7 +138,8 @@ def poles(B, W, T):
             if not marks and W.home[i] and L > 35: s = 1 if dice(round(l.centroid.x), 'side') < .5 else -1; marks.append((s, [(v, -1) for v in np.linspace(4, L-4, int(np.ceil((L-8)/39))+1)]))
         elif not marks and L > 160 and cls in MAIN+['unclassified', 'residential'] and not W.one[i]:
             z = B.zone[m].value_counts().idxmax(); t = B.town[m].value_counts().idxmax(); a, b = shapely.get_coordinates(l)[[0, -1]]; straight = np.hypot(*(b-a)) > .97*L
-            if t == 'ri' and (z in ('farm', 'open', 'work') or z == 'home' and straight and (cls in MAIN and L > 300 or L > 420)) and not B.centre[m].any(): s = 1 if dice(W.name[i], 'side') < .5 else -1; m_ = max(int(round((L-20)/46)), 1); marks.append((s, [(v, -1) for v in np.linspace(10, L-10, m_+1)]))
+            old = t == 'ri' and (z in ('farm', 'open', 'work') or z == 'home' and straight and (cls in MAIN and L > 300 or L > 420)) or B.west[m].all() and z in ('home', 'open') and B.built[m].median() > 1.2 or t in ('by', 'nw') and z in ('home', 'work') and straight and L > 240 and not len(alley.query(l.interpolate(.5, normalized=True), predicate='dwithin', distance=65))
+            if old and not B.centre[m].any(): s = 1 if dice(W.name[i], 'side') < .5 else -1; m_ = max(int(round((L-20)/46)), 1); marks.append((s, [(v, -1) for v in np.linspace(10, L-10, m_+1)]))
         for s, run in marks:
             key = len(out); d = np.array([v for v, _ in run]); p, n = along(l, d)
             for k, (q, u, (v, own)) in enumerate(zip(p, n, run)):
@@ -148,21 +160,22 @@ def lanes(T):
 
 def lamps(B, T, pole):
     """Recorded lamps; then, where a lit street has none, one every so many metres: on both sides of a main street, on one side of a quiet one, on the wooden poles where it has them."""
-    d = vec('dnv_light_poles'); o = vec('osm_detail'); o = o[o.kind.eq('highway=street_lamp')]; k = vec('dnv_park_lights'); k = k[k.kind.eq('park lighting')]; inside = lambda g: g[shapely.contains(T, shapely.centroid(g.geometry.values))]; d, o, k = inside(d), inside(o), inside(k)
+    d = vec('dnv_light_poles'); o = vec('osm_detail'); o = o[o.kind.eq('highway=street_lamp')]; k = vec('dnv_park_lights'); k = k[k.kind.eq('park lighting')]; inside = lambda g: g[shapely.contains(T, shapely.centroid(g.geometry.values))]; b = vec('by_light_poles'); w = b.kind.eq('hydro').to_numpy(); q = pole[pole.real]; e, i = cKDTree(xy(q)).query(xy(b)); w = w & (e < 6); b.loc[w, 'geometry'] = q.geometry.to_numpy()[i[w]]; d = pd.concat([d, b], ignore_index=True); d, o, k = inside(d), inside(o), inside(k)
     known = cKDTree(xy(d)); o = o[known.query(xy(o))[0] > 6]; tags = [json.loads(t) if isinstance(t, str) else {} for t in o.tags]; low = d.style.fillna('').str.contains('post top|pedestrian|edgemont') | (d.height < 5.5)
     real = pd.concat([rows(dict(geometry=d.geometry.values), wood=d.kind.eq('hydro').to_numpy(), post=low.to_numpy() & ~d.kind.eq('hydro').to_numpy(), tall=d.height.where(d.height > 2).to_numpy()), rows(dict(geometry=shapely.centroid(o.geometry.values)), wood=[t.get('support') == 'power_pole' for t in tags], post=False),
                       rows(dict(geometry=k.geometry.values), wood=False, post=True)], ignore_index=True).assign(real=True)
     seen = Taken(60); [seen.add(p) for p in xy(real)]; out = []; L = B.geometry.map(lambda g: g.length).to_numpy(); order = np.lexsort((-L, B.cls.map((MAIN+SIDE).index)))
-    pp = pole[['cx', 'cy']].to_numpy(float); pt = shapely.STRtree(shapely.points(pp)); dnv = B.town.eq('DNV').to_numpy()                 # the District's list is complete: nothing is added there
+    pp = pole[['cx', 'cy']].to_numpy(float); pt = shapely.STRtree(shapely.points(pp)); own = np.flatnonzero((pole.real & ~pole.lane).to_numpy()); rt = shapely.STRtree(pole.geometry.values[own]); dnv = B.town.isin(LISTED).to_numpy()          # a recorded pole has no point on the middle line
     for i in order:
         b = B.iloc[i]; l = b.geometry; main = b.cls in MAIN; half = WIDE[b.cls]
         if dnv[i] or L[i] < 18 or (b.built < 1.2 and b.zone in ('green', 'farm', 'open') and not (b.cls in ('trunk', 'primary', 'secondary') and b.zone == 'open')): continue
         if b.wired and not b.cls in ('trunk', 'primary', 'secondary'):           # a lamp on every pole or every second one
-            for q in sorted(pt.query(l, predicate='dwithin', distance=1.5)):
+            for q in sorted({*pt.query(l, predicate='dwithin', distance=1.5).tolist(), *own[rt.query(l, predicate='dwithin', distance=half+5.5)].tolist()}):
                 r = pole.iloc[q]; x = np.array([r.geometry.x, r.geometry.y])
-                if seen.free(x, 38): seen.add(x); out.append(dict(**{a: r[a] for a in AT}, wood=True, post=False))
+                if seen.free(x, 80 if b.west else 38): seen.add(x); out.append(dict(**{a: r[a] for a in AT}, wood=True, post=False))
             continue
         gap, both, least = (46, True, 19) if b.cls in ('trunk', 'primary', 'secondary') else (58, True, 24) if main or b.zone == 'shop' else (46, False, 34); side = 1 if dice(b['name'], 'lamps') < .5 else -1; end = min(11+half, L[i]/2)
+        if b.west and not both: gap, least = 85, 60           # few lamps there
         for s in ((side, -side) if both and not b.one else (-1,) if b.one else (side,)):                 # one-way: on the right, where the kerb is
             n_ = max(int(round((L[i]-2*end)/gap)), 0); d_ = end+(np.arange(n_+1)+(.5 if s != side and n_ else 0))*((L[i]-2*end)/max(n_, 1)); d_ = d_[d_ <= L[i]-end+.1]; p, n = along(l, d_)
             for q, u in zip(p, n*s):
@@ -185,7 +198,7 @@ def lamps(B, T, pole):
 # ---------------------------------------------------------------- junctions
 def signals(B, J, who, key, T):
     """OSM maps one signal per approach: they become one point per junction, in its middle."""
-    i = vec('osm_infrastructure', columns=['class', 'source_tags', 'geometry']); i = i[i['class'].eq('traffic_signals') & i.geom_type.eq('Point')]; p = xy(i); p = p[shapely.contains_xy(T, *p.T)]; pairs = cKDTree(J).query_pairs(36, output_type='ndarray')
+    i = vec('osm_infrastructure', columns=['class', 'source_tags', 'geometry']); i = i[i['class'].eq('traffic_signals') & i.geom_type.eq('Point')]; p = xy(i); b = xy(vec('by_signals')); p = np.r_[p, b[cKDTree(p).query(b)[0] > 45]]; p = p[shapely.contains_xy(T, *p.T)]; pairs = cKDTree(J).query_pairs(36, output_type='ndarray')
     lab = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), (len(J), len(J))), directed=False)[1]; d, k = cKDTree(J).query(p); out = []
     for c in np.unique(lab[k[d < 45]]):
         near = np.unique(J[(lab == c)], axis=0); mine = p[(d < 45) & (lab[k] == c)]; near = near[cKDTree(mine).query(near)[0] < 42]; names = {key[a] for a in who[lab == c].ravel()}
@@ -210,8 +223,8 @@ def stops(B, J, who, W, key, sig, T):
 
 # ---------------------------------------------------------------- water and iron
 def hydrants(B, T):
-    d = vec('dnv_hydrants'); i = vec('osm_infrastructure', columns=['class', 'geometry']); o = i[i['class'].eq('fire_hydrant')]; p = np.r_[xy(d), xy(o)[cKDTree(xy(d)).query(xy(o))[0] > 8]]; p = p[shapely.contains_xy(T, *p.T)]; real = rows(dict(geometry=shapely.points(p)), real=True); seen = Taken(150); [seen.add(q) for q in p]; out = []
-    for b in B[~B.town.eq('DNV') & ~B.bridge & ~(B.zone.isin(['green', 'open', 'farm']) & (B.built < 1.2))].itertuples():
+    d = pd.concat([vec('dnv_hydrants'), vec('by_hydrants')]); i = vec('osm_infrastructure', columns=['class', 'geometry']); o = i[i['class'].eq('fire_hydrant')]; p = np.r_[xy(d), xy(o)[cKDTree(xy(d)).query(xy(o))[0] > 8]]; p = p[shapely.contains_xy(T, *p.T)]; real = rows(dict(geometry=shapely.points(p)), real=True); seen = Taken(150); [seen.add(q) for q in p]; out = []
+    for b in B[~B.town.isin(LISTED) & ~B.bridge & ~(B.zone.isin(['green', 'open', 'farm']) & (B.built < 1.2))].itertuples():
         L = b.geometry.length; d_ = np.array([min(12, L/2), *np.arange(140, L-20, 145)]); p, n = along(b.geometry, d_); s = -1 if b.one else 1 if dice(b.name, 'water') < .5 else -1
         for q, u in zip(p, n*s):
             x = q+u*(WIDE[b.cls]+.9)
@@ -219,25 +232,26 @@ def hydrants(B, T):
     g = pd.concat([real, rows(out, real=False)], ignore_index=True); c = xy(g); g['color'] = [('Red', 'Red', 'Yellow', 'Yellow', 'Blue', 'Green')[int(dice(round(a), round(b))*6)] for a, b in c]; return g
 
 def iron(B, T):
-    """Manholes, drains, valves and boxes: the District's own; elsewhere a sewer and a storm drain under every street, at the City's spacing."""
+    """Manholes, drains, valves and boxes: the District's and Burnaby's own (which lists no valves); elsewhere a sewer and a storm drain under every street, at the City's spacing."""
     keep = lambda g: g[shapely.contains(T, g.geometry.values)]; a, b, v, x = keep(vec('dnv_sewer_fittings')), keep(vec('dnv_storm_fittings')), keep(vec('dnv_valves')), keep(vec('dnv_light_boxes'))
     a, b = a[a.kind.eq('manhole')], b[b.kind.isin(['manhole', 'sink'])]; grate = b.lid.eq('grated') | b.kind.eq('sink'); M = [rows(dict(geometry=a.geometry.values), type='Sanitary', real=True), rows(dict(geometry=b.geometry[~grate].values), type='Storm', real=True)]
-    v = v[v.kind.isin(['gate valve', 'zone valve', 'blow off valve'])]; V = [rows(dict(geometry=v.geometry.values), real=True)]; x = pd.concat([x, keep(vec('dnv_traffic_boxes'))]); X = [rows(dict(geometry=x.geometry[x.kind.eq('service panel or box')].values), material=None, real=True)]; D = [rows(dict(geometry=b.geometry[grate].values), real=True)]; m, w, d, j = [], [], [], []
+    y = keep(vec('by_manholes')); M.append(rows(dict(geometry=y.geometry.values), type=y.type.to_numpy(), real=True))
+    v = v[v.kind.isin(['gate valve', 'zone valve', 'blow off valve'])]; V = [rows(dict(geometry=v.geometry.values), real=True)]; x = pd.concat([x, keep(vec('dnv_traffic_boxes'))]); X = [rows(dict(geometry=x.geometry[x.kind.eq('service panel or box')].values), material=None, real=True)]; D = [rows(dict(geometry=g), real=True) for g in (b.geometry[grate].values, keep(vec('by_basins')).geometry.values)]; X.append(rows(dict(geometry=keep(vec('by_boxes')).geometry.values), material=None, real=True)); m, w, d, j = [], [], [], []
     for i, s in enumerate(B[~B.bridge].itertuples()):
         l = s.geometry; L = l.length; half = WIDE[s.cls]; r = dice(s.hblock, 'iron')
         if L < 25 or s.zone in ('green', 'open', 'farm') and s.built < 1.2: continue
-        if s.town != 'DNV':
+        if s.town not in LISTED:
             for off, kind, gap, start in ((.4, 'Sanitary', 78, 0), (-half*.45, 'Storm', 74, 9)):
                 p, n = along(l, np.arange(start+r*6, L-8, gap)); m += [dict(geometry=shapely.Point(q+u*off), type=kind) for q, u in zip(p, n)]
-            p, n = along(l, np.array([10+r*4, 11.5+r*4, L-14])[:3 if L > 60 else 1]); w += [dict(geometry=shapely.Point(q+u*half*.62)) for q, u in zip(p, n)]
             p, n = along(l, np.arange(min(16, L/2), L-6, 92)); j += [spot(q, u, half, 1.5, material=None) for q, u in zip(p, n)]
-        for sgn in (1, -1): p, n = along(l, np.arange(min(15, L/2)+r*5, L-8, 78)); d += [spot(q, u*sgn, half, -.26) for q, u in zip(p, n)]
+        if s.town != 'DNV': p, n = along(l, np.array([10+r*4, 11.5+r*4, L-14])[:3 if L > 60 else 1]); w += [dict(geometry=shapely.Point(q+u*half*.62)) for q, u in zip(p, n)]
+        for sgn in (1, -1) if s.town != 'by' else (): p, n = along(l, np.arange(min(15, L/2)+r*5, L-8, 78)); d += [spot(q, u*sgn, half, -.26) for q, u in zip(p, n)]
     f = lambda a, b: pd.concat([*a, rows(b, real=False)], ignore_index=True); return dict(manholes=f(M, m), valves=f(V, w), basins=f(D, d), boxes=f(X, j))
 
 def things(T):
-    """Benches, bins, racks and fountains of the District of North Vancouver that OSM lacks, and its signal cabinets."""
+    """Benches, bins, racks and fountains of the District of North Vancouver and Burnaby that OSM lacks, and their cabinets."""
     d, b, c = vec('dnv_park_things'), vec('dnv_litter_bins'), vec('dnv_traffic_boxes'); i = vec('osm_infrastructure', columns=['class', 'geometry']); out = []
-    for kind, g, osm in (('bench', d[d.kind.str.startswith('bench')], 'bench'), ('waste_basket', b[~b.kind.eq('dog waste bin')], 'waste_basket'), ('bicycle_parking', d[d.kind.eq('bike rack')], 'bicycle_parking'), ('drinking', d[d.kind.str.contains('fountain')], 'drinking_water'), ('panel', c[c.kind.eq('controller')], None)):
+    for kind, g, osm in (('bench', d[d.kind.str.startswith('bench')], 'bench'), ('waste_basket', b[~b.kind.eq('dog waste bin')], 'waste_basket'), ('bicycle_parking', d[d.kind.eq('bike rack')], 'bicycle_parking'), ('drinking', d[d.kind.str.contains('fountain')], 'drinking_water'), ('panel', c[c.kind.eq('controller')], None), ('drinking', vec('by_fountains'), 'drinking_water'), ('panel', vec('by_panels'), None)):
         k = cKDTree(xy(i[i['class'].eq(osm)])).query(xy(g))[0] > 6 if osm else np.ones(len(g), bool); out.append(rows(dict(geometry=g.geometry.values[k]), kind=kind))
     g = pd.concat(out, ignore_index=True); return g[shapely.contains(T, g.geometry.values)].assign(real=True)
 
@@ -246,8 +260,8 @@ def centre(B):
     n = vec('osm_names'); k = n.kind.str.startswith(('shop=', 'amenity=restaurant', 'amenity=cafe', 'amenity=bank', 'office=')).to_numpy(bool); t = cKDTree(xy(n[k])); return t.query_ball_point(xy(B), 260, return_length=True) > 25
 
 def main():
-    t = time.time(); T = area(); B, W, J, who, key = streets(T); B['centre'] = centre(B); B['hblock'] = [f'{i} {spell(n)}' if n else f'{i} UNNAMED ST' for i, n in enumerate(B.name)]; shapely.prepare(T); P, _ = poles(B, W, T); S = signals(B, J, who, key, T)
-    out = dict(poles=P, lamps=lamps(B, T, P), signals=S, stops=stops(B, J, who, W, key, S, T), hydrants=hydrants(B, T), things=things(T), **iron(B, T), streets=rows(B.rename(columns=dict(use='streetuse')).drop(columns=['line', 'one'])))
+    t = time.time(); T = area(); B, W, J, who, key = streets(T); B['centre'] = centre(B); B['hblock'] = [f'{i} {spell(n)}' if n else f'{i} UNNAMED ST' for i, n in zip(numbers(B), B.name)]; shapely.prepare(T); P, _ = poles(B, W, T); S = signals(B, J, who, key, T)
+    out = dict(poles=P, lamps=lamps(B, T, P), signals=S, stops=stops(B, J, who, W, key, S, T), hydrants=hydrants(B, T), things=things(T), **iron(B, T), streets=rows(B.rename(columns=dict(use='streetuse')).drop(columns=['line', 'one', 'west'])))
     for k, g in out.items():
         f = WORK/f'vec/towns_{k}.parquet'; g = gpd.GeoDataFrame(g, geometry='geometry', crs=CRS).reset_index(drop=True); g.to_parquet(f.with_suffix('.tmp'), index=False, write_covering_bbox=True); f.with_suffix('.tmp').replace(f)
         print(f'towns_{k}', len(g), f'recorded {int(g.real.sum())}, filled {int((~g.real.astype(bool)).sum())}' if 'real' in g else '')

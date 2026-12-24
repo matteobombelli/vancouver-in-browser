@@ -98,7 +98,7 @@ const make: LayerFactory = async ctx => {
         const turn = new Matrix4(), m = new Matrix4(), v = new Vector3(), at = new Vector3(), s = new Vector3()
         for (let i = 0; i * head.stride < d.byteLength; i++) {
           if (i % 300 === 299) yield
-          const o = i * head.stride, x = t.x - pad + d.getUint16(o + off.x, true) * sx, y = d.getUint16(o + off.y, true) * sy - 10, z = t.z - pad + d.getUint16(o + off.z, true) * sz
+          const o = i * head.stride, x = t.x - pad + d.getUint16(o + off.x, true) * sx, y = d.getUint16(o + off.y, true) * sy - 10 + t.up, z = t.z - pad + d.getUint16(o + off.z, true) * sz
           const kind = kinds[d.getUint8(o + off.kind)], h = d.getUint8(o + off.heading), yaw = -h / 256 * Math.PI * 2, height = d.getUint8(o + off.height) * head.units.height, seed = d.getUint8(o + off.seed)
           const pole = () => `${d.getUint16(o + off.x, true)},${d.getUint16(o + off.z, true)},${h}`; turn.makeRotationY(yaw); at.set(x, y, z)
           /** A copy `side` metres to the thing's right, `up` above and `back` behind it, stretched, turned by `more`. */

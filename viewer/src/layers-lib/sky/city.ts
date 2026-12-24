@@ -8,8 +8,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type Ctx } from '../../core/types'
 import { cityCube, day } from '../../core/day'
-import { absent } from '../../core/files'
-import { seen } from '../../core/tileset'
+import { absent, shared } from '../../core/files'
+import { names, seen } from '../../core/tileset'
 import { houseMesh } from '../houses'
 import { bright } from './light'
 import { offsets, parts, type Tile } from '../../core/parts'
@@ -91,15 +91,13 @@ void main() {
   const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), ktx = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
   const job = (p: Promise<unknown>) => { loading++; p.catch(e => { if (!absent(e)) console.error('mirror city', e) }).finally(() => { loading--; dirty = fresh = true }) }
   // the view itself comes first: nothing is fetched for the panes while something in it still lacks its coarsest shape (`seen`)
-  const add = (url: string, mat: (m: Mesh) => ShaderMaterial, then?: (m: Mesh) => void) => job(seen.then(() => gltf.loadAsync(url)).then(g => {
+  const add = (url: string, mat: (m: Mesh) => ShaderMaterial, then?: (m: Mesh) => void) => job(seen.then(() => shared(gltf, url)).then(g => {
     g.scene.updateMatrixWorld(true)
     g.scene.traverse((o: Object3D) => { const m = o as Mesh; if (m.isMesh) { m.material = mat(m); then?.(m) } })
     scene.add(g.scene)
   }))
-  const uris = (name: string, keep: (uri: string) => boolean, found: (uri: string) => void) => job(seen.then(() => fetch(`/tiles/${name}/tileset.json`)).then(r => r.json()).then(t => {
-    const walk = (n: any) => { const uri = n.content?.uri; if (uri && keep(uri)) found(`/tiles/${name}/${uri}`); n.children?.forEach(walk) }
-    walk(t.root)
-  }))
+  /** The files of a layer that the view itself knows of by now, and those it comes to know later. */
+  const uris = (name: string, keep: (uri: string) => boolean, found: (uri: string) => void) => job(seen.then(() => names(name, uri => { if (keep(uri)) found(`/tiles/${name}/${uri}`) })))
 
   // highest roof in each 10 m square, to keep the viewpoint out of buildings
   const roofs = new Map<number, number>(), key = (i: number, j: number) => (i + 5000) * 10000 + j + 5000
@@ -150,9 +148,9 @@ void main() {
     scene.add(root); return () => { scene.remove(root); list.forEach(m => m.geometry.dispose()); cells.forEach(k => roofs.delete(k)) }
   } })
   uris('bridges', uri => uri.startsWith('0/'), uri => { const [, e, n] = uri.match(/(\d+)_(\d+)\.glb/)!; nearby3d(uri, +e + 250 - ORIGIN.e, ORIGIN.n - +n - 250, false) })
-  job(seen.then(() => gltf.loadAsync('/tiles/landmarks/far.glb')).then(async ({ scene: root }) => { for (const m of meshes(root)) { m.material = m.geometry.getAttribute('color') ? plain : bare; await survey(m) } scene.add(root) })) // all of them, coarse: the view has just fetched that file
+  job(seen.then(() => shared(gltf, '/tiles/landmarks/far.glb')).then(async ({ scene: root }) => { for (const m of meshes(root)) { m.material = m.geometry.getAttribute('color') ? plain : bare; await survey(m) } scene.add(root) })) // all of them, coarse: the view has just fetched that file
   add('/tiles/backdrop/backdrop.glb', () => hills)
-  const sea = new Mesh(new PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), tint(3, 1, 1, 1, false)); scene.add(sea)
+  const sea = new Mesh(new PlaneGeometry(100000, 100000).rotateX(-Math.PI / 2), tint(3, 1, 1, 1, false)); scene.add(sea)
   job(fetch('/tiles/water/index.json').then(r => r.json()).then(w => { sea.position.y = w.level }))
 
   // trees: one octahedron each, the ones within 500 m

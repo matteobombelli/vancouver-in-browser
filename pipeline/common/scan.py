@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from .grid import RAW, WORK, SRC, LEAF, parse, leaves
 DIR, ZIP = WORK/'scan', RAW/'lidar2022/lidar2022.zip'
 REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('i', '<u2'), ('c', 'u1'), ('lab', 'u1'), ('rn', 'u1'), ('nr', 'u1')])   # cm from the leaf corner and from -50 m
+TALL = np.dtype([(k, '<u4' if k == 'z' else REC[k]) for k in REC.names])      # a leaf with something above 605 m, where two bytes end (the mountains)
 FIELD = dict(classification='c', label='lab', intensity='i', return_number='rn', number_of_returns='nr')
 
 def city():
@@ -33,12 +34,12 @@ def split(src, las=None):
             x, y = np.asarray(p.x)-e0, np.asarray(p.y)-n0; i, j = np.clip(x//LEAF, 0, 2).astype(int), np.clip(y//LEAF, 0, 2).astype(int); c = np.asarray(p.classification)
             for a in range(3):
                 for b in range(3):
-                    k = (i == a) & (j == b) & ~np.isin(c, (7, 8)); r = np.zeros(k.sum(), REC)
-                    for name, v in (('x', x[k]-a*LEAF), ('y', y[k]-b*LEAF), ('z', np.asarray(p.z)[k]+50)): r[name] = np.clip(np.round(v*100), 0, 65535)
+                    k = (i == a) & (j == b) & ~np.isin(c, (7, 8)); r = np.zeros(k.sum(), TALL)
+                    for name, v in (('x', x[k]-a*LEAF), ('y', y[k]-b*LEAF), ('z', np.asarray(p.z)[k]+50)): r[name] = np.clip(np.round(v*100), 0, 65535 if name != 'z' else 2**31)
                     r['i'], r['c'], r['rn'], r['nr'] = np.asarray(p.intensity)[k], c[k], np.asarray(p.return_number)[k], np.asarray(p.number_of_returns)[k]
                     got[f'{e0+a*LEAF}_{n0+b*LEAF}'].append(r)
     for l, r in got.items():
-        r = np.concatenate(r) if r else np.zeros(0, REC); total += len(r); np.save(DIR/f'.{l}.tmp.npy', r); os.replace(DIR/f'.{l}.tmp.npy', DIR/f'{l}.npy')
+        r = np.concatenate(r) if r else np.zeros(0, REC); r = r if len(r) and r['z'].max() > 65535 else r.astype(REC); total += len(r); np.save(DIR/f'.{l}.tmp.npy', r); os.replace(DIR/f'.{l}.tmp.npy', DIR/f'{l}.npy')
     tmp.unlink(); print(src, f'{total/1e6:.1f} M points, {time.time()-t:.0f}s', flush=True); return total
 
 def read(src, margin=0, only=None):
@@ -53,9 +54,9 @@ def read(src, margin=0, only=None):
             if not p.exists(): continue
             r = np.load(p, mmap_mode='r'); k = np.ones(len(r), bool) if only is None else np.isin(r['c'], only)
             if a < e0 or a+LEAF > e1 or b < n0 or b+LEAF > n1: x, y = r['x']/100+a, r['y']/100+b; k &= (x >= e0) & (x < e1) & (y >= n0) & (y < n1)
-            r = np.asarray(r[k]); out.append((r, r['x']/100+a, r['y']/100+b))
-    r = np.concatenate([o[0] for o in out]) if out else np.zeros(0, REC); cat = lambda i: np.concatenate([o[i] for o in out]) if out else np.zeros(0)
-    return SimpleNamespace(x=cat(1), y=cat(2), z=r['z']/100-50, **{k: r[v] for k, v in FIELD.items()})
+            r = np.asarray(r[k]); out.append((r['x']/100+a, r['y']/100+b, r['z']/100-50, *(r[v] for v in FIELD.values())))
+    kind = ['f8']*3+[REC[v] for v in FIELD.values()]; cat = lambda i: np.concatenate([o[i] for o in out]) if out else np.zeros(0, kind[i])
+    return SimpleNamespace(**{k: cat(i) for i, k in enumerate(['x', 'y', 'z', *FIELD])})
 
 if __name__ == '__main__':
     from concurrent.futures import ProcessPoolExecutor

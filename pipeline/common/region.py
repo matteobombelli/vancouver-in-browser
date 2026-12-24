@@ -6,7 +6,7 @@ _tiles = json.loads(FILE.read_text()) if FILE.exists() else {}
 _town = {t: k for k, l in _tiles.items() for t in l}
 def region(): return list(_town)
 def town(src):
-    """'city' | 'ubc' | 'nv' | 'ri', None outside the region."""
+    """'city' | 'ubc' | 'nv' (North Vancouver) | 'ri' (Richmond) | 'by' (Burnaby) | 'nw' (New Westminster) | 'wv' (West Vancouver), None outside the region."""
     return _town.get(src)
 
 def sea(src):

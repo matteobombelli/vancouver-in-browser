@@ -1,5 +1,6 @@
 import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { shared } from '../core/files'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
@@ -84,7 +85,7 @@ const make: LayerFactory = async ctx => {
   }
   const items = list.map(l => ({ ...l, box: new Box3(new Vector3(l.x - l.size / 2, 0, l.z - l.size / 2), new Vector3(l.x + l.size / 2, l.size / 2, l.z + l.size / 2)), level: 2, shown: -1, behind: false, far: false, ids: [undefined, undefined, undefined] as (number | 'loading' | 'none' | undefined)[] }))
   const meshes = (o: Object3D) => { const parts: Mesh[] = []; o.updateWorldMatrix(true, true); o.traverse(m => { if ((m as Mesh).isMesh) parts.push(m as Mesh) }); return parts }
-  loader.loadAsync('/tiles/landmarks/far.glb').then(({ scene }) => { for (const o of [...scene.children]) { const l = items.find(l => l.slug === o.name); if (!l) continue; const g = join(meshes(o)); g.computeBoundingBox(); l.box.copy(g.boundingBox!); l.ids[2] = put(g) } })
+  shared(loader, '/tiles/landmarks/far.glb').then(({ scene }) => { for (const o of [...scene.children]) { const l = items.find(l => l.slug === o.name); if (!l) continue; const g = join(meshes(o)); g.computeBoundingBox(); l.box.copy(g.boundingBox!); l.ids[2] = put(g) } })
     .catch(() => {}).finally(() => { pending--; for (const l of items) l.ids[2] ??= 'none' }) // without it the full shapes are used at any distance
   return { name: 'landmarks', busy: () => pending > 0, update(dt) {
     const p = ctx.camera.position

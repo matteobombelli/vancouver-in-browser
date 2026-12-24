@@ -17,7 +17,7 @@ def records(src):
 def run(src):
     if not (OUT/'interiors'/f'{src}.bin').exists(): return print(src, 'no rooms')
     rec, e, names, head = records(src); e0, n0 = parse(src); bad = []
-    yaw = rec['yaw']/65536*2*np.pi; c, s = np.cos(yaw), np.sin(yaw); W, D, H, y = rec['w']/100, rec['d']/100, rec['h']*.03, rec['y']/100-10
+    yaw = rec['yaw']/65536*2*np.pi; c, s = np.cos(yaw), np.sin(yaw); W, D, H, y = rec['w']/100, rec['d']/100, rec['h']*.03, rec['y']/100-10+head['tiles'][src].get('up', 0)
     # the browser's axes: x east, z south; the tile's own north edge is at n0 + 1500
     north = n0+1500+head['pad']-rec['z']/1000; at = lambda x, d: np.stack([e+x*c-d*s, north+x*s+d*c], -1)
     quad = np.stack([at(0*W, 0*D), at(W, 0*D), at(W, D), at(0*W, D)], 1); box = shapely.polygons(quad); foot = np.array(list(outlines(src).values())); tree = shapely.STRtree(foot)

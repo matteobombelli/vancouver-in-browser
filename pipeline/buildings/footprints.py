@@ -152,6 +152,8 @@ def local(box):
     if (WORK/'vec/ubc_buildings.parquet').exists():
         g = read('ubc_buildings', box).explode(index_parts=False); g = g[g.status != 'PreConstruction']
         make(g, id=['ubc:'+str(i) for i in g.uid], source='ubc', name=g['name'].values, floors=g.floors.values, height=g.height.values, built=g.built.astype(float).values, cls=[('apartments' if 'Apt' in str(f) else 'terrace' if 'Town' in str(f) else CLASS.get(str(u).split()[0], None) if u else None) for f, u in zip(g.form, g.usage)])
+    if (WORK/'vec/by_buildings.parquet').exists():         # its heights stay out: a house of the survey of 2018 may be gone in the scan
+        g = read('by_buildings', box).explode(index_parts=False); make(g, id=['by:'+str(i) for i in g.uid], source='by', built=g.built.astype(float).values, cls=g.cls.values)
     return pd.concat(out, ignore_index=True) if out else gpd.GeoDataFrame(dict(id=[], name=[], floors=[], height=[], cls=[], built=[], source=[]), geometry=[], crs=26910)
 
 SHIFTS = [(i, j) for i in range(-3, 4) for j in range(-3, 4)]          # steps of one cell, half a metre

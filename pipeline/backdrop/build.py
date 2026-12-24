@@ -58,7 +58,8 @@ def load():
     w |= (E < 480000) & (N < 5434000)
     # round the city the 30 m heights blur narrow water (False Creek, Coal Harbour): use the mapped shoreline there
     g = gpd.read_parquet(WORK/'vec/osm_water.parquet'); g = g[g.geom_type.isin(['Polygon', 'MultiPolygon']) & (g.area > 15000)]
-    m = real(E, N); k = np.nonzero(ndi.distance_transform_edt(~m)*R < MAPPED); w[k] = contains_xy(union_all(g.geometry.buffer(0).values), E[k], N[k])
+    m = real(E, N); k = np.nonzero(ndi.distance_transform_edt(~m)*R < MAPPED); wet = contains_xy(union_all(g.geometry.buffer(0).values), E[k], N[k]); w[k] = wet & (h[k] < 3)
+    h[tuple(a[wet & (h[k] >= 3)] for a in k)] -= 4      # a lake in the hills: water/pack.py draws it at its height, this is its bed
     return h, w, E, N, m
 
 def spacing(m):

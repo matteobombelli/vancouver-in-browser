@@ -224,7 +224,7 @@ if __name__ == '__main__':
         rows = np.c_[pos.round(3), (nrm*127).round(), col.round()][which == k]
         u, I = np.unique(rows, axis=0, return_inverse=True)
         prims.append({'POSITION': u[:, :3].astype('f4'), 'NORMAL': u[:, 3:6].astype('i1'), 'COLOR_0': np.c_[u[:, 6:], np.full(len(u), 255)].astype('u1'), 'indices': I.ravel().astype('u4'), 'material': k})
-    tmp = ROOT/'data/work/L1/glb'; shutil.rmtree(tmp, ignore_errors=True)        # compress alone, so no one else's GLB is touched
+    tmp = ROOT/'data/work/L1/glb/canada-place'; shutil.rmtree(tmp, ignore_errors=True)        # a folder of its own: others are being built beside it
     tiles.glb(tmp/f'{SLUG}.glb', prims, TILE, [m[0] for m in MATS]); tiles.compress(tmp)
     b = (tmp/f'{SLUG}.glb').read_bytes(); n = struct.unpack('<I', b[12:16])[0]; j = json.loads(b[20:20+n])        # glb() has no roughness or light
     for mat in j['materials']:

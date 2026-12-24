@@ -1,10 +1,11 @@
 // Repeatable speed test against a production build served on its own port, in headless Chrome.
-// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold] [--root FOLDER: test this copy of viewer/ instead]
+// usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold] [--root FOLDER: test this copy of viewer/ instead] [--zip: files as tools/publish.mjs stores them]
 // writes data/work/V7/<name>.json (default bench-<time>) and prints the table (also saved beside it as .txt)
 import { chromium } from 'playwright-core'
 import { turn } from './turn.mjs'
 import { COLD } from './cold.mjs'
 import { build, preview } from 'vite'
+import { gzipSync } from 'node:zlib'
 import net from 'node:net'
 import os from 'node:os'
 import { readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs'
@@ -21,6 +22,7 @@ const pct = (x, p) => +(sorted(x)[Math.min(x.length - 1, Math.floor(p * x.length
 const best = x => +Math.min(...x).toFixed(2), median = x => pct(x, .5)
 
 // ---------- server: vite preview plus a counter (and, optionally, a slow link) in front of it ----------
+const stored = new Map(), zipped = f => { if (!stored.has(f)) { const d = readFileSync(f), z = /\.(glb|bin|json|js|wasm)$/.test(f) ? gzipSync(d, { level: 9 }) : d; stored.set(f, z.length < d.length * .9 ? z : d) } return stored.get(f) }      // the first run packs them: go by the best time
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)) }) })
 async function server(mbit = 0, delay = 0) {
   const c = { bytes: 0, requests: 0, active: 0, lastEnd: 0, by: {}, failed: [] }
@@ -53,7 +55,7 @@ async function server(mbit = 0, delay = 0) {
   const TYPE = { '.json': 'application/json', '.glb': 'model/gltf-binary', '.webp': 'image/webp', '.png': 'image/png', '.wasm': 'application/wasm', '.js': 'text/javascript' }
   const tiles = (req, res, next) => {
     const f = join(root, 'public', decodeURIComponent(req.url.split('?')[0])); let s; try { s = statSync(f) } catch {}
-    if (!s?.isFile()) return next(); res.setHeader('Content-Type', TYPE[extname(f)] ?? 'application/octet-stream'); res.end(readFileSync(f))
+    if (!s?.isFile()) return next(); res.setHeader('Content-Type', TYPE[extname(f)] ?? 'application/octet-stream'); res.end(a.includes('--zip') ? zipped(f) : readFileSync(f))
   }
   const port = await freePort()
   const s = await preview({ root, logLevel: 'error', build: { outDir }, preview: { port, strictPort: true }, plugins: [{ name: 'count', configurePreviewServer: s => void s.middlewares.use(count).use(tiles) }] })

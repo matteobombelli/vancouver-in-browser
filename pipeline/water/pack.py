@@ -3,6 +3,7 @@ import sys, json, numpy as np, shapely
 from scipy.ndimage import gaussian_filter, map_coordinates
 from pipeline.common.grid import OUT, SRC, parse, corner
 from pipeline.common import tiles
+from pipeline.common.region import region
 from pipeline.water.ponds import ponds
 from pipeline.water.rivers import surface
 LEVEL = .29             # the sea: the harbour's in the scan
@@ -24,15 +25,20 @@ def river(src, out, step=5.):
             if z.min() < .3: continue          # there the sea is drawn
             w = np.clip((at(steep, p)-.008)/.075+.12*at(rough, p), 0, 1); n += 1; out[0].append(np.c_[p, z]); out[1].append(np.c_[np.tile(BROOK, (3, 1)), 255-60*w])
     return n
+def beyond(src):
+    """Tiles next to this one that are not in the region: a lake that goes on there is drawn from here, over the backdrop (each such tile from one side only)."""
+    T = set(region()); at = lambda t, i, j: f'{parse(t)[0]+i*SRC}_{parse(t)[1]+j*SRC}'; side = (-1, 0), (0, -1), (1, 0), (0, 1)
+    return [t for t in (at(src, *d) for d in side) if t not in T and next(at(t, *d) for d in side if at(t, *d) in T) == src]
 def build(src, tmp):
     e0, n0 = parse(src); out = [], []; size = 12; box = shapely.box(e0, n0, e0+SRC, n0+SRC); n = 0
+    own = shapely.union_all([box, *(shapely.box(*parse(t), parse(t)[0]+SRC, parse(t)[1]+SRC) for t in beyond(src))])
     for p, z, pool in ponds(src):
         if pool:
             if not box.contains(p.centroid): continue
             n += 1; flat(p.simplify(.1), z, POOL, 128, out); flat(p.buffer(.45, join_style='mitre', mitre_limit=2).difference(p.simplify(.1)), z+.03, STONE, 0, out)
         else:
             size = max(size, float(np.hypot(*np.subtract(p.bounds[2:], p.bounds[:2]))))
-            for q in shapely.get_parts(p.buffer(1.2).simplify(.3).intersection(box)):      # a little into the bank: terrain/pack.py sinks the bed, the ground cuts the edge
+            for q in shapely.get_parts(p.buffer(1.2).simplify(.3).intersection(own)):      # a little into the bank: terrain/pack.py sinks the bed, the ground cuts the edge
                 if q.geom_type == 'Polygon': flat(q, z, DEEP, 255, out)
     cells = river(src, out)
     if cells: size = max(size, 700)

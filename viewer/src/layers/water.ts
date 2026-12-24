@@ -3,7 +3,7 @@ import type { LayerFactory } from '../core/types'
 import { DAY, day } from '../core/day'
 import { streamTiles } from '../core/tileset'
 import { sunAt } from '../layers-lib/sky/light'
-const SIZE = 50000
+const SEA = [-25000, -25000, 45000, 35000], CELL = 2500 // west, north, east, south edge in the world: out to Surrey and the strait south of it
 // uDayTop + uDayLow under the high sun of 15.2 h (linear): daylight is measured against it
 const NOON = new Vector3(.588, .854, 1.253)
 const smooth = MathUtils.smoothstep
@@ -102,8 +102,8 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
 #endif
       #include <opaque_fragment>`)
   }; return mat }
-  const sea = new Mesh(new PlaneGeometry(SIZE, SIZE, 20, 20).rotateX(-Math.PI / 2), water(false))
-  sea.position.set(0, index.level, 0); ctx.scene.add(sea)
+  const sea = new Mesh(new PlaneGeometry(SEA[2] - SEA[0], SEA[3] - SEA[1], (SEA[2] - SEA[0]) / CELL, (SEA[3] - SEA[1]) / CELL).rotateX(-Math.PI / 2), water(false))
+  sea.position.set((SEA[0] + SEA[2]) / 2, index.level, (SEA[1] + SEA[3]) / 2); ctx.scene.add(sea)
   const ponds = streamTiles(ctx, 'ponds', () => still), still = water(true)
   const sun = new Vector3()
   let hour = NaN

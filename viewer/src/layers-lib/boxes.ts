@@ -14,9 +14,9 @@ uniform vec3 uEye; uniform float uReach;
 vec3 bP, bN, bWall; vec2 bUv; float bW, bTop;
 vec2 pair(float v) { float h = floor(v / 256.); return vec2(v - h * 256., h); }
 void box() {
-  float s = modelMatrix[0][0]; vec2 er = pair(aB.x), lw = pair(aB.y) / 16.; lw *= lw;
+  float s = modelMatrix[0][0], k = modelMatrix[1][1]; vec2 er = pair(aB.x), lw = pair(aB.y) / 16.; lw *= lw;
   float eave = er.x * er.x / 256., rise = er.y * .1, turn = pair(aB.z).x * ${Math.PI / 256};
-  vec3 U = vec3(cos(turn), 0., -sin(turn)), V = vec3(U.z, 0., -U.x), at = vec3(modelMatrix[3].x + aA.x * s, aA.z * .01 - 50., modelMatrix[3].z + aA.y * s);
+  vec3 U = vec3(cos(turn), 0., -sin(turn)), V = vec3(U.z, 0., -U.x), at = vec3(modelMatrix[3].x + aA.x * s, aA.z * .01 * k - 50., modelMatrix[3].z + aA.y * s);
   float far = distance(uEye, at), low = 1. - smoothstep(.8, 1., far / (pair(aC.y).x * ${SIZE / 2}. * uReach)), level = smoothstep(${FLAT[0]}., ${FLAT[1]}., far);
   if (aShare == 0. || low <= 0.) { bP = vec3(aA.x, -1e4, aA.y); bN = vec3(0., 1., 0.); return; }
   eave += .5 * rise * level; rise *= 1. - level; bTop = eave;
@@ -30,7 +30,7 @@ void box() {
     n = normalize((U * normal.x + V * normal.y) * rise + vec3(0., normal.x != 0. ? half_ : lw.y * .5, 0.)); if (rise < .01) n = vec3(0., 1., 0.); bW = -1.;
   }
   vec3 d = U * p.x * lw.x + V * p.y * lw.y;
-  bP = vec3(aA.x + d.x / s, at.y + y * low, aA.y + d.z / s); bN = vec3(n.x * s, n.y, n.z * s); bWall = n;
+  bP = vec3(aA.x + d.x / s, (at.y + y * low) / k, aA.y + d.z / s); bN = vec3(n.x * s, n.y * k, n.z * s); bWall = n;
   if (bW < 0.) bUv = vec2(bP.x, -bP.z) * s;
 }
 vec3 c565(float v) { float r = floor(v / 2048.), g = floor((v - r * 2048.) / 32.); return vec3(r / 31., g / 63., (v - r * 2048. - g * 32.) / 31.); }
@@ -45,7 +45,7 @@ function shape(hipped: boolean) {
   return new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(p), 3)).setAttribute('normal', new BufferAttribute(new Float32Array(n), 3)).setIndex(ix)
 }
 const STRIDE = 20
-interface Lot { x: number; z: number; size: number; tall: boolean; url: string; n: number; names: string[]; box: number[]; state: 'away' | 'coming' | 'here'; mesh?: Mesh; shapes?: InstancedBufferGeometry[]; shares?: InstancedBufferAttribute; upto?: Uint32Array; cell?: Uint8Array; now: string }
+interface Lot { x: number; z: number; size: number; tall: boolean; url: string; n: number; names: string[]; box: number[]; wide: boolean /* counts heights in steps of 2.5 cm: something in it stands above 605 m */; state: 'away' | 'coming' | 'here'; mesh?: Mesh; shapes?: InstancedBufferGeometry[]; shares?: InstancedBufferAttribute; upto?: Uint32Array; cell?: Uint8Array; now: string }
 
 export function boxes(ctx: Ctx, tiles: Tiles, facade: () => MeshStandardMaterial) {
   const uEye = { value: new Vector3() }, uReach = { value: 1 }
@@ -67,11 +67,11 @@ if (abs(vShare) < 1.) { float at = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
   const roofed = shape(true), flat = shape(false), cells = new Map<string, Cell>(), lots: Lot[] = []; let pending = 1, primed = false
   tiles.standIn = true
   const name = (e: number, n: number) => `${e}_${n}`
-  fetch('/tiles/buildings/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : { block: 6000, far: {}, tiles: {} }).then(({ block, far, tiles: own }) => {
+  fetch('/tiles/buildings/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : { block: 6000, far: {}, tiles: {} }).then(({ block, far, tiles: own, wide = [] }) => {
     const add = (list: Record<string, number>, size: number, tall: boolean, folder: string) => { for (const [k, n] of Object.entries(list)) {
       const [e0, n0] = k.split('_').map(Number), M = size / 500, names: string[] = []
       for (let i = 0; i < M * M; i++) names.push(tall ? name(e0 + i % M * 500, n0 + size - 500 - (i / M | 0) * 500) : name(e0 + i % 3 * 500, n0 + (i / 3 | 0) * 500))
-      lots.push({ x: e0 - ORIGIN.e, z: ORIGIN.n - n0 - size, size, tall, url: `/tiles/buildings/${folder}/${k}.bin`, n, names, box: [e0 - ORIGIN.e, 0, ORIGIN.n - n0 - size, e0 - ORIGIN.e + size, 1, ORIGIN.n - n0], state: 'away', now: '' })
+      lots.push({ x: e0 - ORIGIN.e, z: ORIGIN.n - n0 - size, size, tall, url: `/tiles/buildings/${folder}/${k}.bin`, n, names, box: [e0 - ORIGIN.e, 0, ORIGIN.n - n0 - size, e0 - ORIGIN.e + size, 1, ORIGIN.n - n0], wide: tall && wide.includes(k), state: 'away', now: '' })
     } }
     add(far, block, true, 'far'); add(own, 1500, false, 'b')
   }).catch(e => console.error('boxes failed', e)).finally(() => pending--)
@@ -79,12 +79,13 @@ if (abs(vShare) < 1.) { float at = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
 
   function put(l: Lot, b: ArrayBuffer) {
     const data = new InstancedInterleavedBuffer(new Uint16Array(b), STRIDE / 2), raw = new Uint8Array(b); l.n = b.byteLength / STRIDE
-    l.shares = new InstancedBufferAttribute(new Int8Array(l.n).fill(127), 1, true); l.cell = new Uint8Array(l.n).map((_, i) => raw[i * STRIDE + 15])
+    l.shares = new InstancedBufferAttribute(new Int8Array(l.n).fill(127), 1, true); l.cell = new Uint8Array(l.n).map((_, i) => l.tall ? raw[i * STRIDE + 15] : raw[i * STRIDE + 15] & 127); if (!l.tall) l.wide = raw[15] > 127; const k = l.wide ? 2.5 : 1
     l.upto = new Uint32Array(257); for (let i = 0; i < l.n; i++) l.upto[raw[i * STRIDE + 18]]++; for (let s = 255; s >= 0; s--) l.upto[s] += l.upto[s + 1] // upto[s]: how many are at least that big
     l.shapes = [roofed, flat].map(g => { const o = new InstancedBufferGeometry(); o.index = g.index; for (const k in g.attributes) o.setAttribute(k, g.attributes[k]); o.setAttribute('aA', new InterleavedBufferAttribute(data, 4, 0)); o.setAttribute('aB', new InterleavedBufferAttribute(data, 4, 4)); o.setAttribute('aC', new InterleavedBufferAttribute(data, 2, 8)); o.setAttribute('aShare', l.shares!); o.boundingSphere = new Sphere(new Vector3(32767, 60, 32767), l.size * .71 + 150); return o })
-    const u = new Uint16Array(b), low = [], high = []; for (let i = 0; i < l.n; i++) { const y = u[i * 10 + 2] / 100 - 50; low.push(y); high.push(y + raw[i * STRIDE + 8] ** 2 / 256 + raw[i * STRIDE + 9] / 10) }
+    const u = new Uint16Array(b), low = [], high = []; for (let i = 0; i < l.n; i++) { const y = u[i * 10 + 2] / 100 * k - 50; low.push(y); high.push(y + raw[i * STRIDE + 8] ** 2 / 256 + raw[i * STRIDE + 9] / 10) }
     l.box[1] = low.reduce((a, b) => Math.min(a, b)) - 3; l.box[4] = high.reduce((a, b) => Math.max(a, b)) + 1
-    const m = l.mesh = new Mesh(l.shapes[0], solid); m.name = 'boxes'; m.position.set(l.x, 0, l.z); m.scale.set(l.size / 65535, 1, l.size / 65535); m.updateMatrix(); m.matrixAutoUpdate = false
+    if (l.wide) for (const g of l.shapes) g.boundingSphere!.set(new Vector3(32767, (l.box[1] + l.box[4]) / 2 / k, 32767), (l.size * .71 + 150 + (l.box[4] - l.box[1]) / 2) / k) // the mesh is stretched by k
+    const m = l.mesh = new Mesh(l.shapes[0], solid); m.name = 'boxes'; m.position.set(l.x, 0, l.z); m.scale.set(l.size / 65535, k, l.size / 65535); m.updateMatrix(); m.matrixAutoUpdate = false
     if (!primed) { primed = true; const o = new Mesh(l.shapes[0], mixed); o.visible = false; tiles.group.add(o) } // for core/warm.ts
     m.receiveShadow = true; m.raycast = () => {}; tiles.group.add(m); l.state = 'here'; l.now = ''
   }

@@ -68,7 +68,7 @@ void main() {
   const asked = new URLSearchParams(location.search).get('shade'); let last = performance.now(), strong = asked === 'off' ? 0 : 1
   return function paint() {
     const now = performance.now(), part = (now - last) / 2000; last = now // comes and goes over two seconds
-    strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); u.uDark.value = strong * MathUtils.clamp((400 - camera.position.y) / 100, 0, 1)
+    strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); const at = camera.position; u.uDark.value = strong * MathUtils.clamp((400 + Math.max((ctx.groundAt(at.x, at.z) ?? 0) - 150, 0) - at.y) / 100, 0, 1)
     renderer.getDrawingBufferSize(size); const fine = u.uStep.value = Math.max(2, Math.round(2 * renderer.getPixelRatio())) // as coarse on a sharper screen
     if (picture.width !== size.x || picture.height !== size.y) { picture.setSize(size.x, size.y); shade.setSize(Math.ceil(size.x / fine), Math.ceil(size.y / fine)) }
     picture.resolveDepthBuffer = u.uDark.value > 0; renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)

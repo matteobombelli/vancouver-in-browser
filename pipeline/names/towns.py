@@ -6,7 +6,7 @@ from scipy.spatial import cKDTree
 from pipeline.common.grid import CRS, WORK
 from pipeline.names.text import street
 vec = lambda n, **k: gpd.read_parquet(WORK/f'vec/{n}.parquet', **k)
-HAVE = ['DNV', '']                                                   # the District's own list is complete
+HAVE = ['DNV', '']                                                   # the District's own list is complete; so is Burnaby's, for whatever stands in it
 LEAST = 55                                                           # m2: smaller ones are sheds
 
 def known(S):
@@ -28,12 +28,14 @@ def main():
         for b in (0, 1): q = m[side[m] == b]; odd[k, b] = (num[q] % 2).mean() > .5 if len(q) > 4 else bool(b)
     print('numbers per 100 m', {k: round(v*100) for k, v in pace.items()})
     b = vec('osm_buildings', columns=['class', 'geometry']); b = b[(b.area > LEAST) & ~b['class'].isin(['garage', 'garages', 'shed', 'roof', 'parking', 'greenhouse', 'carport', 'hut'])]; q = shapely.point_on_surface(b.geometry.values)
-    i, r = shapely.STRtree(S.geometry.values).query_nearest(b.geometry.values, max_distance=50, all_matches=False); k = ~S.town.isin(HAVE).to_numpy()[r] & S.zone.ne('campus').to_numpy()[r]; i, r = i[k], r[k]; c = shapely.get_coordinates(q[i]); out = np.zeros(len(i), int); sd = beside(c, r)
+    i, r = shapely.STRtree(S.geometry.values).query_nearest(b.geometry.values, max_distance=50, all_matches=False); k = ~S.town.isin(HAVE).to_numpy()[r] & S.zone.ne('campus').to_numpy()[r] & ~shapely.contains(shapely.union_all(vec('by_boundary').geometry.values), q[i]); i, r = i[k], r[k]; c = shapely.get_coordinates(q[i]); out = np.zeros(len(i), int); sd = beside(c, r)
     for k in np.unique(kind[r]):
         m = np.flatnonzero(kind[r] == k); have = np.flatnonzero(town == k) if k in pace else np.zeros(0, int)
         if len(have) < 5: continue
         a = axis[r[m[0]]]; near = lambda v: np.c_[v[:, a], v[:, 1-a]*.4]; _, h = cKDTree(near(xy[have])).query(near(c[m]), k=3); h = have[h]; out[m] = np.median(num[h]+pace[k]*(c[m][:, None, a]-xy[h][..., a]), 1).round().clip(1)
         out[m] += (out[m] % 2 != np.array([odd[k, int(x)] for x in sd[m]])).astype(int)
+    f = WORK/'vec/towns_addresses.parquet'                           # an invented number once given stays: a new town must not renumber the others (without the table all are made afresh)
+    if f.exists(): o = gpd.read_parquet(f); o = o[~o.real]; d, h = cKDTree(np.c_[o.geometry.x, o.geometry.y]).query(c); at = d < .01; at &= S.st.to_numpy()[r] == o.std_street.to_numpy()[h]; out[at] = o.civic_number.to_numpy()[h[at]]
     t = shapely.STRtree(b.geometry.values[i]); a, h = t.query(p, predicate='within'); real = np.zeros(len(i), bool); real[h] = True; out[h] = num[a]; st = S.st.to_numpy()[r].copy(); st[h] = S.st.to_numpy()[j[a]]; seen = set()      # a recorded number wins
     for n in np.lexsort((~real,)):                                   # no number twice in a street
         while out[n] and (st[n], out[n]) in seen and not real[n]: out[n] += 2

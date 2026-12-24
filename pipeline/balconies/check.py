@@ -8,7 +8,7 @@ from pipeline.buildings.fronts import Fronts
 from pipeline.balconies.pack import OUTSIDE, SLAB, RAIL, WRAP, MEASURED
 
 def main(src):
-    R, _ = parts.read('balconies', src)
+    R, head = parts.read('balconies', src)
     if not len(R): print(src, 'no balconies'); return
     built = pickle.load(open(WORK/'G5'/f'{src}_built.pkl', 'rb')); style = pd.read_parquet(WORK/'G7'/f'{src}_style.parquet').set_index('bid')
     A, B, C, who, base = [], [], [], [], []; roofs, rz, rwho = [], [], []
@@ -24,7 +24,7 @@ def main(src):
     rt = shapely.STRtree(roofs); road = of(src).closed; shapely.prepare(road); G = Ground(src)
 
     i = np.repeat(np.arange(len(R)), R['n']); k = np.arange(len(i))-np.repeat(np.cumsum(R['n'].astype(int))-R['n'], R['n']); q = R[i]; n = len(q)
-    cx, cy, cz = parts.corner(src); y = cy+q['y']/100+k*q['pitch']/1000; wid = q['width']/100; dep = q['depth']/50
+    cx, cy, cz = parts.corner(src); y = cy+parts.lift(head, src)+q['y']/100+k*q['pitch']/1000; wid = q['width']/100; dep = q['depth']/50
     c = np.c_[cx+q['x']/100+ORIGIN[0], ORIGIN[1]-(cz+q['z']/100)]; yaw = q['yaw']/65536*2*np.pi
     nrm = np.c_[np.sin(yaw), -np.cos(yaw)]; tan = np.c_[-nrm[:, 1], nrm[:, 0]]
     at = lambda u, d: c+tan*u[:, None]+nrm*d[:, None]

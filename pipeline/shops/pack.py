@@ -576,12 +576,12 @@ def run(src):
     tiles = OUT/'shops'; tiles.mkdir(parents=True, exist_ok=True)
     tmp = tiles/f'.{src}.{os.getpid()}.png'; rect, row, size = atlas.build(keys, tmp); os.replace(tmp, tiles/f'{src}.png')
     cx, cy, cz = parts.corner(src)
-    n = sum(len(t.p) for t, _ in things); rec = np.zeros(n, REC); owner = np.zeros(n, 'i4'); tag = np.zeros(n, 'u1'); i = 0
+    n = sum(len(t.p) for t, _ in things); rec = np.zeros(n, REC); owner = np.zeros(n, 'i4'); tag = np.zeros(n, 'u1'); i = 0; up = parts.up([p['z'] for t, _ in things for p in t.p])
     for t, _ in things:
         yaw = np.arctan2(t.r.n[0], -t.r.n[1])
         for p in t.p:
             c = t.r.xy(p['q'], p['out']); x, y, z = world(c[0], c[1], p['z']); v = rec[i]
-            v['x'], v['y'], v['z'] = np.clip([round((x-cx+PAD)*XZ), round((y+10)*100), round((z-cz+PAD)*XZ)], 0, 65535)
+            v['x'], v['y'], v['z'] = np.clip([round((x-cx+PAD)*XZ), round((y-up+10)*100), round((z-cz+PAD)*XZ)], 0, 65535)
             v['yaw'] = round((yaw+p['turn'])/(2*np.pi)*65536) % 65536; k = p['kind']; v['kind'] = k; v['col'] = p['c']
             if p['text']:
                 x_, l, w_ = rect[p['text']]; v['a'] = min(round(p['h']*100), 255); v['b'] = l; v['u'] = x_; v['w'] = w_
@@ -596,7 +596,7 @@ def run(src):
     # the palette is the same for every tile: all colours are named above, in this file
     head = dict(colours=ALL, xz=XZ, pad=PAD, digit=atlas.DIGIT, cap=atlas.CAP)
     remap = np.array([ALL.index(c) for c in PALETTE], 'u1'); rec['col'] = remap[rec['col']]
-    size_bin = parts.publish('shops', src, rec, head, dict(row=row, w=size[0], h=size[1]))
+    size_bin = parts.publish('shops', src, rec, head, dict(row=row, w=size[0], h=size[1], **parts.raised(up)))
     work = WORK/'C6'; work.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(work/f'{src}.npz', owner=owner, tag=tag)
     pd.Series(stats).to_json(work/f'{src}.json')

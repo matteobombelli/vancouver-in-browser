@@ -49,4 +49,6 @@ def start(d): global D; D = d
 if __name__ == '__main__':
     most = int(sys.argv[1]) if len(sys.argv) > 1 else 5; d = photos(); print(len(d), 'photos with a solved camera'); S = sorted(re.search(r'(\d+_\d+)_walls', f)[1] for f in glob.glob(str(WORK/'names/*_walls.parquet')))
     with ProcessPoolExecutor(6, initializer=start, initargs=(d,)) as P: r = [x for x in P.map(one, [(s, most) for s in S]) if x is not None]
-    r = pd.concat(r, ignore_index=True); r.to_parquet(OUT/'pick.parquet'); n = sum(len(walls(s)) for s in S); print(f'{r.wall.nunique()} of {n} shop walls seen, {r.id.nunique()} photos', r.year.value_counts().sort_index().to_dict())
+    r = pd.concat(r, ignore_index=True); f = OUT/'pick.parquet'
+    if f.exists(): old = pd.read_parquet(f); r = pd.concat([old, r[~r.wall.isin(old.wall)]], ignore_index=True)      # a wall keeps its photos: the notes read from them count on it (delete the file to pick all anew)
+    r.to_parquet(f); n = sum(len(walls(s)) for s in S); print(f'{r.wall.nunique()} of {n} shop walls seen, {r.id.nunique()} photos', r.year.value_counts().sort_index().to_dict())

@@ -7,7 +7,7 @@ export function houseMesh(b: ArrayBuffer, size = 1500) {
     pos.set([x, y, z], v * 3); nor.set([nx * 127, ny * 127, nz * 127], v * 4); uv.set([s, h], v * 2); col.set([(c >> 11) * 8.2, (c >> 5 & 63) * 4.05, (c & 31) * 8.2, 255], v * 4); kind.set([wall, seed ? 4 : 5, 0, fh], v * 4); v++
   }
   for (let i = 0; i < n; i++) {
-    const k = i * 10, j = i * 20, X = u[k] / 65535 * size, Z = u[k + 1] / 65535 * size, y = u[k + 2] / 100 - 50, top = y + a[j + 8] ** 2 / 256 + a[j + 9] * .05, L = (a[j + 10] / 16) ** 2 / 2, W = (a[j + 11] / 16) ** 2 / 2, r = a[j + 12] * Math.PI / 256, c = Math.cos(r), s = -Math.sin(r)
+    const k = i * 10, j = i * 20, X = u[k] / 65535 * size, Z = u[k + 1] / 65535 * size, y = u[k + 2] / 100 * (a[j + 15] > 127 ? 2.5 : 1) - 50, top = y + a[j + 8] ** 2 / 256 + a[j + 9] * .05, L = (a[j + 10] / 16) ** 2 / 2, W = (a[j + 11] / 16) ** 2 / 2, r = a[j + 12] * Math.PI / 256, c = Math.cos(r), s = -Math.sin(r)
     const q = [[-L, -W], [L, -W], [L, W], [-L, W]].map(([p, o]) => [X + p * c - o * s, Z + p * s + o * c]) // along the long side (c, s), across it (-s, c)
     for (let e = 0; e < 4; e++) {
       const [p, o] = [q[e], q[(e + 1) % 4]], d = Math.hypot(o[0] - p[0], o[1] - p[1]) || 1, nx = (o[1] - p[1]) / d, nz = -(o[0] - p[0]) / d

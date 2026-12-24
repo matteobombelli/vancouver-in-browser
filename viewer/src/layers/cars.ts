@@ -434,7 +434,7 @@ const make: LayerFactory = async ctx => {
         const keys = new Set<string>()
         for (let i = 0; i < d.byteLength / head.stride; i++) {
           const o = i * head.stride
-          const x = t.x + d.getUint16(o + off.x, true) * scale - pad, z = t.z + d.getUint16(o + off.z, true) * scale - pad, y = -10 + d.getUint16(o + off.y, true) * yscale
+          const x = t.x + d.getUint16(o + off.x, true) * scale - pad, z = t.z + d.getUint16(o + off.z, true) * scale - pad, y = -10 + t.up + d.getUint16(o + off.y, true) * yscale
           const kc = d.getUint8(o + off.kc), rh = d.getUint8(o + off.rh), kind = kc & 7, name = kinds[kind], shape = SHAPE[name]
           const L = d.getUint8(o + off.length) * u.length, H = SHAPE[name].H * (u.height[0] + (rh & 15) * u.height[1])
           e.set(d.getInt8(o + off.pitch) * u.tilt, -(d.getUint16(o + off.hp, true) & 8191) / 8192 * 2 * Math.PI, -((rh << 24) >> 28) * u.roll); q.setFromEuler(e)

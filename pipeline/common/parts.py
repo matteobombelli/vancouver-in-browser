@@ -22,6 +22,11 @@ def join(layer):
 def corner(src):
     """Where a tile's own coordinates start in the world: x of its west edge, height -10, z of its NORTH edge. Store offsets from here in few bytes."""
     e, n = parse(src); return e-ORIGIN[0], -10, ORIGIN[1]-n-SRC
+def up(y):
+    """Heights are 16 bits of centimetres from -10 m, so they end at 645 m. A tile with something higher takes this many whole metres off all of them, and says so in its own note as `up` (raised); for all others it is 0."""
+    y = np.asarray(y, float); k = max(int(y.min())-5, 0) if len(y) and y.max() > 640 else 0; assert not len(y) or y.max()-k < 645, f'heights from {y.min():.0f} to {y.max():.0f} m do not fit'; return k
+def raised(k): return {'up': k} if k else {}
+def lift(h, src): return h['tiles'].get(src, {}).get('up', 0)
 def read(layer, src):
     """-> (records, index.json), for checks and for steps that build on another layer."""
     h = json.loads((OUT/layer/'index.json').read_text()); f = OUT/layer/f'{src}.bin'

@@ -130,7 +130,7 @@ def paint(load, r, road, closed, above=shapely.Polygon()):
                 a = ow[i].project(Point(q)); v = shapely.get_coordinates(ow[i].interpolate([max(a-3, 0), min(a+3, ow[i].length)])); v = v[1]-v[0]
                 if abs(v@u) > .8*np.hypot(*v): f[k] = np.sign(v@u); break
         return f
-    bikes = load('city_bikeways'); bikes = bikes[bikes.status.eq('Active') & bikes.bikeway_type.isin(['Protected Bike Lanes', 'Painted Lanes'])]
+    bikes = pd.concat([load('city_bikeways'), load('by_bikeways')]); bikes = bikes[bikes.status.eq('Active') & bikes.bikeway_type.isin(['Protected Bike Lanes', 'Painted Lanes'])]
     cyc = U(r.geometry[r['class'].eq('cycleway')]); shapely.prepare(arterial); own = of(load.src); apart = U([own.bike, own.track]); shapely.prepare(apart)
     inner = closed.buffer(-.25, quad_segs=2); shapely.prepare(inner); worn = dict(track=[], oil=[], parked=[])
     def bar(l, d, way):

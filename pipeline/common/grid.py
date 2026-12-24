@@ -11,6 +11,7 @@ SLICE = '490500_5458500'
 # metres to ADD to a source's coordinates (after reprojecting to CRS) so it sits on the 2022 scan. Measured on the slice.
 SHIFT = {'overture': (2.24, -0.64), 'osm': (2.24, -0.64), 'city': (1.00, -0.13),
          'dnv': (1.33, -0.52), 'ubc': (1.13, -0.36),            # measured on 12 and 9 leaves with pipeline.towns.offset: they agree within 0.1 m
+         'by': (1.15, -0.34),                                   # the same, on 12 leaves; its lamp posts say (1.00, -0.43)
          'landcover': (1.85, 0.15)}                             # the 5 m map: its tall classes over the scanned height, median of six places
 def parse(name): e, n = name.split('_'); return int(e), int(n)
 def leaves(src): e, n = parse(src); return [f'{e+i*LEAF}_{n+j*LEAF}' for j in range(3) for i in range(3)]

@@ -5,7 +5,7 @@ from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.ground import height
 from pipeline.common.scan import read
 from pipeline.water.rivers import shapes
-LAKE = ['lake', 'lagoon', 'pond', 'water', 'basin', 'reflecting_pool', 'wastewater', 'sewage', 'fountain']
+LAKE = ['lake', 'lagoon', 'pond', 'water', 'basin', 'reflecting_pool', 'wastewater', 'sewage', 'fountain', 'reservoir']
 @lru_cache(2)
 def ponds(src):
     """-> [(polygon in map metres, level, is a swimming pool)], those that touch the tile."""
@@ -16,6 +16,7 @@ def ponds(src):
         for p in shapely.get_parts(shapely.make_valid(r.geometry)):
             if p.geom_type != 'Polygon' or p.area < (12 if pool else 60) or any(p.representative_point().within(q) for q in taken): continue
             f = read(p.bounds, 1); k = shapely.contains_xy(p.buffer(-.5), f.x, f.y); wet, dry = f.z[k & (f.classification == 9)], f.z[k & (f.classification == 2)]
+            if g.at[r.Index, 'class'] == 'reservoir' and len(wet) < .05*k.sum(): continue      # a tank for drinking water has a roof, or grass, on it
             c = shapely.get_coordinates(shapely.segmentize(p.exterior, 5)); rim = H(*c.T)
             level = np.median(wet) if len(wet) > 40 else np.percentile(dry, 25) if len(dry) > 40 else np.percentile(rim, 10)-.1
             if pool: level = max(np.percentile(rim, 80), level)+.03

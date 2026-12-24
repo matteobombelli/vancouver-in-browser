@@ -7,6 +7,11 @@ def outline():
     """Union of the mapped outlines the landmarks stand in for, and of the plans in their "covers" (what the scan alone shows: heaps, ships, conveyors)."""
     import geopandas as gpd, pandas as pd, shapely
     g = pd.concat([gpd.read_parquet(WORK/'vec'/f'osm_{t}.parquet', columns=['id', 'geometry']) for t in ('buildings', 'building_parts')]); return shapely.union_all([*g.geometry[g.id.isin(replaced())], *[shapely.Polygon(c).buffer(0) for l in all() for c in l.get('covers', [])]])
+def roofs(src):
+    """Roofs a landmark draws on a building that stays generic (its "roof"): no unit, hatch or mast of rooftops.pack belongs there. Map polygons."""
+    import shapely
+    from .grid import parse, SRC
+    e0, n0 = parse(src); return [p for l in all() for c in l.get('roof', []) if (p := shapely.Polygon(c).buffer(.5)).intersects(shapely.box(e0, n0, e0+SRC, n0+SRC))]
 def over(src):
     """Where a landmark's own deck lies on what the scan took for ground (its "over"): the terrain stays below it and nothing grows there. In metres from the tile's corner."""
     import shapely

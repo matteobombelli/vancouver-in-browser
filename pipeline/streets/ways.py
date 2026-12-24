@@ -146,7 +146,7 @@ def bent(g, far=25, most=np.radians(55), step=4.):
 def more(r, load):
     """Trails and paths a town knows of and the map does not: those that keep more than 4 m away from every mapped way for most of their length."""
     out = []
-    for name, col, kinds in (('dnv_trails', 'kind', ['trail', 'pathway']), ('ubc_routes', 'kind', ['Trail', 'Primary Pathway', 'Local Access Pathway'])):
+    for name, col, kinds in (('dnv_trails', 'kind', ['trail', 'pathway']), ('ubc_routes', 'kind', ['Trail', 'Primary Pathway', 'Local Access Pathway']), ('by_trails', 'kind', ['trail', 'pathway'])):
         if not (WORK/'vec'/f'{name}.parquet').exists(): continue
         t = load(name); t = t[t[col].isin(kinds)].explode(ignore_index=True); t = t[t.length > 8]
         if not len(t): continue

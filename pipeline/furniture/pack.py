@@ -86,7 +86,7 @@ def signals(t):
             kind = 'beacon' if typ == 'RRFB' else 'signal'
             out.append(dict(e=pole[0], n=pole[1], kind=kind, heading=compass(-right[None])[0], height=3.0 if kind == 'beacon' else 6.5,
                             arm=hi+0.8-stop, re=right[0], rn=right[1]))
-    d = pd.DataFrame(out, columns=['e', 'n', 'kind', 'heading', 'height', 'arm', 're', 'rn']); real = shapely.get_coordinates(t.load('dnv_traffic_poles').geometry)
+    d = pd.DataFrame(out, columns=['e', 'n', 'kind', 'heading', 'height', 'arm', 're', 'rn']); b = t.load('by_light_poles'); real = shapely.get_coordinates([*t.load('dnv_traffic_poles').geometry, *b.geometry[b.kind.eq('signal')]])
     if len(d) and len(real):                                         # recorded poles close by: there, the nearest pair first
         P = d[['e', 'n']].to_numpy(float); D = np.linalg.norm(P[:, None]-real[None], axis=2)
         while (D < 9).any():
@@ -198,10 +198,10 @@ def settle(d, t):
     k = np.flatnonzero(~d.kind.isin(extras.ATTACHED) & d.deck.isna()); F = [extras.rect(r.e, r.n, r.heading, *(np.array(extras.size(r.kind, r.height, int(r.seed)))-(.3*(r.kind in ('fence', 'handrail')), 0))) for r in d.iloc[k].itertuples()]
     return d.drop(index=k[np.unique(shapely.STRtree(footprints(t)).query(np.array(F, object), predicate='intersects')[0])]).reset_index(drop=True) if len(k) else d
 
-def records(d, src):
+def records(d, src, up=0):
     rec = np.zeros(len(d), REC)
     e0, n0 = parse(src)
-    for k, v, scale in (('x', d.e.to_numpy()-(e0-PAD), SCALE), ('y', d.y.to_numpy()+10, SY), ('z', n0+SRC+PAD-d.n.to_numpy(), SCALE)):
+    for k, v, scale in (('x', d.e.to_numpy()-(e0-PAD), SCALE), ('y', d.y.to_numpy()+10-up, SY), ('z', n0+SRC+PAD-d.n.to_numpy(), SCALE)):
         q = np.round(v.astype(float)/scale); assert not len(q) or (q.min() >= 0 and q.max() < 65536), (k, q.min(), q.max()); rec[k] = q
     rec['kind'] = d.kind.map(KINDS.index); rec['heading'] = np.round(d.heading.to_numpy(float)/360*256).astype(int) % 256
     rec['height'] = np.clip(np.round(d.height/H), 0, 255); rec['seed'] = d.seed.to_numpy(float)
@@ -216,7 +216,7 @@ def run(src):
     d = settle(pd.concat([d, e], ignore_index=True), t)
     head = dict(scale=[SCALE, SY, SCALE], pad=PAD, units=dict(kind=KINDS, height=H, heading='256 steps, compass, direction the front or arm points',
                 seed='signal: arm length in 0.1 m; hydrant: cap colour 0 none ' + str(CAPS) + '; meter: 0 single 1 twin 2 plate, +4 filled in; see pipeline/furniture for the rest'))
-    size = parts.publish('furniture', src, records(d, src) if len(d) else b'', head, dict(names=names))
+    up = parts.up(d.y) if len(d) else 0; size = parts.publish('furniture', src, records(d, src, up) if len(d) else b'', head, dict(names=names, **parts.raised(up)))
     print(src, 'first wave', kinds, 'moved out of', n, '| lamps measured', measured, f'| {len(d)} records, {size/1024:.0f} KB, {time.time()-start:.0f}s')
 
 if __name__ == '__main__':

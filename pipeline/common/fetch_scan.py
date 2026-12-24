@@ -1,11 +1,12 @@
 """Scan tiles of the other towns, straight from Metro Vancouver's open data into data/work/scan (the raw file is deleted once split).
-usage: python -m pipeline.common.fetch_scan nv|ri SRC [SRC ...]      python -m pipeline.common.fetch_scan disk SRC ...  (UBC: already in the city's zip)"""
+usage: python -m pipeline.common.fetch_scan nv|ri|by|wv SRC [SRC ...]      python -m pipeline.common.fetch_scan disk SRC ...  (UBC: already in the city's zip)"""
 import sys, time, pathlib
 from concurrent.futures import ProcessPoolExecutor
 from pipeline.common.grid import RAW, leaves
 from pipeline.common.scan import DIR, split
 from pipeline.common.fetch_member import listing, fetch
-ITEM = {'nv': '4210878817624e3dac39026838131e43', 'ri': 'e8f531b04e7d432b8deff7e825c657d0'}   # "North Vancouver / Richmond Area Classified LiDAR 2022"
+ITEM = {'nv': '4210878817624e3dac39026838131e43', 'ri': 'e8f531b04e7d432b8deff7e825c657d0',
+        'by': 'c307a50f2e20448fb56ba00e1e147578', 'wv': 'e7044067fc2e4e6499558b33030bcd17'}   # "North Vancouver / Richmond / Burnaby / West Vancouver Area Classified LiDAR 2022"
 def one(job):
     item, m = job; src = pathlib.PurePath(m[0]).stem
     if all((DIR/f'{l}.npy').exists() for l in leaves(src)): return src

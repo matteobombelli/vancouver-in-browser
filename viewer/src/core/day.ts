@@ -101,7 +101,7 @@ export const day = {
     uDayCityAt: { value: new Vector4(0, 0, 0, 1e6) },    // where uDayCity was drawn from, and how far away the things in it are taken to be
     uDayCityWas: { value: new Vector4(0, 0, 0, 1e6) },   // the same of the old one
     uDayCityMix: { value: 1 },                       // 0 = old, 1 = uDayCity alone
-    uDayLamp: { value: black as Texture },           // round the camera, repeating, north up: r = lamp light, g = warmth, b = ground height / 200 m
+    uDayLamp: { value: black as Texture },           // round the camera, repeating, north up: r = lamp light, g = warmth, b = ground height / 200 m (1 = that or more: up there everything is lit, however high it stands)
     uDayLampBox: { value: new Vector4(0, 0, -1e6, 0) }, // world x, z of the middle of what it holds, half its width in metres, 1 / metres per repeat
     uDayLampFar: { value: black as Texture },        // the same for the whole city, coarse
     uDayLampFarBox: { value: new Vector4() },        // world x of its west edge, world z of its north edge, 1 / width, 1 / depth
@@ -124,7 +124,7 @@ vec3 lampLight(vec3 p) {
   vec3 t = vec3(0.);
   if (coarse < 1.) t = textureLod(uDayLamp, p.xz * uDayLampBox.w, 0.).rgb;
   if (coarse > 0.) t = mix(t, texture(uDayLampFar, (p.xz - uDayLampFarBox.xy) * uDayLampFarBox.zw).rgb, coarse); // its rim is black
-  return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.));
+  return mix(vec3(1., .93, .82), vec3(1., .6, .26), t.g) * t.r * uDayNight * (1. - smoothstep(4., 14., p.y - t.b * 200.) * step(t.b, .99));
 }
 uniform sampler2D uDayOpen; uniform vec4 uDayOpenBox; uniform vec3 uDayFill, uDayBounce;
 /** Share of the sky that a point sees, of what its normal n could see: little in lanes and courts, less under decks. */

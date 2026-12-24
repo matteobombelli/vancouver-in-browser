@@ -34,10 +34,11 @@ def main(strips, lines):
                 k = alike(a, N.w[j], rare)
                 if k > .55: best.setdefault(j, []).append((k*(min(high, .5)+.2), k, t))
         for j, b in best.items(): b = max(b); hit.append((s.wall, s.id, s.year, N.name[j], N.bid[j], b[1], b[2]))
-    pd.DataFrame(text, columns='wall id year t z high wide text'.split()).to_parquet(OUT/'text.parquet')
+    text = pd.DataFrame(text, columns='wall id year t z high wide text'.split()); f = OUT/'text.parquet'; was = pd.read_parquet(f) if f.exists() else None      # walls read before keep what was found then: their shops have been moved by it since
+    if was is not None: text = pd.concat([was, text[~text.wall.isin(was.wall)]], ignore_index=True); hit = [h for h in hit if h[0] not in set(was.wall)]
     h = pd.DataFrame(hit, columns='wall id year shop bid sure t'.split()); h.to_parquet(OUT/'hits.parquet'); out = []
     for (wall, shop, bid), g in h.groupby(['wall', 'shop', 'bid']):
         g = max((g[(g.t-v).abs() < 3] for v in g.t), key=lambda q: q.sure.sum()); w = P.loc[wall]; t = float(np.average(g.t, weights=g.sure)); out.append((shop, int(bid), wall, w.x+w.ux*t, w.y+w.uy*t, t, w.long, len(g), g.t.std() if len(g) > 1 else np.nan, float(g.sure.max()), int(g.year.max())))
-    r = pd.DataFrame(out, columns='shop bid wall x y t long photos spread sure year'.split()); r.to_parquet(OUT/'signs.parquet'); own = r[r.bid == r.wall.str.split(':').str[1].astype('int64')]
+    r = pd.DataFrame(out, columns='shop bid wall x y t long photos spread sure year'.split()); r = r if was is None else pd.concat([pd.read_parquet(OUT/'signs.parquet'), r], ignore_index=True); text.to_parquet(f); r.to_parquet(OUT/'signs.parquet'); own = r[r.bid == r.wall.str.split(':').str[1].astype('int64')]
     print(f'{len(L)} lines of text, {len(r)} signs of {r.groupby(["shop", "bid"]).ngroups} shops, {own.groupby(["shop", "bid"]).ngroups} on their own building; seen twice or more {(r.photos > 1).sum()}, spread {r.spread.median():.2f} m'); return r
 if __name__ == '__main__': main(*(sys.argv[1:] or [OUT/'strips.parquet', OUT/'lines.tsv']))

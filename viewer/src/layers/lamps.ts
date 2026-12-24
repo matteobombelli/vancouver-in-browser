@@ -10,26 +10,34 @@ const MAX = 60000, NEAR = 2900, FAR = 18000 // heads: most drawn; all of a tile'
 const DATA = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' } as const
 const mod = (a: number) => (a % N + N) % N
 
-interface Tile { name: string; x: number; z: number; map: boolean; image?: ImageBitmap | null; asked?: boolean; full?: Float32Array | null; far?: Float32Array | null }
+interface Tile { up: number; name: string; x: number; z: number; map: boolean; image?: ImageBitmap | null; asked?: boolean; full?: Float32Array | null; far?: Float32Array | null }
 
 const make: LayerFactory = async ctx => {
   const get = async (file: string) => { const r = await fetch(`/tiles/lamplight/${file}`); if (!r.ok) throw new Error(r.url + ' ' + r.status); return r }
   const head = await get('index.json').then(r => r.json())
-  const tiles: Tile[] = Object.entries<{ n: number; map: boolean }>(head.tiles).filter(([, t]) => t.n || t.map).map(([name, t]) => {
+  const tiles: Tile[] = Object.entries<{ n: number; map: boolean; up?: number }>(head.tiles).filter(([, t]) => t.n || t.map).map(([name, t]) => {
     const [e, n] = name.split('_').map(Number)
-    return { name, x: e - ORIGIN.e, z: ORIGIN.n - n - 1500, map: t.map, full: t.n ? undefined : null, far: t.n ? undefined : null }
+    return { up: t.up ?? 0, name, x: e - ORIGIN.e, z: ORIGIN.n - n - 1500, map: t.map, full: t.n ? undefined : null, far: t.n ? undefined : null }
   })
   let pending = 0
   const distance = (t: Tile, x: number, z: number) => Math.hypot(Math.max(t.x - x, 0, x - t.x - 1500), Math.max(t.z - z, 0, z - t.z - 1500))
 
   // data, not pictures: row 0 is the north edge, no colour conversion
   const picture = (bitmap: ImageBitmap) => { const t = new Texture(bitmap); t.flipY = false; t.generateMipmaps = false; return t }
-  // the whole city's map, a megabyte, at the first dusk
-  let farMap: 'none' | 'coming' | 'here' = 'none'
-  const fetchFar = async () => {
-    farMap = 'coming'; const far = picture(await createImageBitmap(await get('far.png').then(r => r.blob()), DATA))
-    far.generateMipmaps = true; far.minFilter = LinearMipmapLinearFilter; far.magFilter = LinearFilter; far.needsUpdate = true
-    day.u.uDayLampFar.value = far; farMap = 'here'
+  // the whole region's map, from the first dusk on: a piece for every 6 km block with lamps that comes within FAR
+  const box = head.far, pieces = new Map(tiles.filter(t => t.map).map(({ name }) => { const [E, S] = name.split('_').map(v => Math.floor(+v / 6000) * 6000); return [`${E}_${S}`, { x: E - ORIGIN.e, z: ORIGIN.n - S - 6000 }] }))
+  let farMap: DataTexture | undefined
+  const fetchFar = (x: number, z: number) => {
+    if (!farMap) {
+      farMap = new DataTexture(null, box.w / box.px, box.h / box.px); farMap.source.dataReady = false // zeros, as above
+      farMap.generateMipmaps = true; farMap.minFilter = LinearMipmapLinearFilter; farMap.magFilter = LinearFilter; farMap.needsUpdate = true; ctx.renderer.initTexture(farMap); day.u.uDayLampFar.value = farMap
+    }
+    for (const [name, p] of pieces) if (Math.max(p.x - x, x - p.x - 6000, p.z - z, z - p.z - 6000) < FAR) {
+      pieces.delete(name); pending++
+      get(`far/${name}.png`).then(r => r.blob()).then(b => createImageBitmap(b, DATA)).then(b => {
+        const t = picture(b); ctx.renderer.copyTextureToTexture(t, farMap!, null, new Vector2(Math.max(p.x - box.x, 0) / box.px, Math.max(p.z - box.z, 0) / box.px)); t.dispose(); b.close()
+      }).catch(e => console.error('lamp map failed', e)).finally(() => pending--)
+    }
   }
   day.u.uDayLampFarBox.value.set(head.far.x, head.far.z, 1 / head.far.w, 1 / head.far.h)
 
@@ -105,7 +113,7 @@ const make: LayerFactory = async ctx => {
     const d = new DataView(buffer), n = d.byteLength / head.stride, out = new Float32Array(n * 4), [sx, sy, sz] = head.scale
     for (let i = 0, o = 0; i < n; i++, o += head.stride) {
       out[i * 4] = t.x - head.pad + d.getUint16(o + fields.x, true) * sx
-      out[i * 4 + 1] = -10 + d.getUint16(o + fields.y, true) * sy
+      out[i * 4 + 1] = -10 + t.up + d.getUint16(o + fields.y, true) * sy
       out[i * 4 + 2] = t.z - head.pad + d.getUint16(o + fields.z, true) * sz
       out[i * 4 + 3] = d.getUint8(o + fields.warm) / 255 + 2 * d.getUint8(o + fields.rank) // rank 0: every ninth head, 1: every third, 2: the rest
     }
@@ -193,13 +201,12 @@ void main() {
   let filled = false
   return {
     name: 'lamps',
-    busy: () => day.u.uDayNight.value > .01 && (!filled || pending > 0 || farMap === 'coming'),
+    busy: () => day.u.uDayNight.value > .01 && (!filled || pending > 0),
     update(_dt, camera) {
       glow.visible = day.u.uDayNight.value > .01
       if (!glow.visible) return // by day nothing is fetched or filled
-      if (farMap === 'none') fetchFar().catch(e => console.error('lamp map failed', e))
       ctx.renderer.getDrawingBufferSize(view)
-      const p: Vector3 = camera.position, good = follow(p.x, p.z)
+      const p: Vector3 = camera.position; fetchFar(p.x, p.z); const good = follow(p.x, p.z)
       day.u.uDayLampBox.value.set(p.x, p.z, good < 100 ? -1e6 : good, 1 / SPAN)
       filled = good >= R
       gather(p.x, p.z)

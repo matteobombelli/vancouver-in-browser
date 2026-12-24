@@ -1,7 +1,8 @@
 """Streets where the scan's bare ground is the wrong level: a plaza lying over the street (Expo Boulevard), a construction pit across it (Broadway).
 The street then ran up over a cliff and down again. Here its height is drawn straight from the last good point to the next, and ground.padded() puts that in.
-usage: python -m pipeline.common.cuts      once for the whole city, after which terrain and everything on it must be rebuilt for the tiles it names"""
-import os, json, pathlib, numpy as np, shapely
+usage: python -m pipeline.common.cuts SRC [SRC ...]      once for tiles that are new to the region: adds what it finds there to cuts.npy and leaves the rest of that file alone, for false finds on steep streets have been taken out
+of it by hand (look at the new ones too: --list prints them, --drop E,N[,E,N...] takes out the stretches within 60 m of these points). Terrain and everything on it must be built after it"""
+import os, sys, json, pathlib, numpy as np, shapely
 from functools import lru_cache
 from .grid import SRC, WORK, parse
 FILE = WORK/'dtm'/'cuts.npy'
@@ -69,7 +70,6 @@ def along(src, g, pad):
     same = np.abs(new-g) < 1.; new[same] = g[same]; return new, new < g-LID
 if __name__ == '__main__':
     from .ground import raw
-    from .scan import city
     G = {}
     def sample(p):
         z = np.full(len(p), np.nan); c = np.floor((p-[483000, 5449500])/SRC).astype(int)
@@ -80,5 +80,14 @@ if __name__ == '__main__':
             e0, n0 = parse(s); from scipy.ndimage import map_coordinates; from .ground import PAD
             z[k] = map_coordinates(G[s], [p[k, 1]-n0+PAD, p[k, 0]-e0+PAD], order=1)
         return z
-    T = set(city()); C = find(sample); t = FILE.with_suffix(f'.{os.getpid()}.npy'); np.save(t, C); os.replace(t, FILE)
-    names, n = np.unique([f'{483000+int((x-483000)//SRC)*SRC}_{5449500+int((y-5449500)//SRC)*SRC}' for x, y in C[:, :2]], return_counts=True); print(len(C)*2, 'm of street put right:', dict(zip(names.tolist(), (n*2).tolist())))
+    a = sys.argv[1:]; old = load(); key = lambda C: [f'{483000+int((x-483000)//SRC)*SRC}_{5449500+int((y-5449500)//SRC)*SRC}' for x, y in C[:, :2]]
+    if '--list' in a: T = set(x for x in a if x[0] != '-'); C = old[[k in T for k in key(old)]]
+    elif '--drop' in a: v = np.array(a[a.index('--drop')+1].split(','), float).reshape(-1, 2); gone = (np.hypot(*(old[:, None, :2]-v[None]).transpose(2, 0, 1)) < 60).any(1); C = old[gone]; new = old[~gone]
+    else:
+        if not a: sys.exit('name the new tiles')
+        T = set(a); C = find(sample); assert not set(key(old)) & T, 'some of these tiles have cuts already'; new = np.r_[old, C]
+    if '--list' not in a: t = FILE.with_suffix(f'.{os.getpid()}.npy'); np.save(t, new); os.replace(t, FILE)
+    # one line a stretch: where, how long, how far the street is moved at most
+    ends = np.flatnonzero(np.r_[True, np.hypot(*np.diff(C[:, :2], axis=0).T) > 12]) if len(C) else []
+    for i, j in zip(ends, [*ends[1:], len(C)]): m = C[(i+j)//2]; print(*key(C[i:i+1]), f'{m[0]:.0f},{m[1]:.0f}', f'{(j-i-1)*2} m, from {C[i, 2]:.1f} to {C[j-1, 2]:.1f} m')
+    print(len(C)*2, 'm of street')

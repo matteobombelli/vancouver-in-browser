@@ -1,8 +1,8 @@
 """What the street photos tell us, as two small tables kept with the code (facts read from pictures, no pictures):
 shops.tsv  bid, shop, x, y (middle of its front, or its sign), wide (its front in metres, 0 = not seen), door (metres to the right of the middle, seen from the street; empty = not seen), form (fascia, letters, awning or empty), board, ink (of its sign), year, how: 'read' = seen in a photo whose place is sure, 'about' = seen, the order is right and the place within some 5 m, 'sign' = found by its lettering alone, 'hand' = measured from several photos (hand_shops.tsv and hand_walls.tsv, which win over the rest)
 walls.tsv  bid, x, y, wall (#rrggbb), matter, year
-usage: python -m pipeline.photos.seen   writes them from data/work/photos/signs.parquet and data/work/photos/notes/*.json (see sheets.py)"""
-import json, re, numpy as np, pandas as pd
+usage: python -m pipeline.photos.seen [all]   writes them from data/work/photos/signs.parquet and data/work/photos/notes/*.json (see sheets.py). Buildings already in them keep their rows, so photos of a new town do not nudge the old streets; 'all' writes every row anew"""
+import json, re, sys, numpy as np, pandas as pd
 from pathlib import Path
 from pipeline.common.grid import WORK
 HERE = Path(__file__).parent
@@ -36,6 +36,10 @@ def elsewhere(spare, named):
         a = words(sign); c = [(alike(a, W[j], rare), -np.hypot(N.x[j]-row[2], N.y[j]-row[3]), N.name[j]) for j in T.query_ball_point(row[2:4], 45)] if a else []
         if c and (b := max(c))[0] > .9 and not known(b[2], row): out.append((row[0], b[2], *row[2:]))
     return out
+def keep(t, name, order):
+    f = HERE/f'{name}.tsv'; hand = set(pd.read_csv(HERE/f'hand_{name}.tsv', sep='\t').bid)
+    if f.exists() and 'all' not in sys.argv: was = pd.read_csv(f, sep='\t', keep_default_na=False); was = was[~was.bid.isin(hand)]; t = pd.concat([was, t[~t.bid.isin(was.bid)]]).sort_values(order)
+    t.to_csv(f, sep='\t', index=False)
 def main():
     P = pd.read_parquet(WORK/'photos/pick.parquet').drop_duplicates('wall').set_index('wall'); from pipeline.photos.align import Runs; R = Runs(); shops, walls, n, spare = [], [], dict(pieces=0, useless=0, fronts=0, named=0, by_order=0), []
     for f in sorted((WORK/'photos/notes').glob('*.json')):
@@ -67,6 +71,6 @@ def main():
         g = max((g[(g.t-v).abs() < 3] for v in g.t), key=lambda q: q.sure.sum()); g = g[g.wall == g.wall.mode()[0]]; w = P.loc[g.wall.iloc[0]]; t = float(np.average(g.t, weights=g.sure)); own = int(g.own.iloc[0])
         if (g.sure.max() > .9 or len(g) > 1) and (own == bid or len(g) > 1 and g.sure_place.any()) and -1.5 < t < w.long+1.5: signs.append((own, shop, round(w.x+w.ux*t, 2), round(w.y+w.uy*t, 2), 0, '', '', '', '', int(g.year.max()), 'sign' if g.sure_place.any() else 'about'))
     s = pd.DataFrame(shops+signs, columns='bid shop x y wide door form board ink year how'.split()); s = pd.concat([s[s.shop == '*lobby'], s[s.shop != '*lobby'].sort_values('year').drop_duplicates(['bid', 'shop'], keep='last')]); H = pd.read_csv(HERE/'hand_shops.tsv', sep='\t', keep_default_na=False)
-    s = pd.concat([s[~(s.bid.astype(str)+s.shop).isin(H.bid.astype(str)+H.shop)], H]).sort_values(['bid', 'x', 'y', 'shop']); s.to_csv(HERE/'shops.tsv', sep='\t', index=False)
-    v = pd.DataFrame(walls, columns='bid x y wall matter year'.split()).sort_values(['bid', 'year', 'x']).drop_duplicates('bid', keep='last'); G = pd.read_csv(HERE/'hand_walls.tsv', sep='\t'); pd.concat([v[~v.bid.isin(G.bid)], G]).sort_values('bid').to_csv(HERE/'walls.tsv', sep='\t', index=False); print(n, 'by sign alone', len(signs), 'walls', len(walls))
+    s = pd.concat([s[~(s.bid.astype(str)+s.shop).isin(H.bid.astype(str)+H.shop)], H]).sort_values(['bid', 'x', 'y', 'shop']); keep(s, 'shops', ['bid', 'x', 'y', 'shop'])
+    v = pd.DataFrame(walls, columns='bid x y wall matter year'.split()).sort_values(['bid', 'year', 'x']).drop_duplicates('bid', keep='last'); G = pd.read_csv(HERE/'hand_walls.tsv', sep='\t'); keep(pd.concat([v[~v.bid.isin(G.bid)], G]).sort_values('bid'), 'walls', ['bid']); print(n, 'by sign alone', len(signs), 'walls', len(walls))
 if __name__ == '__main__': main()

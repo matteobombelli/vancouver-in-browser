@@ -1,5 +1,6 @@
 import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, RedFormat, RepeatWrapping, Texture, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { shared } from '../core/files'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type LayerFactory } from '../core/types'
 import { day } from '../core/day'
@@ -7,31 +8,29 @@ import { hidden } from '../core/hidden'
 
 // Night: invented lights over the built-up land (main streets on an 800 m grid, scattered ones between), ski runs on
 // Grouse, and the streaks all shore lights leave on the water (the city's from the real lamp positions). Seeded, so always alike.
-const SEA = .29, CELL = 40, X0 = -16000, Z0 = -18000, NX = 800, NZ = 675
+const SEA = .29, CELL = 40, X0 = -16000, Z0 = -18000, NX = 1175, NZ = 1175 // to the east and south edge of the picture (BOX below)
 const rand = (a: number, b = 0) => { let h = Math.imul(a | 0, 1597334673) ^ Math.imul(b | 0, 3812015801 | 0); h = Math.imul(h ^ h >>> 15, 2246822519 | 0); return ((h ^ h >>> 13) >>> 0) / 4294967296 }
 
 /** The mesh on a 40 m grid: height (NaN = none) and whether it is built-up land. */
 function survey(root: Object3D, detailed: (x: number, z: number) => boolean) {
-  const height = new Float32Array(NX * NZ).fill(NaN), town = new Uint8Array(NX * NZ), v = [new Vector3(), new Vector3(), new Vector3()]
+  const height = new Float32Array(NX * NZ).fill(NaN), town = new Uint8Array(NX * NZ)
   root.updateMatrixWorld(true)
   root.traverse(o => {
     if (!(o instanceof Mesh)) return
-    const P = o.geometry.getAttribute('position'), C = o.geometry.getAttribute('color'), I = o.geometry.index!
-    for (let t = 0; t < I.count; t += 3) {
-      const k = [I.getX(t), I.getX(t + 1), I.getX(t + 2)]
-      k.forEach((n, i) => v[i].fromBufferAttribute(P, n).applyMatrix4(o.matrixWorld))
-      const [a, b, c] = v, det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
+    const C = o.geometry.getAttribute('color'), I = o.geometry.index!.array, n = C.count, P = o.geometry.getAttribute('position'), at = new Float64Array(n * 4), v = new Vector3() // x, y, z, the share of roofs and paving (pipeline/backdrop/build.py)
+    for (let k = 0; k < n; k++) { v.fromBufferAttribute(P, k).applyMatrix4(o.matrixWorld).toArray(at, k * 4); at[k * 4 + 3] = C.getW(k) }
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 4, b = I[t + 1] * 4, c = I[t + 2] * 4, ax = at[a], az = at[a + 2], bx = at[b], bz = at[b + 2], cx = at[c], cz = at[c + 2], det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz)
       if (!det) continue
-      const built = k.map(n => C.getW(n)) // pipeline/backdrop/build.py: the share of roofs and paving
-      const i0 = Math.max(0, Math.ceil((Math.min(a.x, b.x, c.x) - X0) / CELL - .5)), i1 = Math.min(NX - 1, Math.floor((Math.max(a.x, b.x, c.x) - X0) / CELL - .5))
-      const j0 = Math.max(0, Math.ceil((Math.min(a.z, b.z, c.z) - Z0) / CELL - .5)), j1 = Math.min(NZ - 1, Math.floor((Math.max(a.z, b.z, c.z) - Z0) / CELL - .5))
+      const i0 = Math.max(0, Math.ceil((Math.min(ax, bx, cx) - X0) / CELL - .5)), i1 = Math.min(NX - 1, Math.floor((Math.max(ax, bx, cx) - X0) / CELL - .5))
+      const j0 = Math.max(0, Math.ceil((Math.min(az, bz, cz) - Z0) / CELL - .5)), j1 = Math.min(NZ - 1, Math.floor((Math.max(az, bz, cz) - Z0) / CELL - .5))
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const x = X0 + (i + .5) * CELL, z = Z0 + (j + .5) * CELL
-        const p = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / det, q = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / det, r = 1 - p - q
+        const p = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det, q = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det, r = 1 - p - q
         if (p < -1e-6 || q < -1e-6 || r < -1e-6) continue
-        const y = p * a.y + q * b.y + r * c.y
+        const y = p * at[a + 1] + q * at[b + 1] + r * at[c + 1]
         height[j * NX + i] = y
-        town[j * NX + i] = +(p * built[0] + q * built[1] + r * built[2] > .28 && y > 1 && !detailed(x, z)) // the detailed city lights itself
+        town[j * NX + i] = +(p * at[a + 3] + q * at[b + 3] + r * at[c + 3] > .28 && y > 1 && !detailed(x, z)) // the detailed city lights itself
       }
     }
   })
@@ -50,15 +49,15 @@ function scatter({ height, town }: ReturnType<typeof survey>) {
     if (rand(seed, 9) < .6 && coast(x, z)) shore.push(x, height[c] + 8, z, warm, .5 * power)
   }
   // main streets
-  for (let axis = 0; axis < 2; axis++) for (let k = -22; k <= 20; k++) {
+  for (let axis = 0; axis < 2; axis++) for (let k = -22; k * 800 < X0 + NX * CELL; k++) {
     const at = k * 800 + (rand(k, axis) - .5) * 260, warm = rand(k, axis + 2) < .6 ? .8 : .2
-    for (let n = 0; n < 680; n++) {
+    for (let n = 0; n * 50 < NX * CELL + 2000; n++) {
       const along = X0 - 2000 + n * 50 + (rand(n, k * 2 + axis) - .5) * 24
       if (rand(n * 2 + axis, k + 77) < .85) add(axis ? along : at, axis ? at : along, warm, .45 + .6 * rand(n, k + 5), n * 97 + k)
     }
   }
   // everything between them
-  for (let j = 0; j < 340; j++) for (let i = 0; i < 400; i++) if (rand(i, j) < .62)
+  for (let j = 0; j < NZ / 2; j++) for (let i = 0; i < NX / 2; i++) if (rand(i, j) < .62)
     add(X0 + (i + rand(i, j + 1000)) * 80, Z0 + (j + rand(i, j + 2000)) * 80, rand(i, j + 3000) < .7 ? .55 + .4 * rand(i, j) : .05, .2 + .6 * rand(i, j + 4000) ** 2, i * 831 + j)
   // Grouse: three lit runs down the face that looks at the city
   for (let run = 0; run < 3; run++) for (let n = 0; n < 34; n++) {
@@ -245,7 +244,7 @@ void dullSun(const in IncidentLight l, const in vec3 p, const in vec3 n, const i
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gWet * mix(uDayTop, uDayLow, .6) * (.03 + .8 * pow(1. - clamp(normalize(cameraPosition - vAt).y, 0., 1.), 4.));')
   }
   let busy = true, look = () => {}, night: (Points<BufferGeometry, ShaderMaterial> | Mesh<InstancedBufferGeometry, ShaderMaterial>)[] = []
-  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/tiles/backdrop/backdrop.glb').then(g => {
+  shared(new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), '/tiles/backdrop/backdrop.glb').then(g => {
     const { out, boxes } = blocks(g.scene, mat); ctx.scene.add(out); look = () => { for (const b of boxes) { const on = !hidden(ctx, 'backdrop/' + b.id, b.box); if (on !== b.on) out.setVisibleAt(b.id, b.on = on) } }
     return city().then(({ shore: near, detailed }) => {
       const { lights, shore } = scatter(survey(g.scene, detailed))

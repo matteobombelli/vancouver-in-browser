@@ -10,7 +10,7 @@ def one(s):
     f = pathlib.Path(f'landmarks/{s}/landmark.json'); old = json.loads(f.read_text()) if f.exists() else {}
     r = subprocess.run([sys.executable, '-W', 'ignore', __file__, '--one', s], capture_output=True, text=True); out = (r.stderr if r.returncode else r.stdout).strip().splitlines()
     new = json.loads(f.read_text()) if f.exists() else {}
-    if lost := {k: v for k, v in old.items() if k not in new}: f.write_text(json.dumps(new | lost))      # notes made by hand (clear, decks) stay
+    if lost := {k: v for k, v in old.items() if k not in new}: (t := f.with_suffix('.tmp')).write_text(json.dumps(new | lost)); t.replace(f)      # notes made by hand (clear, decks) stay; in one move, others may be reading
     print('FAILED' if r.returncode else 'ok', s, '|', out[-1][:200] if out else '', flush=True); return r.returncode
 with ThreadPoolExecutor(6) as pool: bad = [s for s, r in zip(names, pool.map(one, names)) if r]
 r = subprocess.run([sys.executable, '-m', 'pipeline.common.landmarks']).returncode; print(len(names)-len(bad), 'of', len(names), 'written; index', 'ok' if not r else 'FAILED', '; failed:', bad); sys.exit(bool(bad) or r)

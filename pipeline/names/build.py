@@ -16,6 +16,7 @@ DOORS = ['bid', 'x', 'y', 'nx', 'ny', 'kind', 'number', 'real', 'width']
 
 # UBC's points of interest as OSM would call them, and what the campus and the District use their buildings for
 POI = {'cafe': 'amenity=cafe', 'restaurant': 'amenity=restaurant', 'grocery': 'shop=supermarket', 'bank': 'amenity=bank', 'retail': 'shop=yes', 'commercial_services': 'craft=yes', 'medical': 'amenity=clinic', 'child_care': 'amenity=childcare', 'library': 'amenity=library', 'worship': 'amenity=place_of_worship', 'school': 'amenity=school'}
+CIVIC = {310: 'public', 510: 'school', 520: 'school', 540: 'school', 610: 'public', 710: 'public', 720: 'public', 840: 'culture', 910: 'public'}          # Burnaby's list of places
 USE = {'Academic': 'school', 'Research': 'school', 'Housing': 'apartment', 'StudentHousing': 'apartment', 'Athletics': 'public', 'Commons': 'public', 'multi family': 'apartment', 'school': 'school', 'church': 'worship', 'fire': 'public', 'police': 'public', 'library': 'public', 'community centre': 'public',
        'recreation facility': 'public', 'industrial building': 'industry', 'commercial building': 'other', 'mixed use': 'other', 'amenity': 'other', 'ski': 'other'}
 FRESH = '2026-05'                                                    # the storefront survey's walk: March and April 2026
@@ -168,6 +169,29 @@ def strip(A, row, items, N):
                 out.append((i, w, float(lo[k]), float(hi[k])))
     return out, left
 
+HOMES = ('terrace', 'semidetached_house', 'house', 'detached', 'residential', 'apartments', 'dormitory', 'bungalow')
+PUBLIC = ('school', 'college', 'university', 'kindergarten', 'office', 'commercial', 'retail', 'supermarket', 'hotel', 'civic', 'public', 'government', 'hospital', 'library', 'church', 'temple', 'sports_centre')
+def silent(A, have, lots):
+    """Doors for buildings without an address of their own: a complex of townhouses has one number, a school with five wings too. INVENTED, so without a number: on the wall that looks at the nearest road, drive or
+    path; along a row of houses one about every 6.5 m. have: bids with a door; lots: rows of the buildings on each small lot, where a low one behind a house is its garage."""
+    r = A.load('osm_roads'); r = r[~r.is_tunnel.astype(str).eq('True') & ~r['class'].isin(['motorway', 'trunk', 'steps'])]; foot = r['class'].isin(['footway', 'path', 'pedestrian', 'cycleway']).to_numpy(); see = {}; out = []
+    for m, more in ((~foot, 0), (foot, 6)):                          # a path counts as 6 m farther off
+        for (w, _), d in (A.facing(r.geometry.values[m], np.full(m.sum(), '')) if m.any() else {}).items(): see[w] = min(see.get(w, 99), d+more)
+    u = A.load('osm_land_use'); u = u[u['class'].isin(['industrial', 'port', 'railway', 'landfill', 'works'])]; mid = shapely.point_on_surface(A.geom); work = np.zeros(len(A.bid), bool)
+    if len(u): work[shapely.STRtree(shapely.make_valid(u.geometry.values)).query(mid, predicate='intersects')[0]] = True
+    behind = {j for v in lots for j in v if A.high[j] < 5 and any(A.bid[k] in have and A.area[k] > A.area[j] for k in v)}
+    for row in np.flatnonzero(A.mine):
+        c, area, high = A.cls[row], A.area[row], A.high[row]; walls = [w for w in A.of[row] if A.wl[w] >= 1.8]; f = [w for w in walls if w in see]
+        if A.bid[row] in have or not walls or high < 2.5 or row in behind or c not in (*HOMES, *PUBLIC, 'industrial', 'warehouse', '') or area < (60 if c in HOMES else 90) or not c and (not f or area > 420 and high < 4): continue
+        first = min(f, key=lambda w: see[w]-min(A.wl[w], 12)*.4) if f else max(walls, key=lambda w: A.wl[w]); f = [w for w in f or [first] if A.wn[w]@A.wn[first] > .9 and see.get(w, 0) < see.get(first, 0)+8]
+        f.sort(key=lambda w: A.wa[w]@A.wu[first]); long = sum(A.wl[w] for w in f); home = c in HOMES[:5] or c in ('', 'bungalow') and area < 420 and high < 14 and not work[row]
+        rows = home and (c == 'terrace' or c in ('', 'residential') and long > 20 and high < 12 and area/long < 16); n = max(int(round(long/6.5)), 1) if rows else 2 if c == 'semidetached_house' and long > 9 else 1
+        kind = 'home' if home else 'service' if work[row] or c in ('industrial', 'warehouse') else 'main'; ends = np.cumsum([A.wl[w] for w in f]); last = {}
+        for j in range(n):
+            t = long*(j+.5+(.3*(seed(A.bid[row], 'door')-.5) if n == 1 else 0))/n; k = min(int(np.searchsorted(ends, t)), len(f)-1); w = f[k]; wide = min(1.1 if kind != 'main' else 1.8, A.wl[w]-.4); t = float(np.clip(t-(ends[k]-A.wl[w]), wide/2+.2, A.wl[w]-wide/2-.2))
+            if t-last.get(w, -9) > 3: last[w] = t; out.append(dict(bid=A.bid[row], **A.at(w, t), kind=kind, number=0, real=False, width=wide))
+    return out
+
 def build(src):
     A = Area(src); A.walls()
     lanes = lane_lines(A.load)
@@ -188,7 +212,7 @@ def build(src):
             onlot.setdefault(i, []).append(j)
             if civ[i]: addr.setdefault((civ[i], sts[i]), {})[j] = v
     ub = A.load('ubc_addresses'); ub = ub.assign(civic_number=ub.number, std_street=ub.street, reach=4.); pointed = []       # address points that stand in a building, UBC's at its door
-    ap = pd.concat([ub, *(A.load(n).assign(reach=.5) for n in ('city_property_addresses', 'dnv_addresses', 'towns_addresses'))], ignore_index=True)
+    ap = pd.concat([ub, *(A.load(n).assign(reach=.5) for n in ('city_property_addresses', 'dnv_addresses', 'towns_addresses', 'by_addresses'))], ignore_index=True)
     if len(ap):
         for h, c, st in zip(np.where(ap.reach > 1, A.hits(ap.geometry.values, 4), A.hits(ap.geometry.values, .5)), ap.civic_number, ap.std_street):
             c = pd.to_numeric(c, errors='coerce')
@@ -270,7 +294,7 @@ def build(src):
         N.add(num if big < 800 else 0, street(t.get('addr:street', '')), p)
         add('osm', name, kind, h, num, street(t.get('addr:street', '')), p, level=level, unit=str(t.get('addr:unit', '')), big=big, seen=str(t.get('check_date', '')))
 
-    bl = A.load('city_business_licences')
+    bl = pd.concat([A.load(n) for n in ('city_business_licences', 'by_licences')], ignore_index=True)
     for p, n, typ, sub, unit, hs, st in zip(shapely.get_coordinates(bl.geometry.values), bl.businesstradename, bl.businesstype, bl.businesssubtype, bl.unit, bl.house, bl.street):
         num = int(m[0]) if (m := re.match(r'\d+', str(hs or ''))) else 0; st = street(st); r = principal((num, st))
         if r < 0: r = A.hits([shapely.Point(p)], 3)[0]
@@ -368,6 +392,8 @@ def build(src):
     for g, what, so in ((A.load('ubc_buildings'), 'usage', 'ubc'), (A.load('dnv_buildings'), 'type', 'dnv')):
         g = g[g['name'].notna() & g[what].isin(USE) & ~g['name'].astype(str).str.contains('RESIDENCE')]      # a house called after its owner is nobody's business
         for h, n, k in zip(A.hits(shapely.point_on_surface(g.geometry.values), 2), g['name'], g[what]): bname(h, re.split(r'\s+-\s+', n)[0], USE[k], so, .95 if so == 'ubc' else .75)
+    c = A.load('by_places'); c = c[c.kind.isin(CIVIC)]
+    for h, n, k in zip(A.hits(c.geometry.values, 12), c['name'], c.kind): bname(h, re.sub(r'^Fire Hall (?=\d)', 'Fire Hall No. ', n), CIVIC[k], 'by', .9)
     hs = A.load('city_heritage_sites')
     if len(hs):
         hs = hs[(hs.category == 'Buildings') & hs.building_name_specifics.notna()]
@@ -386,7 +412,7 @@ def build(src):
     civic_done = set()
     for r in sorted(bnames, key=lambda r: (-bnames[r][0], -A.area[r])):
         sc, n, k, so = bnames[r]
-        if (n, so) in civic_done and so in ('city', 'heritage', 'osm', 'ubc', 'dnv'): del bnames[r]; continue      # one sign per school, not one per wing
+        if (n, so) in civic_done and so in ('city', 'heritage', 'osm', 'ubc', 'dnv', 'by'): del bnames[r]; continue      # one sign per school, not one per wing
         civic_done.add((n, so))
 
     # ---- share each street wall
@@ -544,6 +570,8 @@ def build(src):
             if f:
                 w = min(f, key=lambda w: A.onlane[w])
                 doors.append(dict(bid=bid, **A.at(w, A.wl[w]/2), kind='garage', number=0, real=False, width=min(A.wl[w]-.5, 4.9)))
+
+    doors += silent(A, {d['bid'] for d in doors}, [v for i, v in onlot.items() if shapely.area(pg[i]) < 4000] if len(par) else [])
 
     # ---- which walls are shopfronts and which the back: on a lane, or another building close by
     q = np.flatnonzero(A.mine[A.wrow]); mid = A.wa+A.wu*(A.wl/2)[:, None]; tight = np.zeros(len(A.wl), bool); tight[q[np.unique(A.tree.query(shapely.linestrings(np.stack([mid[q]+A.wn[q]*.6, mid[q]+A.wn[q]*9], 1)), predicate='intersects')[0])]] = True

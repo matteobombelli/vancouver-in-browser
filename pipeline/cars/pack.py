@@ -20,6 +20,7 @@ from pipeline.ground.paint import C
 from PIL import Image
 from pipeline.furniture.towns import lane_lines, records as with_towns
 from pipeline.cars.bays import DEEP, WIDE, bays, lots, share
+from pipeline.pylons.clear import feet
 from pipeline.trees.read import standing
 
 KINDS = ['hatchback', 'sedan', 'suv', 'van', 'pickup', 'truck', 'bus', 'motorcycle']
@@ -37,7 +38,7 @@ PITCH = 6.2                 # metres of kerb per space
 RESIDENTIAL = {'R1', 'R3', 'R4', 'R5', 'RT', 'RM', 'RA', 'RR', 'FSD'}
 SCALE, YSCALE, OFF, ROLL, TILT = .025, .01, 40, .0171, .002
 REC = np.dtype([('x', '<u2'), ('z', '<u2'), ('y', '<u2'), ('hp', '<u2'), ('pitch', 'i1'), ('kc', 'u1'), ('length', 'u1'), ('rh', 'u1')])
-FULL = {'': .45/.88, 'CNV': .4, 'ubc': .3, 'DNV': .2, 'DWV': .2, 'nv': .2, 'ri': .2}      # how much of a quiet street's kerb is taken; in the suburbs cars stand on driveways
+FULL = {'': .45/.88, 'CNV': .4, 'ubc': .3, 'DNV': .2, 'DWV': .2, 'nv': .2, 'ri': .2, 'by': .35, 'nw': .35, 'wv': .2}      # how much of a quiet street's kerb is taken; in the suburbs cars stand on driveways
 CANON = np.array([.917, .399])   # which way along a kerb counts up (bearing 66: far from both street grids and their normals)
 EMPTY = shapely.Polygon()
 HARD = 'lot asphalt lane plaza deck drive apron pier gravel white yellow'.split()      # classes of pipeline.ground.paint that cars stand on
@@ -126,7 +127,7 @@ class Tile:
             h = json.loads((OUT/'trees/trees.json').read_text()); a = np.fromfile(OUT/'trees/trees.bin', np.dtype([(k, t) for k, t, _ in h['fields']]))
             o, k = h['origin'], h['scale']; trees = np.c_[491000+o[0]+k*a['x'], 5456000-o[2]-k*a['z']]
         poles = [shapely.get_coordinates(load('city_street_lighting_poles').geometry.values), shapely.get_coordinates(od[od.kind.isin(['power=pole', 'man_made=utility_pole'])].geometry.centroid.values)]
-        obs = np.vstack([trees, *poles]); s.obs = obs[(np.abs(obs-[s.e0+750, s.n0+750]) < 850).all(1)]
+        obs = np.vstack([trees, *poles, feet(src)]); s.obs = obs[(np.abs(obs-[s.e0+750, s.n0+750]) < 850).all(1)]
         s.obst = shapely.STRtree(shapely.points(s.obs))
         for g in (s.closed, s.walk, s.cross, s.lots, s.lanes, s.region, s.keep, s.travel, s.water, s.bridge, s.jbox): shapely.prepare(g)
 
@@ -646,11 +647,11 @@ def colours(cars, seed):
 
 def mine(t, c): return t.e0 <= c[0] < t.e0+SRC and t.n0 <= c[1] < t.n0+SRC
 
-def records(src, cars):
+def records(src, cars, up=0):
     rec = np.zeros(len(cars), REC)
     if not len(cars): return rec
     xy = np.array([c['c'] for c in cars]); z = np.array([c['z'] for c in cars]); e0, n0 = parse(src)
-    rec['x'] = np.round((xy[:, 0]-e0+OFF)/SCALE); rec['z'] = np.round((n0+SRC-xy[:, 1]+OFF)/SCALE); rec['y'] = np.round((z-parts.corner(src)[1])/YSCALE)
+    rec['x'] = np.round((xy[:, 0]-e0+OFF)/SCALE); rec['z'] = np.round((n0+SRC-xy[:, 1]+OFF)/SCALE); rec['y'] = np.round((z-up-parts.corner(src)[1])/YSCALE)
     d = np.array([c['d'] for c in cars])
     heading = np.round((np.arctan2(d[:, 0], d[:, 1]) % (2*np.pi))/(2*np.pi)*8192).astype(int) % 8192
     rec['hp'] = heading | np.array([PLACES.index(c['place']) for c in cars]) << 13
@@ -683,7 +684,7 @@ def run(src):
         up = [dict(c, place='deck', flags=0) for c in find(src)[2]]    # car-park roofs, dealt and painted on their own seed
     if up: settle(up, [*parse(src), 18]); colours(up, [*parse(src), 18])
     cars += up
-    size = parts.publish('cars', src, records(src, cars), HEAD)
+    k = parts.up([c['z'] for c in cars]); size = parts.publish('cars', src, records(src, cars, k), HEAD, parts.raised(k))
     from pipeline.cars.check import clean; print('taken out at the end', clean(src, t))
     where = pd.Series([f"{c['place']}_{'invented' if c['flags'] & INVENTED else 'real'}" for c in cars], dtype=object).value_counts().to_dict()
     print(src, dict(vehicles=len(cars), candidates=len(found), **stats, rejected_shape=why, where=where), f'{size/1e3:.0f} KB in {time.time()-start:.0f}s')

@@ -4,7 +4,9 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import min_weight_full_bipartite_matching
 from scipy.spatial import cKDTree
 from pipeline.common.grid import SRC, WORK, parse
+from pipeline.common.ground import bare
 from pipeline.common.landmarks import outline
+from pipeline.pylons.clear import not_trees
 from pipeline.trees.fixed import LIST
 from pipeline.trees.detect import detect, vec, widest, R, MARGIN
 from pipeline.trees.kinds import kind_of
@@ -117,6 +119,8 @@ def trees(src, walls=None):
         mast |= lone & ((t.height > 55) | (t.elong > 2.2) | (t.slope > 9) | (t.slope < 1.5) | (t.base > .6) | (t.points < 2.5*t.height)).to_numpy()
         # in a port terminal what stands clear of the edge is containers, yard cranes, heaps and conveyors
         yard = docks(src); mast |= free.to_numpy() & shapely.contains_xy(yard, t.e.to_numpy(float), t.n.to_numpy(float))
+        # a high-voltage line's wires and towers: points in the air with nothing below them (pipeline/pylons)
+        g = bare(src)(t.e.to_numpy(float), t.n.to_numpy(float)); mast |= free.to_numpy() & not_trees(src, t.e, t.n, g, g+t.height)
         # flagpoles, masts and lamps on a landmark's decks pass for trees; keep only recorded ones there
         marks, at = outline(), gpd.GeoSeries.from_xy(t.e, t.n); mast |= free.to_numpy() & np.where(t.wood | (by_fixed(t) < 40), at.intersects(marks.buffer(1)), at.intersects(marks.buffer(5))) # in a wood, and round trees that carry a walk, the forest comes right up to it
     t = understorey(t[~mast].reset_index(drop=True), d, wood, src); t['wood'] = shapely.contains_xy(wood, t.e.to_numpy(float), t.n.to_numpy(float)); t['city'] = t.city.fillna(False).astype(bool)

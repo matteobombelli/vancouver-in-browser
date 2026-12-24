@@ -141,7 +141,7 @@ const make: LayerFactory = async ctx => {
         for (let o = 0, i = 0; o < d.byteLength; o += h.stride, i++) {
           const u16 = (f: string) => d.getUint16(o + at[f], true), u8 = (f: string) => d.getUint8(o + at[f])
           const kind = u8('kind'), a = u8('a'), b = u8('b'), u = u16('u'), w = u16('w')
-          pos.set(x0 + u16('x') / h.xz, u16('y') / 100 - 10, z0 + u16('z') / h.xz)
+          pos.set(x0 + u16('x') / h.xz, u16('y') / 100 - 10 + tile.up, z0 + u16('z') / h.xz)
           m.compose(pos, q.setFromAxisAngle(up, u16('yaw') / 65536 * Math.PI * 2), one)
           const key = `${Math.floor(pos.x / CELL)},${Math.floor(pos.z / CELL)}`
           let cellMap = data.shapes.get(key); if (!cellMap) data.shapes.set(key, cellMap = new Map())

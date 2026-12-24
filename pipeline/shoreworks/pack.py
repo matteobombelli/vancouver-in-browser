@@ -4,6 +4,7 @@ from scipy import ndimage as nd
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import OUT, WORK, SRC, LEAF, parse, leaves, corner
 from pipeline.common import tiles
+from pipeline.common.landmarks import all as landmarks
 from pipeline.terrain.pack import dtm, shore
 from pipeline.shoreworks.shore import openwater, decks, floats, walls, scan, raster, parts, trace, at, vec, terrace, gantries
 from pipeline.water.mask import masks
@@ -116,6 +117,9 @@ def boats(src, docks):
     fp = [shapely.affinity.translate(g, -e0, -n0) for g in fp.geometry]
     big = [g for g in fp if g.area > 150]                                       # small "buildings" on the water are boats
     a &= water & (nd.distance_transform_edt(water) > 1.5) & ~raster(big, 1) & ~raster([p for p, _ in decks(src)], 3)
+    # a landmark's plan that lies on the water is a ferry or a tanker at its berth: what the scan sees around it are fenders and mooring posts
+    ships = [shapely.affinity.translate(shapely.Polygon(c).buffer(0), -e0, -n0) for l in landmarks() for c in l.get('covers', [])]; ships = [g for g in ships if g.intersects(shapely.box(-60, -60, SRC+60, SRC+60)) and (k := raster([g])).any() and water[k].mean() > .6]
+    if ships: a &= ~raster(ships, 45)
     a &= raster(docks, 14); a = nd.binary_opening(nd.binary_closing(a), np.ones((2, 2)))
     out = []
     for p in trace(a):

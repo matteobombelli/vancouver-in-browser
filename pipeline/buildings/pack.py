@@ -53,14 +53,15 @@ def frame(g):
     if np.hypot(*u) < np.hypot(*v): u, v = v, u
     return r.mean(0), np.hypot(*u)*k, np.hypot(*v)*k, u/max(np.hypot(*u), 1e-6)
 
+WIDE = 2.5      # `base` is in cm from -50 m, so it ends at 605 m; a file with a building above that counts in steps of 2.5 cm and marks every `cell` with 128
 def boxes(items, src):
     """items: (building, outline, eave, ridge: metres above its base, leaf number 0-8). -> records, biggest first."""
-    e0, n0 = parse(src); out = np.zeros(len(items), REC); root = lambda m: np.clip(round(np.sqrt(max(m, 0))*16), 0, 255); c565 = lambda c: (int(min(c[0], 255)) >> 3) << 11 | (int(min(c[1], 255)) >> 2) << 5 | int(min(c[2], 255)) >> 3
+    e0, n0 = parse(src); out = np.zeros(len(items), REC); wide = max(x['ground'] for x, *_ in items) > 600; root = lambda m: np.clip(round(np.sqrt(max(m, 0))*16), 0, 255); c565 = lambda c: (int(min(c[0], 255)) >> 3) << 11 | (int(min(c[1], 255)) >> 2) << 5 | int(min(c[2], 255)) >> 3
     for r, (x, g, eave, ridge, cell) in zip(out, items):
         c, a, b, u = frame(g); wall, roof, kind, fh, seen = skin(x, ridge); s = max(np.cbrt(ridge*g.area), .8*ridge)
-        r['x'], r['z'] = np.clip(np.round((np.array([c[0]-e0, 1500-(c[1]-n0)]))/1500*65535), 0, 65535); r['base'] = np.clip(round((x['ground']+50)*100), 0, 65535); r['wall'], r['roof'] = c565(wall), c565(roof)
+        r['x'], r['z'] = np.clip(np.round((np.array([c[0]-e0, 1500-(c[1]-n0)]))/1500*65535), 0, 65535); r['base'] = np.clip(round((x['ground']+50)*100/(WIDE if wide else 1)), 0, 65535); r['wall'], r['roof'] = c565(wall), c565(roof)
         r['eave'], r['ridge'], r['long'], r['wide'] = root(eave), np.clip(round((ridge-eave)*10), 0, 255), root(a), root(b); r['yaw'] = round(np.arctan2(u[1], u[0]) % np.pi/np.pi*256) % 256
-        r['look'] = int(kind) | int(np.clip(round((fh*.025-2.2)/.14)+1, 1, 31) if fh else 0) << 3; r['seed'], r['cell'], r['alpha'], r['size'] = x['bid'] % 251, cell, seen, np.clip(round(s*2), 1, 255)
+        r['look'] = int(kind) | int(np.clip(round((fh*.025-2.2)/.14)+1, 1, 31) if fh else 0) << 3; r['seed'], r['cell'], r['alpha'], r['size'] = x['bid'] % 251, cell+128*wide, seen, np.clip(round(s*2), 1, 255)
     return out[np.argsort(-out['size'].astype(int), kind='stable')]
 
 def stack(x, tol, gap, least, most=5):
@@ -146,14 +147,17 @@ def run(src, buildings, fp, out=OUT/'buildings'):
     print(src, 'triangles', tris, 'trim', extra, 'boxes: houses', len(houses), 'skyline', len(sky)); return tiles.node(*around(kids), SKYLINE/130, None, kids+trim, 'ADD'), high      # trim hangs from the top: it comes and goes by itself
 
 def skyline(out, block):
-    """Joins the tiles' k/*.bin into far/<block>.bin (positions over the whole block, `cell` = row from the north x 12 + column) and writes index.json: which files there are, and how many boxes in each."""
-    B = {}
+    """Joins the tiles' k/*.bin into far/<block>.bin (positions over the whole block, `cell` = row from the north x 12 + column) and writes index.json: which files there are, how many boxes in each, and which blocks count in WIDE steps."""
+    B, high = {}, []
     for f in sorted((out/'k').glob('*.bin')):
-        e, n = parse(f.stem); E, N = e//block*block, n//block*block; r = np.fromfile(f, REC).copy(); i, j = (e-E)//1500, (N+block-1500-n)//1500
-        r['x'] = (r['x'].astype(int)+65535*i)//(block//1500); r['z'] = (r['z'].astype(int)+65535*j)//(block//1500); r['cell'] = (j*3+2-r['cell']//3)*12+i*3+r['cell'] % 3; B.setdefault(f'{E}_{N}', []).append(r)
+        e, n = parse(f.stem); E, N = e//block*block, n//block*block; r = np.fromfile(f, REC).copy(); w = r['cell'] > 127; r['cell'] &= 127; i, j = (e-E)//1500, (N+block-1500-n)//1500
+        r['x'] = (r['x'].astype(int)+65535*i)//(block//1500); r['z'] = (r['z'].astype(int)+65535*j)//(block//1500); r['cell'] = (j*3+2-r['cell']//3)*12+i*3+r['cell'] % 3; B.setdefault(f'{E}_{N}', []).append((r, w))
     (out/'far').mkdir(exist_ok=True); n = {}
-    for name, rs in B.items(): r = np.concatenate(rs); r = r[np.argsort(-r['size'].astype(int), kind='stable')]; n[name] = len(r); t = out/'far'/f'.{name}.{os.getpid()}'; t.write_bytes(r.tobytes()); os.replace(t, out/'far'/f'{name}.bin')
-    t = out/f'.index.{os.getpid()}'; t.write_text(json.dumps({'block': block, 'far': n, 'tiles': {f.stem: f.stat().st_size//REC.itemsize for f in sorted((out/'b').glob('*.bin'))}}, separators=(',', ':'))); os.replace(t, out/'index.json')
+    for name, rs in B.items():
+        r, w = (np.concatenate(v) for v in zip(*rs))
+        if w.any(): r['base'][~w] = np.round(r['base'][~w]/WIDE); high.append(name)      # one wide tile makes the whole block wide
+        r = r[np.argsort(-r['size'].astype(int), kind='stable')]; n[name] = len(r); t = out/'far'/f'.{name}.{os.getpid()}'; t.write_bytes(r.tobytes()); os.replace(t, out/'far'/f'{name}.bin')
+    t = out/f'.index.{os.getpid()}'; t.write_text(json.dumps({'block': block, 'far': n, **({'wide': high} if high else {}), 'tiles': {f.stem: f.stat().st_size//REC.itemsize for f in sorted((out/'b').glob('*.bin'))}}, separators=(',', ':'))); os.replace(t, out/'index.json')
 
 def landmark_bids(fp):
     """Buildings a hand-made landmark stands in for: listed by id, or mostly inside the listed outlines (other sources' copies)."""

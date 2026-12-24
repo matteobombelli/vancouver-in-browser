@@ -4,7 +4,7 @@ import { walker } from '../core/solid'
 import { GROUPS } from '../layers-lib/hud/destinations'
 import { build } from '../layers-lib/hud/dom'
 import { flight } from '../layers-lib/hud/flight'
-import { loadPlaces } from '../layers-lib/hud/places'
+import { places } from '../layers-lib/hud/places'
 import { timePanel } from '../layers-lib/hud/time'
 
 const HIGH = 250 // above this height over the ground only the neighbourhood is named
@@ -14,8 +14,7 @@ const make: LayerFactory = ctx => {
   const el = build(ctx.ui, matchMedia('(pointer: coarse)').matches)
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const time = timePanel(el.root, canvas, still)
-  let places: Awaited<ReturnType<typeof loadPlaces>> | null = null
-  loadPlaces(`${import.meta.env.BASE_URL}tiles/places/places.bin`).then(p => { places = p }, e => console.error(e))
+  const names = places(`${import.meta.env.BASE_URL}tiles/places/`)
 
   let fly: ((dt: number) => boolean) | null = null, wait = 0, ground = 0, helpLeft = 8
 
@@ -89,9 +88,9 @@ const make: LayerFactory = ctx => {
       const { x, y, z } = cam.position
       ground = ctx.groundAt(x, z) ?? ground
       const height = Math.max(y - ground, 0)
-      const area = places?.area(x, z) ?? '', street = height < HIGH ? places?.street(x, z) : null
-      set(el.street, street ? street.name + (street.cross ? ` at ${street.cross}` : '') : area || 'Vancouver')
-      set(el.area, street ? area : '')
+      const here = names(x, z), area = here?.area(x, z) ?? '', street = height < HIGH ? here?.street(x, z) : null
+      if (here !== undefined) set(el.street, street ? street.name + (street.cross ? ` at ${street.cross}` : '') : area || 'Vancouver')
+      if (here !== undefined) set(el.area, street ? area : '')
       set(el.height, `${height < 10 ? height.toFixed(1) : Math.round(height)} m above ground`)
     },
   }

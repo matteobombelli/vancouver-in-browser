@@ -3,9 +3,10 @@ import type { Material, Mesh } from 'three'
 import type { LayerFactory } from '../core/types'
 import { ORIGIN } from '../core/types'
 import { floorAt, walker } from '../core/solid'
+import { land } from '../core/tileset'
 import { EYE, walk } from '../layers-lib/walk'
 
-const TOP = 6000, RADIUS = 17000, DAMP = 12, LIMIT = 89 * Math.PI / 180
+const TOP = 6000, BEYOND = 5000 /* metres past the edge of the land we have */, DAMP = 12, LIMIT = 89 * Math.PI / 180
 // code -> [right, up, forward]
 const MOVE: Record<string, [number, number, number]> = {
   KeyW: [0, 0, 1], ArrowUp: [0, 0, 1], KeyS: [0, 0, -1], ArrowDown: [0, 0, -1],
@@ -17,7 +18,7 @@ const clamp = (v: number, a: number, b: number) => Math.min(Math.max(v, a), b)
 const make: LayerFactory = ctx => {
   const { camera: cam, canvas } = ctx, keys = new Set<string>(), pointers = new Map<number, { x: number, y: number }>()
   const vel = new Vector3(), want = new Vector3(), v = new Vector3(), anchor = new Vector3(), ray = new Raycaster()
-  let ground = 0, sampleIn = 0, zoom = 0, anchorAt = -1e9, anchorX = 0, anchorY = 0, twoFingers = false
+  let ground = 0, knownX = 0, knownZ = 0, sampleIn = 0, zoom = 0, anchorAt = -1e9, anchorX = 0, anchorY = 0, twoFingers = false, edge: number[] | undefined
   cam.rotation.reorder('YXZ')
 
   // ---- on foot (F): the same keys, but on the ground and stopped by walls
@@ -50,8 +51,8 @@ const make: LayerFactory = ctx => {
   const nudge = (right: number, ahead: number) => { const cs = Math.cos(cam.rotation.y), sn = Math.sin(cam.rotation.y); stride.x += right * cs - ahead * sn; stride.z += -right * sn - ahead * cs }
 
   const limit = () => {
-    const p = cam.position, r = Math.hypot(p.x, p.z)
-    if (r > RADIUS) { p.x *= RADIUS / r; p.z *= RADIUS / r }
+    const p = cam.position; edge ??= land()
+    if (edge) { p.x = clamp(p.x, edge[0] - BEYOND, edge[2] + BEYOND); p.z = clamp(p.z, edge[1] - BEYOND, edge[3] + BEYOND) }
     p.y = clamp(p.y, ground + EYE, Math.max(TOP, ground + EYE))
   }
   /** The world point under a screen position: what is drawn there, else the ground plane, else a point ahead. */
@@ -146,7 +147,11 @@ const make: LayerFactory = ctx => {
   return {
     name: 'fly',
     update(dt) {
-      if ((sampleIn -= dt) <= 0) { sampleIn = .1; ground = floorAt(cam.position.x, cam.position.y, cam.position.z) ?? ctx.groundAt(cam.position.x, cam.position.z) ?? ground }
+      const { x, y, z } = cam.position, jumped = Math.hypot(x - knownX, z - knownZ) > 200
+      if ((sampleIn -= dt) <= 0 || jumped) {
+        sampleIn = .1; const g = floorAt(x, y, z) ?? ctx.groundAt(x, z)
+        if (g != null) { ground = g; knownX = x; knownZ = z } else if (jumped) ground = Math.min(ground, y - EYE)          // nothing loaded here yet: the hill we came from must not lift the camera
+      }
       // an address saved on foot: go on walking there, once bridges and walls have had a moment to load
       if (pending && ctx.groundAt(cam.position.x, cam.position.z) !== null && (pending = Math.max(pending - dt, 0)) === 0) { vel.set(0, 0, 0); foot.begin(); lastAt.copy(cam.position) }
       if (descent) descend(dt); else if (walker.on) onFoot(dt); else airborne(dt)

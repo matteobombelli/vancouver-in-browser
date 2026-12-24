@@ -11,7 +11,7 @@ def run(src):
     rec, head = parts.read('shops', src); meta = np.load(WORK/'C6'/f'{src}.npz'); owner, tag = meta['owner'], np.array(TAGS)[meta['tag']]
     assert len(rec) == len(owner), 'records and owners are from different runs'
     names = pd.read_parquet(WORK/'names'/f'{src}_names.parquet'); W = World(src); cx, cy, cz = parts.corner(src); row = head['tiles'][src]['row']
-    x = cx+rec['x']/head['xz']-head['pad']; z = cz+rec['z']/head['xz']-head['pad']; y = rec['y']/100-10
+    x = cx+rec['x']/head['xz']-head['pad']; z = cz+rec['z']/head['xz']-head['pad']; y = rec['y']/100-10+parts.lift(head, src)
     P = np.c_[x+ORIGIN[0], ORIGIN[1]-z]; yaw = rec['yaw']/65536*2*np.pi; N = np.c_[np.sin(yaw), -np.cos(yaw)]; U = np.c_[np.cos(yaw), np.sin(yaw)]
     k = rec['kind']; a, b, u_, w_ = rec['a'].astype(float), rec['b'].astype(float), rec['u'].astype(float), rec['w'].astype(float)
     letters = (k >= TEXT) & (k <= NUMBER)

@@ -15,22 +15,28 @@ from pipeline.streets.pack import U
 def load(src):
     rec, head = parts.read('cars', src); u = head['units']; e0, n0 = parse(src)
     C = np.c_[e0+rec['x']*head['scale']-head['off'], n0+SRC-(rec['z']*head['scale']-head['off'])]
-    y = parts.corner(src)[1]+rec['y']*head['yscale']
+    y = parts.corner(src)[1]+parts.lift(head, src)+rec['y']*head['yscale']
     a = (rec['hp'] & 8191)/8192*2*np.pi; D = np.c_[np.sin(a), np.cos(a)]
     kind = np.array(u['kind'])[rec['kc'] & 7]; inv = (rec['kc'] >> 6 & 1).astype(bool); place = np.array(u['place'])[rec['hp'] >> 13]
     pitch = rec['pitch']*u['tilt']; roll = ((rec['rh'] >> 4).astype(int)+8) % 16-8
     return rec, C, y, D, kind, inv, place, pitch, roll*u['roll'], rec['length']*u['length']
 
+def wheels(t, c, d, l, w, kind, y, pitch, roll, at=None):
+    """How far the worst wheel is off the ground that is drawn (`at`: other ground than the terrain, a parking deck)."""
+    q = contacts(c, d, l, w, kind); z = y+np.array([1, 1, -1, -1])*np.tan(pitch)*.31*l+np.array([1, -1, 1, -1])*np.tan(roll)*max(w/2-.14, 0); return np.abs(z-(surface(t, q) if at is None else at(q))).max()
+
 def clean(src, t):
-    """Take out the few vehicles that, once rounded for the file, still overlap another, stand in a junction or, off the street, not wholly on paved ground (pack.py calls this last)."""
+    """Take out the few vehicles that, once rounded for the file, still overlap another, stand in a junction, over a sidewalk, with a wheel in the air or, off the street, not wholly on paved ground (pack.py calls this last)."""
     rec, C, y, D, kind, inv, place, pitch, roll, L = load(src)
     if not len(rec): return 0
     W = np.array([SIZE[k][1] for k in kind]); boxes = np.array([footprint(c, d, l, w) for c, d, l, w in zip(C, D, L, W)]); deck = place == 'deck'
     out = shapely.intersects(t.jbox, shapely.buffer(boxes, -.2, join_style='mitre')) & ~deck | ~deck & (place != 'kerb') & ~np.array([t.paved(b) for b in boxes])
+    small = shapely.buffer(boxes, -.2, join_style='mitre'); out |= ~deck & shapely.intersects(t.walk, small) & ~shapely.contains(t.lots, small)
+    out |= ~deck & (np.array([wheels(t, *a) for a in zip(C, D, L, W, kind, y, pitch, roll)]) > .06)
     i, j = shapely.STRtree(boxes).query(boxes, predicate='intersects'); k = (i < j) & (deck[i] == deck[j]); i, j = i[k], j[k]
     for a, b in zip(*(v[shapely.area(shapely.intersection(boxes[i], boxes[j])) > .01] for v in (i, j))):
         if not (out[a] or out[b]): out[a if inv[a] and not inv[b] else b] = True
-    if out.any(): parts.publish('cars', src, rec[~out], HEAD)
+    if out.any(): parts.publish('cars', src, rec[~out], HEAD, parts.read('cars', src)[1]['tiles'].get(src))
     return int(out.sum())
 
 def run(src):
@@ -55,10 +61,7 @@ def run(src):
     if deck.any():
         from pipeline.cars.decks import find
         sc = find(src)[0]
-    for k in range(len(rec)):
-        w = contacts(C[k], D[k], L[k], W[k], kind[k])
-        z = y[k]+np.array([1, 1, -1, -1])*np.tan(pitch[k])*.31*L[k]+np.array([1, -1, 1, -1])*np.tan(roll[k])*max(W[k]/2-.14, 0)
-        off[k] = np.abs(z-(sc.z[sc.cells(*w.T)] if deck[k] else surface(t, w))).max()
+    for k in range(len(rec)): off[k] = wheels(t, C[k], D[k], L[k], W[k], kind[k], y[k], pitch[k], roll[k], (lambda q: sc.z[sc.cells(*q.T)]) if deck[k] else None)
     bad['wheels_over_6cm'] = int((off > .06).sum())
     # how close to the kerb the parked ones stand (their outer side)
     edge = shapely.boundary(t.closed); shapely.prepare(edge)

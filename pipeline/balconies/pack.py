@@ -156,7 +156,7 @@ def low_rise(W, lines, rng):
     return out
 
 def publish(src, recs):
-    r = np.array(recs, REC); return parts.publish('balconies', src, r, dict(scale=.01))
+    up = parts.up([q[1]/100-10 for q in recs]); r = np.array([(q[0], q[1]-up*100, *q[2:]) for q in recs], REC); return parts.publish('balconies', src, r, dict(scale=.01), parts.raised(up))
 
 def main(src):
     f = WORK/'G5'/f'{src}_built.pkl'

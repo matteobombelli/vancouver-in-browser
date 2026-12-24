@@ -1,7 +1,7 @@
 """Ways and creeks that pass below a bridge or through a short underpass. The scan sees only what is on top, so its bare ground stands across them like a dam.
 Each is followed out to the open on both sides, and the ground between is drawn straight from one end to the other, with an abutment wall on either side.
 usage: python -m pipeline.retaining.under SRC ...      lists what it finds; pipeline.retaining.level uses it"""
-import sys, numpy as np, shapely, geopandas as gpd
+import sys, numpy as np, pandas as pd, shapely, geopandas as gpd
 from scipy.ndimage import distance_transform_edt, map_coordinates
 from scipy.spatial import cKDTree
 from pipeline.common.grid import WORK, SRC, parse
@@ -25,7 +25,7 @@ def ways(src, pad=PAD):
                 elif u: wet or f == 'osm_rail' or p.length < 60 and short.append((p, w))
                 elif l <= 0: low.append((p, w, wet))
     near = lambda f: (lambda t: t[t.intersects(box)])(gpd.read_parquet(WORK/'vec'/f'{f}.parquet')) if (WORK/'vec'/f'{f}.parquet').exists() else gpd.GeoDataFrame(dict(width=[]), geometry=[])
-    for g, w in (lambda t: zip(t.geometry.values, t.width))(near('dnv_creeks')): low += [(p, float(w)/2+.6 if w > 0 else 1.8, True) for p in shapely.get_parts(g)]
+    for g, w in (lambda t: zip(t.geometry.values, t.width))(pd.concat([near('dnv_creeks'), near('by_creeks')])): low += [(p, float(w)/2+.6 if w > 0 else 1.8, True) for p in shapely.get_parts(g)]
     for f in ('dnv_road_bridges', 'dnv_foot_bridges'):         # outlines: the long middle line and half the width
         for g in near(f).geometry.values:
             c = shapely.get_coordinates(shapely.minimum_rotated_rectangle(g))

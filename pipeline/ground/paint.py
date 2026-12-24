@@ -3,7 +3,7 @@ lighter or darker the picture is than its material there, 1 m, 128 = not at all,
 import sys, json, numpy as np, pandas as pd, geopandas as gpd, rasterio, shapely
 from copy import copy
 from PIL import Image
-from rasterio.features import rasterize
+from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
 from shapely.affinity import translate
@@ -28,12 +28,23 @@ AREA = {'grass': 'grass', 'park': 'grass', 'meadow': 'rough', 'pitch': 'grass', 
 
 SCALE = WORK/'G3/scale.json'
 LIKE = {'drive': 'asphalt', 'path': 'asphalt', 'bike': 'asphalt', 'boulevard': 'grass', 'apron': 'sidewalk', 'gravel': 'dirt', 'trail': 'dirt', 'shoulder': 'dirt', 'mulch': 'dirt', 'court': 'asphalt', 'board': 'pier', 'steps': 'sidewalk', 'lawn': 'grass', 'rough': 'grass', 'bed': 'dirt', 'patio': 'sidewalk', 'rock': 'dirt', 'moss': 'dirt', 'shingle': 'dirt'}
+WILD_COVER = (4, 5, 6, 7, 8, 10, 11, 12, 13, 14)                      # data/work/D1/landcover.md: all but roofs, paving, lawns and trees over streets
+def seen_as(src, kinds, share, pad=60):
+    """Where most of Metro Vancouver's 5 m land cover is one of `kinds`, its cells rounded off."""
+    e0, n0 = parse(src); n = (SRC+2*pad)//5; box = (e0-pad, n0-pad, e0+SRC+pad, n0+SRC+pad)
+    with rasterio.open(WORK/'vec/landcover2020.tif') as f: a = f.read(1, window=from_bounds(*box, f.transform), out_shape=(n, n), boundless=True, fill_value=6)
+    m = gaussian_filter(np.kron(np.isin(a, kinds), np.ones((2, 2), 'f4')), 4 if share > .5 else 2) > share; T = from_origin(box[0], box[3], 2.5, 2.5)
+    return U([shapely.geometry.shape(g).simplify(2) for g, _ in shapes(m.astype('u1'), m, transform=T)]).buffer(0) if m.any() else shapely.Polygon()
+def wild(src):
+    """Mostly trees, brush and bare ground. The world map's forest is one shape over whole towns: this keeps its forest floor out from under shops and car parks."""
+    return seen_as(src, WILD_COVER, .6)
 def layout(src):
     """What lies where, painted in order: [(geometry, class)], later wins."""
     load, r = vectors(src); W = copy(of(src)); polys = lambda g: g[g.geom_type.isin(['Polygon', 'MultiPolygon'])]; layers = []
     add = lambda geom, cls: layers.extend((g, C[cls]) for g in np.atleast_1d(np.asarray(geom, object)) if g is not None and not g.is_empty)
     level = lambda g: pd.to_numeric(g.level, errors='coerce').fillna(0)
-    cover = polys(load('osm_land_cover')); add(cover.geometry[cover.subtype.eq('forest')], 'wood')
+    add(seen_as(src, (4, 5), .5), 'dirt'); add(seen_as(src, (6, 7, 8, 9, 10, 11), .5), 'grass')          # what no map names: green where it was seen green, else a paved lot
+    cover = polys(load('osm_land_cover')); add(meet(U(cover.geometry[cover.subtype.eq('forest')].values), wild(src)), 'wood')
     lu = polys(load('osm_land_use')); lu = lu[level(lu) >= 0]; kind = lu['class'].map(AREA)
     for cls in ('lot', 'ballast', 'yard', 'dirt', 'mulch', 'rough', 'grass', 'wood', 'sand', 'plaza', 'sidewalk'):
         add(lu.geometry[kind == cls], cls)

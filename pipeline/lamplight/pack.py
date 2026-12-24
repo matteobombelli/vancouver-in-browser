@@ -3,8 +3,8 @@ Into viewer/public/tiles/lamplight/:
   SRC.png      lamp map, 2 m a pixel, row 0 = north, with 1 pixel of the neighbours all round (752 x 752): r = light, g = warmth, b = ground height / 200 m
   SRC.bin      the tile's own lamp heads, 8 bytes each (index.json), ordered so that the first ninth and the first third are even samples
   SRC.far.bin  that first third, for tiles seen from far off
-  far.png      the whole region's lamp map at 12 m a pixel; shore.bin: heads by the water (float32 x, y, z, warmth, world), for the reflections
-  index.json   which tiles exist and have light, where far.png lies, and all tiles (`city`)
+  far/<E>_<N>.png  the lamp map of a 6 km block at 12 m a pixel, cut off at the edge of the region; shore.bin: heads by the water (float32 x, y, z, warmth, world), for the reflections
+  index.json   which tiles exist and have light, the box of the region, which the far maps fill, and all tiles (`city`)
 Lamps are the ones the viewer draws (pipeline/furniture), the neighbours' too: run furniture on all tiles first."""
 import sys, os, json, time, zlib, functools, numpy as np, shapely
 from PIL import Image
@@ -16,6 +16,7 @@ from pipeline.common.grid import WORK, OUT, SRC, ORIGIN, parse, lock
 from pipeline.common.landmarks import all as landmarks
 from pipeline.common.region import region
 from pipeline.common.scan import read
+from pipeline.common.tiles import BLOCK
 from pipeline.furniture.read import poles
 from pipeline.furniture.pack import toward
 from pipeline.furniture.towns import records
@@ -134,14 +135,22 @@ def extent():
     """All tiles and the box of the far map: west, south, east, north."""
     c = list(region()); e, n = zip(*map(parse, c)); return c, (min(e), min(n), max(e)+SRC, max(n)+SRC)
 
-def joinfar():
-    held = lock('join_lamplight_far'); c, (w, s, e, n) = extent(); k = SRC//FAR
-    img = np.zeros(((n-s)//FAR, (e-w)//FAR, 3), np.uint8)
+def farbox(): _, (w, s, e, n) = extent(); return dict(x=w-ORIGIN[0], z=ORIGIN[1]-n, w=e-w, h=n-s, px=FAR)
+
+def joinfar(src=None):
+    """The far map of the block that holds this tile; of all blocks without one, or when the region has changed since: its rim lies elsewhere then."""
+    held = lock('join_lamplight_far'); c, (w, s, e, n) = extent(); k = SRC//FAR; blocks = {}; (CITY/'far').mkdir(exist_ok=True); at = lambda s: tuple(v//BLOCK*BLOCK for v in parse(s)); i = CITY/'index.json'
+    if i.exists() and json.loads(i.read_text()).get('far') != farbox(): src = None
     for f in sorted((MINE/'far').glob('*.npy')):
-        x, y = parse(f.stem)
-        if w <= x < e and s <= y < n: r, q = (n-y-SRC)//FAR, (x-w)//FAR; img[r:r+k, q:q+k] = np.load(f)
-    img[[0, -1]] = 0; img[:, [0, -1]] = 0            # the viewer clamps to this rim outside the map
-    write(CITY/'far.png', Image.fromarray(img))
+        if f.stem in c and (src is None or at(f.stem) == at(src)): blocks.setdefault(at(f.stem), []).append(f)
+    for (x0, y0), files in blocks.items():
+        x1, y1 = min(x0+BLOCK, e), min(y0+BLOCK, n); W, S = max(x0, w), max(y0, s); img = np.zeros(((y1-S)//FAR, (x1-W)//FAR, 3), np.uint8)
+        for f in files: x, y = parse(f.stem); r, q = (y1-y-SRC)//FAR, (x-W)//FAR; img[r:r+k, q:q+k] = np.load(f)
+        if y1 == n: img[0] = 0                         # the viewer clamps to the rim outside the map: it is black
+        if S == s: img[-1] = 0
+        if W == w: img[:, 0] = 0
+        if x1 == e: img[:, -1] = 0
+        write(CITY/f'far/{x0}_{y0}.png', Image.fromarray(img))
     write(CITY/'shore.bin', b''.join(np.load(f).tobytes() for f in sorted((MINE/'shore').glob('*.npy'))))
 
 def run(src):
@@ -149,7 +158,7 @@ def run(src):
     for d in ('far', 'shore'): (MINE/d).mkdir(parents=True, exist_ok=True)
     L = lamps(src)
     mine = (L['e'] >= e0) & (L['e'] < e0+SRC) & (L['n'] >= n0) & (L['n'] < n0+SRC)
-    rec = np.zeros(int(mine.sum()), REC); lit = 0.; shore = np.zeros((0, 4), 'f4'); has = False
+    up = parts.up(np.r_[L['hy'][mine], [q[2] for l in landmarks() for q in l.get('lights', []) if e0 <= q[0] < e0+SRC and n0 <= q[1] < n0+SRC]]); rec = np.zeros(int(mine.sum()), REC); lit = 0.; shore = np.zeros((0, 4), 'f4'); has = False
     if len(L['e']):
         load = records(vectors(src)[0], shapely.Polygon()); H = height(src); g = warmth(L, load)
         v, warm, level = lightmap(src, L, g, load, lambda x, y: np.maximum(H(x, y), .45))
@@ -165,25 +174,25 @@ def run(src):
         x, z = he-e0, n0+SRC-hn
         order = np.argsort(morton(x+PAD, z+PAD), kind='stable'); i = np.arange(len(rec))
         rank = np.where(i % 9 == 0, 0, np.where(i % 3 == 0, 1, 2)); order = order[np.argsort(rank, kind='stable')]; rank = np.sort(rank, kind='stable')
-        for k, a in (('x', (x+PAD)/.025), ('z', (z+PAD)/.025), ('y', (hy+10)/.01), ('warm', w*255)): rec[k] = np.clip(np.round(a[order]), 0, 65535)
+        for k, a in (('x', (x+PAD)/.025), ('z', (z+PAD)/.025), ('y', (hy-up+10)/.01), ('warm', w*255)): rec[k] = np.clip(np.round(a[order]), 0, 65535)
         rec['rank'] = rank
         s = shoreline(src, np.c_[he, hy, hn, w])
         shore = np.c_[s[:, 0]-ORIGIN[0], s[:, 1], ORIGIN[1]-s[:, 2], s[:, 3]].astype('f4')
     more = [q for l in landmarks() for q in l.get('lights', []) if e0 <= q[0] < e0+SRC and n0 <= q[1] < n0+SRC]
     if more:                              # a string of lights on a landmark (the cables of the Lions Gate Bridge): only seen, they light nothing
         q = np.array(more, float); own = np.zeros(len(q), REC)
-        for k, a in (('x', (q[:, 0]-e0+PAD)/.025), ('z', (n0+SRC-q[:, 1]+PAD)/.025), ('y', (q[:, 2]+10)/.01), ('warm', np.full(len(q), 20.))): own[k] = np.clip(np.round(a), 0, 65535)
+        for k, a in (('x', (q[:, 0]-e0+PAD)/.025), ('z', (n0+SRC-q[:, 1]+PAD)/.025), ('y', (q[:, 2]-up+10)/.01), ('warm', np.full(len(q), 20.))): own[k] = np.clip(np.round(a), 0, 65535)
         rec = np.concatenate([own, rec])
     np.save(MINE/'shore'/f'{src}.npy', shore)
     third = rec[:(len(rec)+2)//3]
     if len(third): write(CITY/f'{src}.far.bin', third.tobytes())
     else: (CITY/f'{src}.far.bin').unlink(missing_ok=True); (CITY/f'{src}.bin').unlink(missing_ok=True)
     (CITY/f'{src}.json').unlink(missing_ok=True)        # the format before the city phase
-    joinfar()
-    c, (w, s, e, n) = extent()
+    joinfar(src)
+    c, _ = extent()
     head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], scale=[.025, .01, .025], pad=PAD, px=PX,
-                far=dict(x=w-ORIGIN[0], z=ORIGIN[1]-n, w=e-w, h=n-s, px=FAR), city=c)
-    tile = dict(n=len(rec), map=has)
+                far=farbox(), city=c)
+    tile = dict(n=len(rec), map=has, **parts.raised(up))
     parts.publish('lamplight', src, rec.tobytes() if len(rec) else None, head, tile)
     print(src, 'lamps', len(rec), 'shore', len(shore), f"lit area {lit:.0%}", f'png {(CITY/f"{src}.png").stat().st_size//1024 if has else 0} KB', f'in {time.time()-start:.1f}s')
 

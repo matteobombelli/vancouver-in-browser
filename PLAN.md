@@ -2,51 +2,60 @@
 
 **Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into. No traffic or people yet.
 
-## Status, 23 December 2026: the region is built, the main streets are corrected from street photos
+## Status, 24 December 2026: Burnaby, New Westminster and West Vancouver are in
 
-159 tiles, about 358 km²: the City of Vancouver (84), North Vancouver (36), Richmond down to the airport (30) and UBC (9). To open it: `cd viewer && npm run dev`, then http://localhost:5199. To put it on a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files that need no server settings. The sections further down are the original plan, kept as written; where they differ, this one is right.
+266 tiles, about 600 km²: the City of Vancouver (84), West Vancouver (52), Burnaby (46), North Vancouver (36), Richmond down to the airport (30), New Westminster (9) and UBC (9). To open it: `cd viewer && npm run dev`, then http://localhost:5199. To put it on a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files that need no server settings. The sections further down are the original plan, kept as written; where they differ, this one is right.
 
 | Measured on the M5, all layers on | Result | Budget |
 |---|---|---|
-| Frame, 18 views, day and night, 1600x900 | 2.6 to 6.5 ms | 10 ms |
-| Same by day at 2560x1440 | 5.0 to 10.7 ms | 16 ms |
-| Test flight: typical / slowest 1% / worst frame | 9.2 / 17.7 / 23 ms | 33 ms worst |
-| Same on a first visit, before the browser has kept any shaders | worst 45 ms, at most one frame over 33 ms | 50 ms |
-| Draw calls | 32 to 268 | 300 |
-| Triangles | 0.5 to 2.1 million | 3 million |
-| First view, published copy | 24.4 MB | 25 MB |
-| Everything in that view there, at 50 Mbit/s | 4.8 s | 5 s |
-| Whole region, published copy | 1.1 GB (1.5 GB unzipped) | - |
+| Frame, 18 views by day, 1600x900 | 4.4 to 10.0 ms | 10 ms |
+| Same at night | 4.7 to 10.5 ms (over only on Commercial Drive) | 10 ms |
+| Same by day at 2560x1440 | 7.1 to 14.8 ms | 16 ms |
+| Test flight: typical / slowest 1% / worst frame | 9.9 / 23 / 34 ms (one frame of three flights over 33) | 33 ms worst |
+| Same on a first visit, before the browser has kept any shaders | worst 32 ms | 50 ms |
+| Draw calls | 54 to 224 | 300 |
+| Triangles | 0.5 to 2.2 million | 3 million |
+| First view, published copy | 25.3 MB | 25 MB |
+| Something of everything in view / all of it, at 50 Mbit/s | 1.5 s / 5.0 s | 5 s |
+| Whole region, published copy | 1.8 GB (2.4 GB unzipped) | - |
 
-The first two rows keep the graphics chip busy without a pause; at the browser's own pace, where the chip slows its clock, the bench gives 6 to 8 ms. They were measured before the main streets were corrected; old and new viewer side by side on the new tiles differ by 0 to 0.5 ms.
+The state before the new towns and this one, flown and loaded in turns on the same quiet machine: typical frame 9.7 and 9.9 ms, first view 25.7 and 25.3 MB, complete after 4.9 and 5.0 s. Now and then a view takes 13 to 20 ms for a while, whichever it is, and is back at its usual figure in the next run. The machine is the likely cause (the time spent in the script goes up as well), but that is not proven; the table gives the figures that came back in repeated runs.
 
-**In it:** 223,595 buildings, 91 landmarks, 1.40 million trees, 272,000 parked cars, 273,000 pieces of street furniture, 9,600 km of streets, lanes, paths, trails and steps, about 149,000 furnished rooms behind doors and windows (122,000 in houses, the rest shops, cafés, restaurants, offices, lobbies), and fences, hedges and front gardens. Detail falls off with distance in every layer.
+**In it:** 303,000 buildings, 143 landmarks, 2.91 million trees, 391,000 parked cars, 395,000 pieces of street furniture, 14,000 km of streets, lanes, paths, trails and steps, 231,000 furnished rooms behind doors and windows, high-voltage lines, and fences, hedges and front gardens. Detail falls off with distance in every layer.
 
-**Main streets, brought up to date** (4th, Broadway, 12th, 16th, Kingsway, King Edward, 41st; Alma/Dunbar, Macdonald, Arbutus, Burrard, Fir, Granville, Oak, Main, Commercial, Renfrew, Rupert, and other busy shopping streets)
-- *Shops stand where they are.* Each shop now goes to the right side of the street and the right spot in the row, by house number and map position, everywhere in the region. Shops on the avenues that sat on the wrong side: 20% before, 1.1% now; on a side wall 23.5% before, 1.3% now; on the north-south streets 29.2% before, 1.9% now.
-- *Street photos.* 359 strips of Mapillary photos were read: 2,035 of 14,506 shops were placed, and their sign, door and wall colours set, from a photo (`pipeline/photos/`, how to read them in `READING.md`). By street: Kingsway 43%, Oak 43%, Broadway 30%, Rupert 25%, Main 23%, Burrard 19%, Granville 18%, Renfrew 15%, Arbutus 13%, 4th 12%, 16th 11%, Alma 8%, 12th 7%, Fir 6%, 41st 5%, King Edward 5%, Commercial 4%, Dunbar and Macdonald 0%. Mapillary has no usable photos for the rest; those shops stand by house number and OpenStreetMap.
-- *Newer buildings.* 2,320 sites built since the 2022 scan were found from permits and maps: 2,762 outlines added, 551 redrawn, 4,681 old ones taken away, 59 sites shown as under construction (`pipeline/buildings/renew.py`). A sample of 30: 29 confirmed. Pits the scan caught are levelled (`pits.py`).
-- *Rooms.* Nothing stands in front of the glass any more (18.7% of rooms before), shelves are stocked, and a corner shop shows the same room through both windows.
-- The first example, the south-west corner of 4th and Dunbar, was entered by hand: Banyen Books in one red building with its green sign.
+**New in December: three towns**
+- *Burnaby, New Westminster, West Vancouver* from the same 2022 laser scan and open records, 107 tiles: Metrotown, Brentwood, SFU, Deer Lake, Burnaby Mountain and its tank farms, Horseshoe Bay with its ferries, Cypress Mountain up to the summits, the SkyTrain stations, the Fraser and Burrard Inlet bridges. 52 landmarks were modelled for them.
+- *North Shore summits:* everything above 605 m was cut off flat before. It now has its real height.
+- *Street photos:* 59 more strips, on the busy shopping streets that have usable photos. 2,163 shops in the region now stand and look as a photo shows them, 373 more roughly so.
+- *Streets on hillsides* are even from kerb to kerb: places where the street's own edge rose or fell more than 30 cm went from 4,897 to 2,328 in the whole region.
+- *Homes no address list knows* (townhouse complexes, about 6,400) have front doors, invented ones without a number.
+
+**Main streets of Vancouver, brought up to date** (4th, Broadway, 12th, 16th, Kingsway, King Edward, 41st; Alma/Dunbar, Macdonald, Arbutus, Burrard, Fir, Granville, Oak, Main, Commercial, Renfrew, Rupert, and other busy shopping streets)
+- *Shops stand where they are:* the right side of the street and the right spot in the row, by house number and map position, everywhere in the region.
+- *Street photos* (`pipeline/photos/`, how to read them in `READING.md`). Share of shops placed from a photo: Kingsway 43%, Oak 43%, Broadway 30%, Rupert 25%, Main 23%, Burrard 19%, Granville 18%, Renfrew 15%, Arbutus 13%, 4th 12%, 16th 11%, Alma 8%, 12th 7%, Fir 6%, 41st 5%, King Edward 5%, Commercial 4%, Dunbar and Macdonald 0%. Mapillary has no usable photos for the rest; those shops stand by house number and OpenStreetMap.
+- *Newer buildings:* 2,320 sites built since the 2022 scan, from permits and maps (`pipeline/buildings/renew.py`). A sample of 30: 29 confirmed.
 
 **Real:** ground, building shapes and heights, trees, street layout, most lamps, hydrants and signals, shop and building names, from the 2022 laser scan and open records.
-**Invented where nothing is recorded:** windows, wall materials, all rooms, garden planting and most fences, many doors, some parked cars and poles, rooftop details, far roofs and crowns, night lights outside the region. Totem poles and public art are simple stand-ins.
-**Put right by hand or by rule, because the data was wrong:** Expo Boulevard under the BC Place terrace and six underpasses (`pipeline/common/levels.json`), river beds, streets that jumped at walls, trees and lamps on the carriageway, buildings the scan had filled with trees, cranes and stacked containers taken for trees, building pits of 2022.
+**Invented where nothing is recorded:** windows, wall materials, all rooms, garden planting and most fences, many doors, some parked cars and poles, 542 of the high-voltage supports, rooftop details, far roofs and crowns, night lights outside the region, the forest in 17 pieces of the closed Capilano watershed that the survey left out (their ground is real, from the coarser 30 m heights), the heights of a few new bridges and towers (the stal̕əw̓asəm bridge among them). Totem poles and public art are simple stand-ins.
+**Put right by hand or by rule, because the data was wrong:** Expo Boulevard under the BC Place terrace and the underpasses (`pipeline/common/levels.json`), river beds, streets that jumped at walls or ran up a bank, trees and lamps on the carriageway, buildings the scan had filled with trees, cranes and stacked containers taken for trees, building pits of 2022.
+**Kept though it is closed:** the Pattullo Bridge, shut to traffic since February 2026, still stands beside its successor.
 
-**Checks:** 11.9 of 9,600 km of mapped ways are not drawn (6.4 km of it footways). 0.07% of the street surface lies under the ground. Every layer has a check a tile; tiles that pass, of 159: buildings, bridges, balconies, lamps' light, wires 159; covers and rooftops 158; interiors 153; cars and trees 151 (the other 8 have no trees); shops 148; furniture 146; gardens 141; names 136 (mostly: few house numbers on record outside the city). What fails is small: a door off its wall, a fence end over a line, a file slightly too big.
+**Checks:** 21 of 14,000 km of mapped ways are not drawn (8.6 km of it footways; the longest pieces lie on bridges that are landmarks and bring their own deck). Every layer has a check a tile; tiles that pass, of 266: buildings, bridges, balconies, lamps' light 266; wires, pylons 265; cars, rooftops 264; covers 261; trees 258 (the other 8 have none); interiors 257; shops 249; names 246; gardens 243; furniture 240. What fails is small: a door 20 to 60 cm off its paving, a fence drawn twice, a garden file up to 16% over its size, too few doors in port and industrial land, no manhole records on Burnaby Mountain, and few lamps in West Vancouver, which is as it should be.
 
 **Known weak spots**
 - No aerial-photo colours: the photos need the MrSID decoder in `tools/mrsid/`, which is not installed. `pipeline/ortho/decode.py` is written but has never run.
-- Up to about 1,850 houses are drawn too small, about 78 small buildings are missing and about 26 tiles have a false small block, where scan and map disagree.
+- Up to about 1,850 houses are drawn too small, about 78 small buildings are missing and about 26 tiles have a false small block, where scan and map disagree (counted before the new towns).
+- West Vancouver: the District's own site refuses downloads by script, so none of its records are used. Street widths, hydrants and lamps there follow rules, and shops come from OpenStreetMap and Overture alone. A narrow lane can be drawn too wide, and its edge still tilts in places (1,419 spots over 30 cm).
 - Expo Boulevard: the terrace has no columns on its north side, and the ground under the viaduct beside it is lumpy. The walls inside the North Skeena underpass are uneven.
 - Long foot tunnels climb over the hill instead of going through it.
-- 72 places where lane paint crosses another carriageway; a jumble of crosswalks at Grant McConachie Way and Aviation Avenue; Diggins Crossing is missing 142 m; the Stanley Park Causeway has no railing.
+- 72 places where lane paint crosses another carriageway; a jumble of crosswalks at Grant McConachie Way and Aviation Avenue; the Stanley Park Causeway has no railing.
+- Power lines: one tower on the Burnaby line has arms too low, two masts are missing, and about 88 wooden high-voltage poles stand up to 5 m from the street pole that stands for the same one.
 - Seen from 1.5 to 3 km, mixed land is up to a third too dark; grass beyond 8 km too.
-- Shops without a photo can still be out of date, and stand only as well as house numbers and OpenStreetMap say: most of Dunbar, Macdonald, 41st and Commercial. Own recordings of those streets would fill the gap.
+- Shops without a photo can still be out of date, and stand only as well as house numbers and OpenStreetMap say. Own recordings of those streets would fill the gap.
 - About 1,900 newer laneway houses are left out, for want of an outline. New buildings with no floors on record have a guessed height. Curv, Brewery Creek and 1229/1277 Hornby could not be told from the records.
 - Oakridge Park: the new towers stand, but the mall roof park between them is bare ground.
 
-**Next, when wanted:** moving traffic and people; aerial-photo colours; Burnaby and the rest of Metro Vancouver, by the same scripts (`python -m pipeline.follow`).
+**Next:** Surrey and White Rock (192 tiles, about 37 GB of laser scan), once Matteo has looked at these three towns and says so; how to add a town is in `docs/CONTRACTS.md`. Three things to settle there first: ground patterns must count from the tile's corner, the mountains behind end at E 522000, and the far lamps' map is full. After that, when wanted: moving traffic and people; aerial-photo colours.
 
 ## What "1:1" will mean
 

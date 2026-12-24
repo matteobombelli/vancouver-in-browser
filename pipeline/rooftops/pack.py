@@ -6,6 +6,7 @@ from scipy.sparse.csgraph import connected_components
 from shapely.geometry.polygon import orient
 from pipeline.common.grid import WORK, LEAF, ORIGIN, parse, leaves, corner, world
 from pipeline.common import tiles, parts
+from pipeline.common.landmarks import roofs
 from pipeline.rooftops.scene import NAMES, REC, SCALE, R, box_samples, main_angle
 from pipeline.cars import decks
 C = .5                                    # cell of the unit search, in the building's own frame
@@ -232,8 +233,9 @@ def run(src):
         was = sum(q['bid'] == b for q in before); now = sum(q['bid'] == b for q in found)
         print(f'car park {b} at {sc.fp.geometry[b].centroid.x:.0f},{sc.fp.geometry[b].centroid.y:.0f}: cars {sum(c["bid"] == b for c in cars)}, measured units {was} -> {now}')
     made = filler(sc, found, parks); lap(f'{len(made)} invented')
+    if own := roofs(src): own = shapely.union_all(own); found, made = ([q for q in L if not own.contains(shapely.Point(q['x'], q['y']))] for L in (found, made))
     rims = parapets(sc); lap('rims')
-    e0, n0 = parse(src); OFFSET = [e0-ORIGIN[0]-100, -20, -(n0-ORIGIN[1])-1600]
+    e0, n0 = parse(src); tall = [q['z'] for q in found+made]; OFFSET = [e0-ORIGIN[0]-100, -20 if max(tall, default=0) < 300 else int(min(tall))-5, -(n0-ORIGIN[1])-1600]      # 16 bits of 5 mm: 327 m
     leaf = lambda x, y: f'{e0+int(np.clip((x-e0)//LEAF, 0, 2))*LEAF}_{n0+int(np.clip((y-n0)//LEAF, 0, 2))*LEAF}'
     held = pd.Series([leaf(q['x'], q['y']) for q in found+made]+[leaf(*r[0].mean(0)) for r in rims]).value_counts()
     into = {n: next((m for m in (f'{parse(n)[0]}_{parse(n)[1]-LEAF}', f'{parse(n)[0]-LEAF}_{parse(n)[1]}') if held.get(m, 0) >= 100), n) for n, c in held.items() if c < 100}   # a near-empty leaf is not worth a draw call
@@ -244,22 +246,24 @@ def run(src):
     print(f'parapet metres: measured height {length[True]:.0f}, default 0.5 m {length[False]:.0f}')
     # records, 14 bytes: world x, y, z (u16: see SCALE), w d h (decimetres), angle (256ths), kind (+128 = measured), r g b
     U = found+made; rec = np.zeros(len(U), REC); rng = np.random.default_rng(7); pick = rng.choice(len(GREYS), len(U), p=[.3, .2, .17, .15, .12, .06])
-    for r, q, g in zip(rec, U, pick):
-        r['p'] = np.floor((np.array(world(q['x'], q['y'], q['z']))-OFFSET)*SCALE+[.5, 0, .5]); r['s'] = np.clip(np.floor(np.array([q['w'], q['d'], q['h']])*10+[0, 0, .5]), 1, 255)
+    where = np.array([home(q['x'], q['y']) for q in U]); OFF = np.tile(np.array(OFFSET, float), (len(U), 1))
+    if len(U) and max(tall)-OFFSET[1] >= 327:      # from the shore up a mountain: each leaf counts from its own lowest roof
+        for n in set(where): z = np.array(tall)[where == n]; OFF[where == n, 1] = int(z.min())-5; assert np.ptp(z) < 320, 'roofs too far apart in height'
+    for r, q, g, o in zip(rec, U, pick, OFF):
+        r['p'] = np.floor((np.array(world(q['x'], q['y'], q['z']))-o)*SCALE+[.5, 0, .5]); r['s'] = np.clip(np.floor(np.array([q['w'], q['d'], q['h']])*10+[0, 0, .5]), 1, 255)
         r['a'] = round((q['a'] % (2*np.pi))/(2*np.pi)*256) % 256; r['k'] = NAMES.index(q['kind'])+128*q['real']
         r['c'] = (wall_colour(sc, q['bid'])*1.05+8).clip(0, 255) if q['kind'] == 'hut' else (GREYS[2] if q['kind'] == 'mast' else (118, 116, 110) if q['kind'] == 'drain' else GREYS[g])
-    where = np.array([home(q['x'], q['y']) for q in U])
     def write(tmp):
         kids, lo, hi = [], [], []
         for n in leaves(src):
             mine = rec[where == n] if len(U) else rec
             if not Q[n] and not len(mine): continue
-            m = mesh(Q[n], n); o = np.array(corner(n)); P = m['POSITION']+o; wide = 1+(n in into.values())      # it may also hold its neighbour's
-            tiles.glb(tmp/'0'/f'{n}.glb', [m], n, extras={'units': base64.b64encode(mine.tobytes()).decode(), 'offset': OFFSET})
-            top = max(P[:, 1].max()+8, mine['p'][:, 1].max(initial=0)/SCALE[1]+OFFSET[1]+8)
+            off = OFF[where == n][0].tolist() if len(mine) else OFFSET; m = mesh(Q[n], n); o = np.array(corner(n)); P = m['POSITION']+o; wide = 1+(n in into.values())      # it may also hold its neighbour's
+            tiles.glb(tmp/'0'/f'{n}.glb', [m], n, extras={'units': base64.b64encode(mine.tobytes()).decode(), 'offset': off})
+            top = max(P[:, 1].max()+8, mine['p'][:, 1].max(initial=0)/SCALE[1]+off[1]+8)
             a, b = np.array([o[0], 0, o[2]-LEAF*wide]), np.array([o[0]+LEAF*wide, top, o[2]]); lo.append(a); hi.append(b); kids.append(tiles.within(tiles.node(a, b, 0, f'0/{n}.glb'), 1300))      # rooftops.ts hides them there
         return tiles.node(np.min(lo, 0), np.max(hi, 0), 1000, None, kids, 'ADD') if kids else None
-    size = tiles.publish('rooftops', src, write); (WORK/'S5').mkdir(exist_ok=True); np.savez(WORK/'S5'/f'{src}.npz', rec=rec, offset=OFFSET); lights = warning_lights(sc)
+    size = tiles.publish('rooftops', src, write); (WORK/'S5').mkdir(exist_ok=True); np.savez(WORK/'S5'/f'{src}.npz', rec=rec, offset=OFF); lights = warning_lights(sc)
     parts.publish('rooftops', src, None, {'stride': REC.itemsize, 'kinds': NAMES, 'scale': SCALE}, {'lights': lights})
     for k in (True, False):
         v, c = np.unique([q['kind'] for q in U if q['real'] == k], return_counts=True); print('measured' if k else 'invented', dict(zip(v.tolist(), c.tolist())))

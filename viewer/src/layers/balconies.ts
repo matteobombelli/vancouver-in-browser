@@ -103,7 +103,7 @@ const make: LayerFactory = async ctx => {
     const lists = new Map<string, { m: number[]; rail: number[]; col: number[]; tm: number[]; tc: number[]; box: Box3 }>()
     for (let o = 0; o < d.byteLength; o += stride) {
       const u8 = (k: string) => d.getUint8(o + off[k]), u16 = (k: string) => d.getUint16(o + off[k], true)
-      const x = tile.x + d.getInt32(o + off.x, true) / 100, y = -10 + u16('y') / 100, z = tile.z + d.getInt32(o + off.z, true) / 100
+      const x = tile.x + d.getInt32(o + off.x, true) / 100, y = -10 + tile.up + u16('y') / 100, z = tile.z + d.getInt32(o + off.z, true) / 100
       const yaw = u16('yaw') / 65536 * Math.PI * 2, pitch = u16('pitch') / 1000, width = u16('width') / 100, depth = u8('depth') / 50
       const rail = u8('rail'), flags = u8('flags'), seed = u8('seed'), shade = u8('shade')
       const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`

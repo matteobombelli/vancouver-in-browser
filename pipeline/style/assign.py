@@ -40,6 +40,7 @@ def osm(b):
     t[cols] = t[cols].astype(object).fillna(parts.reindex(key).astype(object))
     return t.set_index(b.index)
 
+ZONES = dict(R1='RS', C1='C-', C2='C-', I1='I-', I1A='I-') | {z: 'RM' for z in ('R2', 'R2R', 'R3', 'R3R', 'R4', 'R4R', 'R5')}
 def parcels(b):
     """year_built, tax rows and zoning of the parcel covering most of each footprint."""
     p = vec('city_parcels_info').reset_index(drop=True); g = b.geometry.values
@@ -49,7 +50,10 @@ def parcels(b):
     m = m[m.a > 0].assign(a=lambda t: t.a.round())                   # stacked strata parcels share a shape
     m = m[m.a >= m.groupby('i').a.transform('max')]
     t = m.groupby('i').agg(year=('year', 'median'), rows=('rows', 'sum'), zone=('zone', 'first'))
-    return t.reindex(range(len(b))).set_index(b.index)
+    t = t.reindex(range(len(b))); t['drawn'] = np.nan
+    for col, f in (('drawn', 'by_buildings'), ('zone', 'by_zoning')):          # Burnaby: the few years it knows, and its zones in the City's words
+        q = vec(f); v = q.built.astype(float) if col == 'drawn' else q.kind.map(ZONES); i, j = q.sindex.query(shapely.point_on_surface(g), predicate='within'); v = pd.Series(v.to_numpy()[j], i).groupby(level=0).first(); t[col] = t[col].fillna(v)
+    return t.set_index(b.index)
 
 def heritage(b):
     h = vec('city_heritage_sites'); h = h[h.category == 'Buildings']
@@ -167,7 +171,7 @@ def main(src):
     d[['cls', 'sub', 'zone']] = d[['cls', 'sub', 'zone']].astype(object).where(d[['cls', 'sub', 'zone']].notna(), None)
     late = b.method.eq('post2022').values if 'method' in b else np.zeros(len(b), bool); d['year'] = d.year.where(~late | (d.year >= 2021), 2024.)      # newer than the scan: the roll's year is that of the house before
     house = (d.h < 14) & (d.area < 330) & (d.cls.isin(['house', 'detached', 'semidetached_house', 'bungalow']) | d.cls.isna() & d.zone.map(lambda z: z is None or str(z).startswith('R')))
-    d['y'] = d.year.fillna(pd.Series(np.where(d.h > 60, 1995, np.where(house, guess_years(b, d.year.to_numpy(float), house.to_numpy()), 1972)), d.index))     # no year: guess
+    guess = pd.Series(np.where(d.h > 60, 1995, np.where(house, guess_years(b, d.year.to_numpy(float), house.to_numpy()), 1972)), d.index); d['year'] = d.year.fillna(par.drawn); d['y'] = d.year.fillna(guess)     # no year: guess
     known = {}; SEEN = seen.table('walls')
     for key, v in KNOWN.items():
         hit = d.name == key if isinstance(key, str) else b.geometry.intersects(shapely.Point(key))

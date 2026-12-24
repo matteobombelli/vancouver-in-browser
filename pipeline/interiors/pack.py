@@ -213,7 +213,7 @@ def run(src):
             c = cs[0]; c['l'], c['r'] = min(c['l'], c['q']-2.4), max(c['r'], c['q']+2.4)
     todo.sort(key=lambda t: (t[0]['rank'], t[0]['seed']))
 
-    sides = {}; [sides.setdefault(r['bid'], []).append(r) for r in runs]; second = []; near = shapely.STRtree([g for g in poly.values()])
+    sides = {}; [sides.setdefault(r['bid'], []).append(r) for r in runs]; second, floors = [], []; near = shapely.STRtree([g for g in poly.values()])
     for _, k, q, _, w, *_ in F['doors']: runs[k].setdefault('leaf', []).append((q-w/2-.1, q+w/2+.1))
     out, blob, why, left, front = [], [], {}, [], {}; cx, cy, cz = parts.corner(src); area, wait = {}, {}
     for t in todo: wait.setdefault(t[1]['bid'], []).append(t)
@@ -258,7 +258,7 @@ def run(src):
         name = c['name'].encode()[:60].decode(errors='ignore').encode(); put['name'] = len(name); blob.append(name)
         for key, v in put.items():
             info = np.iinfo(REC[key]); rec[key] = int(np.clip(round(float(v)), info.min, info.max))
-        out.append(rec); front.setdefault(id(r), []).append((l, rr, len(out)-1, w if len(ks) else None))
+        out.append(rec); floors.append(floor); front.setdefault(id(r), []).append((l, rr, len(out)-1, w if len(ks) else None))
     for row in front.values():                         # a room ends in the middle of a painted window: a pier as wide as what would stay painted between two shops
         row.sort(key=lambda t: t[0])
         for i, (l, rr, k, w) in enumerate(row):
@@ -272,9 +272,9 @@ def run(src):
                 if clear and within < .85 and within+s < .9 and q['n'] > 1 and (q['px']/100+q['lo']/250*q['pitch']/100 < .02 if side < 0 else q['px']/100+(q['n']-1+q['hi']/250)*q['pitch']/100 > rr-l-.02):   # a mere slit of glass inside: the pier takes that too
                     q['n'] -= 1
                     if side < 0: q['px'] += q['pitch']; q['y0'] += q['s0']; q['y1'] += q['s1']
-    rec = np.array(out, REC) if out else np.zeros(0, REC); names_ = b''.join(blob)
+    up = parts.up(floors); rec = np.array(out, REC) if out else np.zeros(0, REC); rec['y'] = np.round((np.array(floors)-up+10)*100) if out else 0; names_ = b''.join(blob)
     head = dict(stride=REC.itemsize, fields=[[k, REC[k].str, REC.fields[k][1]] for k in REC.names], pad=PAD, kinds=KINDS, corner=[[k, CORNER[k].str, CORNER.fields[k][1]] for k in CORNER.names]+[['', '', CORNER.itemsize]])
-    size = parts.publish('interiors', src, rec.tobytes()+names_+np.array(second, CORNER).tobytes() if len(rec) else b'', head, dict(n=len(rec), corners=len(second)))
+    size = parts.publish('interiors', src, rec.tobytes()+names_+np.array(second, CORNER).tobytes() if len(rec) else b'', head, dict(n=len(rec), corners=len(second), **parts.raised(up)))
     (WORK/'I1').mkdir(exist_ok=True); pd.DataFrame(left, columns='rank name kind why wide wall door x y'.split()).to_parquet(WORK/'I1'/f'{src}_left.parquet') # fronts that stay painted, for check.py
     count = pd.Series([KINDS[k] for k in rec['kind']]).value_counts().to_dict() if len(rec) else {}
     print(f'{src}: {len(rec)} rooms of {len(todo)} fronts, {size//1024} KB ({REC.itemsize} bytes each + names), {(rec["dkind"] > 0).sum()} with a door, {(rec["n"] > 0).sum()} with glass, {len(second)} of them on two streets, {why}, {lost} spare doors, {time.time()-T:.1f} s\n  {count}')

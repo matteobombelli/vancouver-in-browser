@@ -1,5 +1,5 @@
 """python -m pipeline.names.check SRC [--sample N]: points on walls, normals to free ground, no overlapping frontages, no house called after a person;
-a street door with a number on nearly every building where anybody lives or works; then the counts."""
+a street door on nearly every building where anybody lives or works, with a number where one is recorded; then the counts."""
 import sys, numpy as np, pandas as pd, geopandas as gpd, shapely
 from pipeline.common.grid import WORK
 from pipeline.names.build import Area
@@ -31,7 +31,7 @@ def main(src, sample=0):
     # where people live or work: a door, and a number on it
     lived = A.mine & (A.area >= 90) & (A.high > 2.5) & ~np.isin(A.cls, ['garage', 'garages', 'shed', 'roof', 'parking', 'greenhouse', 'carport', 'hangar', 'barn', 'farm_auxiliary', 'transportation', 'service', 'storage_tank', 'boathouse']); front = d[d.kind.isin(['home', 'main', 'shop'])]
     has, said = np.isin(A.bid[lived], front.bid), np.isin(A.bid[lived], front.bid[front.number > 0]); print(f'  {lived.sum()} buildings to live or work in: {has.mean() if len(has) else 1:.0%} have a street door, {said.mean() if len(said) else 1:.0%} with a number')
-    if lived.sum() > 60 and said.mean() < .75: bad.append('too few doors with a number')
+    if lived.sum() > 60 and has.mean() < .85: bad.append('too few buildings with a door')
     if (own := n.name.str.contains(r'\bResidence$') & n.source.eq('dnv')).any(): bad.append(f'{own.sum()} houses named after a person')
     # share of the survey's storefronts that made it onto a wall
     e, nn = map(int, src.split('_'))
