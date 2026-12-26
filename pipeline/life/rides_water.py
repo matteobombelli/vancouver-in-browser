@@ -4,6 +4,7 @@ import numpy as np, geopandas as gpd, shapely
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 from pipeline.common.grid import WORK
 from pipeline.life.rides_cast import lines_of
+from pipeline.life.rides_folk import cards
 from pipeline.life.rides_move import Timed, go
 from pipeline.life.rides_sea import Sea, even, soft
 LEVEL, WIND = .29, 295.                            # the drawn sea; where the wind comes from (degrees)
@@ -39,21 +40,26 @@ def shuttle(sea, name, kind, stops, T, boats, wait=40., top=3.1, apart=5., berth
     elif T-k[-1, 0] < 12: k = run(v+.1, wait)
     k = np.r_[k, [[T, L, 0.]]]
     return Boat(name, [(kind, 0.)], [(c, 1, k)], T, **o), boats
+def seabus(sea):
+    """The boats lie in the slips of the two terminals (`berths` in their cards: e, n, heading out, side of the platform where one waits). After they arrive the doors of one side open and everybody gets off, then those of the other."""
+    berth = {k: c['berths'] for k, c in cards('berths')}; out = []; busy = ('seabus', 'seabus 15', 'seabus 10'); starts = ([FIRST], [FIRST+900], [FIRST+600, FIRST+1200])
+    for i in range(3):
+        (*a, h, on), (*b, g, on_) = berth['seabus-terminal'][min(i, 1)], berth['lonsdale-quay'][min(i, 1)]; a, b, u, v = np.array(a), np.array(b), turn(h, 1), turn(g, 1)
+        mid = even(sea.way([a+u*180, b+v*200], 50, shy=150.), 90.)[0][1:-1]; way = lambda side: soft(np.r_[[a, a+u*70, a+u*160], beside(mid, side*np.sin(np.linspace(0, np.pi, len(mid)))**.5), [b+v*180, b+v*70, b]], 40., 4.)
+        up, down = Course(way(38.)), Course(way(-38.)[::-1]); o = dict(a=.12, side=.35, long=0); across = lambda c: min((go(c.p, c.d, 0, c.d[-1], top=v, **o) for v in np.arange(4.4, 7., .05)), key=lambda k: abs(k[-1, 0]-CROSS))
+        boat = Boat('SeaBus', [('seabus', 0.)], fill([(up, 1, across(up)), (down, 1, across(down))], 1800., 2), 1800., busy[i], paint=i)      # half an hour there and back: every boat rests 3 minutes at either dock; one sails every half hour, two every 15 minutes, three every 10 (SAIL)
+        for (_, _, k), side in zip(boat.legs, (on_, on)): t0, t1 = k[-2:, 0]; boat.doors += [(t0+5, t0+64, side), (t0+68, t1-9, -side)]          # it comes in bow first: what is right on the way out is left now
+        out.append((boat, starts[i]))
+    return out
 def ferries(sea):
-    out = []; st = gpd.read_parquet(WORK/'vec/osm_route_stops.parquet').set_index('id'); r = gpd.read_parquet(WORK/'vec/osm_routes.parquet'); docks = lambda i: [(st.geometry[s].x, st.geometry[s].y) for s in r.stops[i] if s in st.index]
-    # SeaBus: bow in the mouth of the slot at Waterfront and at Lonsdale Quay, which are drawn too narrow (7.5 m) for a hull of 12.5 m
-    a, b = np.array([492082.2, 5459393.6]), np.array([493877.5, 5461864.6]); u, v = turn(61.5, 1), turn(213.5, 1)
-    mid = even(sea.way([a+u*170, b+v*190], 50, shy=150.), 90.)[0][1:-1]; way = lambda side: soft(np.r_[[a, a+u*60, a+u*150], beside(mid, side*np.sin(np.linspace(0, np.pi, len(mid)))**.5), [b+v*170, b+v*60, b]], 40., 4.)
-    up, down = Course(way(38.)), Course(way(-38.)[::-1]); o = dict(a=.12, side=.35, long=0)
-    across = lambda c: min((go(c.p, c.d, 0, c.d[-1], top=v, **o) for v in np.arange(4.4, 7., .05)), key=lambda k: abs(k[-1, 0]-CROSS)); legs = fill([(up, 1, across(up)), (down, 1, across(down))], 1800., 2)      # half an hour there and back: every boat rests 3 minutes at either dock; one sails every half hour, two every 15 minutes, three every 10 (SAIL)
-    for i, (busy, at) in enumerate((('seabus', [FIRST]), ('seabus 15', [FIRST+900]), ('seabus 10', [FIRST+600, FIRST+1200]))): out.append((Boat('SeaBus', [('seabus', 0.)], legs, 1800., busy, paint=i), at))
+    out = seabus(sea); st = gpd.read_parquet(WORK/'vec/osm_route_stops.parquet').set_index('id'); r = gpd.read_parquet(WORK/'vec/osm_routes.parquet'); docks = lambda i: [(st.geometry[s].x, st.geometry[s].y) for s in r.stops[i] if s in st.index]
     # the Bowen Island ferry, from the third berth at Horseshoe Bay, which is drawn empty
     q = np.array([[480248., 5469323.], [480247., 5469420.], [480250., 5469560.], [480262., 5469760.], [480150., 5470060.], [479860., 5470240.], [479450., 5470300.], [478600., 5470250.], [477400., 5470260.], [476700., 5470330.]]); c = Course(soft(q, 60., 6.)); k = dict(top=7.2, a=.08, side=.12)
     out.append((Boat('Bowen Island ferry', [('bowen', 0.)], fill([(c, 1, go(c.p, c.d, 0, c.d[-1], **k)), (c, -1, go(c.p, c.d, c.d[-1], 0, **k))], 3600., 2), 3600., 'bus', .2), [0.]))
-    # the big ferry of the western berth: only once no ship stands there any more (landmarks/horseshoe-bay-terminal draws one)
-    berth = np.array([480341.2, 5469384.6])
-    if sea.room(berth+np.array([turn(11.32, q) for q in range(-60, 61, 5)])).min() > 12:
-        q = np.r_[[berth, berth+turn(11.32, 130), berth+turn(8, 330)], np.array([[480200., 5470040.], [479900., 5470160.], [479300., 5470120.], [478650., 5469830.], [477200., 5468300.], [474500., 5465600.], [471500., 5464300.]])]; c = Course(soft(q, 90., 8.)); k = dict(top=10.3, a=.06, side=.1); out.append((Boat('Nanaimo ferry', [('ship', 0.)], fill([(c, -1, go(c.p, c.d, c.d[-1], 0, **k)), (c, 1, go(c.p, c.d, 0, c.d[-1], **k))], 3600., 1), 3600., 'bus', .2), [900.]))
+    # the big ferry of the western berth, if its hull (shapes.ts: ferry) fits between what is drawn there, looked at in cells of 1 m. It lies 6 m out from the ramp: further in, its end would stand in the wing walls
+    berth = np.array([480341.2, 5469384.6])+turn(11.32, 6)+turn(101.32, 1.5); L, B = SIZE['ship']; q = np.arange(-L/2+2, L/2-1, 2.5); hull = B/2*(1-(1-np.minimum((1-np.abs(q)*2/L)/.55, 1))**2.2); gap = (Sea((*(berth-250), *(berth+250)), 1).room(berth+np.array([turn(11.8, x) for x in q]))-hull).min(); print(f'  Nanaimo ferry: {gap:.1f} m of room beside its hull in the berth')
+    if gap > .2:
+        q = np.r_[[berth, berth+turn(11.8, 130), berth+turn(8, 330)], np.array([[480200., 5470040.], [479900., 5470160.], [479300., 5470120.], [478650., 5469830.], [477200., 5468300.], [474500., 5465600.], [471500., 5464300.]])]; c = Course(soft(q, 90., 8.)); k = dict(top=10.3, a=.06, side=.1); out.append((Boat('Nanaimo ferry', [('ship', 0.)], fill([(c, -1, go(c.p, c.d, c.d[-1], 0, **k)), (c, 1, go(c.p, c.d, 0, c.d[-1], **k))], 3600., 1), 3600., 'bus', .2), [900.]))
     for i, name, kind, T, n in ((208, 'False Creek ferry to Science World', 'taxi', 3600, 3), (212, 'False Creek ferry to the Maritime Museum', 'taxi', 1200, 1), (214, 'False Creek ferry across to the Aquatic Centre', 'taxi', 600, 1), (210, 'Aquabus', 'aqua', 3600, 3), (273, 'Q to Q ferry', 'quay', 1200, 1)):
         b, n = shuttle(sea, name, kind, docks(i), T, n, top=5.5 if kind == 'quay' else 3.4, apart={208: 5., 212: 9., 214: 5., 210: 14., 273: 5.}[i], berth={212: 13., 214: -13., 210: 14.}.get(i, 0.), busy='leisure', least=.25, paint=len(out)); out.append((b, [T*j/n for j in range(n)]))
     return out

@@ -32,14 +32,15 @@ def courses():
     return {k: Track(c, D, H, dug, .1 if k[0] in 'cem' else .04, wrong=WRONG) for k, c in L.items()}, D
 def platforms(T, D):
     """{line: [(name, metres where the middle of the platform is, side with the doors: 1 right, -1 left)]}, as the platforms are drawn."""
-    st = gpd.read_parquet(WORK/'vec/osm_route_stops.parquet').set_index('id'); o = gpd.read_parquet(WORK/'vec/osm_routes.parquet'); keep = D.of('landmarks', 'bridges'); out = {}
+    st = gpd.read_parquet(WORK/'vec/osm_route_stops.parquet').set_index('id'); o = gpd.read_parquet(WORK/'vec/osm_routes.parquet'); keep = D.of('landmarks', 'bridges'); out = {}; rails = shapely.MultiLineString([T[k].p for k in STILL]); shapely.prepare(rails)
     for k, i in {**STILL, 'w': 140}.items():
         c = T[k]; L = shapely.LineString(c.p); out[k] = []
         for j in o.stops[i]:
             if j not in st.index or L.distance(g := st.geometry[j]) > 8: continue
-            s = L.project(g); u = np.arange(max(s-70, 1), min(s+70, c.d[-1]-1), 1.); at = lambda u: np.c_[np.interp(u, c.d, c.p[:, 0]), np.interp(u, c.d, c.p[:, 1])]; t = at(u+.5)-at(u-.5); t /= np.hypot(*t.T)[:, None]; y = np.interp(u, c.d, c.y); best = (24, s, 0)
+            s = min(L.project(g), c.d[-1]-92) if k == 'w' else L.project(g)          # the West Coast Express is 177 m long, and its last stop is mapped where the track ends
+            u = np.arange(max(s-70, 1), min(s+70, c.d[-1]-1), 1.); at = lambda u: np.c_[np.interp(u, c.d, c.p[:, 0]), np.interp(u, c.d, c.p[:, 1])]; t = at(u+.5)-at(u-.5); t /= np.hypot(*t.T)[:, None]; y = np.interp(u, c.d, c.y); best = (24, s, 0)
             for side in (-1, 1):
-                x = world(at(u)+np.c_[t[:, 1], -t[:, 0]]*side*2.6); q, f, h = D.pairs(x[:, 0], x[:, 1]); w = keep[f] & (abs(h-y[q]-.82) < .32); v = np.unique(q[w])
+                x = world(at(u)+np.c_[t[:, 1], -t[:, 0]]*side*2.6); q, f, h = D.pairs(x[:, 0], x[:, 1]); walk = shapely.dwithin(rails, shapely.points(at(u)+np.c_[t[:, 1], -t[:, 0]]*side*4.9), 1); w = keep[f] & (abs(h-y[q]-.82) < .32) & ~walk[q]; v = np.unique(q[w])          # no platform: the raised walk between two tracks
                 if len(v) < 25: continue
                 b = max(np.split(v, np.flatnonzero(np.diff(v) > 6)+1), key=len)
                 if len(b) > best[0] and abs(u[b].mean()-s) < 45: best = (len(b), u[b].mean(), side)
@@ -107,6 +108,11 @@ def skytrain(T, P, say=print):
     E, M, C = 85., 68., 41.; way_('kg', 'eb', spot('eb', 'Granville')+230, T['eb'].d[-1]+E/2, 720, E, v0=12., v1=15.); way_('ki', 'ea', -E/2, spot('ea', 'Granville')-230, 720, E, v0=15., v1=12.)          # in the tunnel west of Stadium nobody sees them
     errand('pw', 'ed', spot('ed', 'Granville')+230, here(T['ed'], (505167, 5455739))+E/2+12, 'ec', spot('ec', 'Granville')-230, 720, E, 'Production Way-University')
     errand('bd', 'ed', spot('ed', 'Granville')+230, here(T['ed'], T['bd'].p[0])-1, 'bd', spot('bd', 'Granville')-230, 720, E, 'Braid')
+    # Waterfront: every train of the timetable comes out of the tunnel, on the two sides of the platform in turn, and goes back into it; that it is not the one seen at Stadium shows nowhere. Which side a train takes is invented
+    go_ = sorted((q, k, i) for k, i in (('kg', Plan(T['eb'])), ('pw', Plan(T['ed'], 'Production Way-University')), ('bd', Plan(T['ed'], 'Braid'))) for q in i.phase(720)) if any(n == 'Waterfront' and v for n, _, v in P['ea']) else []
+    for j, (c, x) in enumerate((('ea', -250), ('eb', 250))):
+        mine = go_[j::2]; s, side = next((s, v) for n, s, v in P[c] if n == 'Waterfront'); wait = float(np.clip(min((b[0]-a[0]-1) % 720+1 for a, b in zip(mine, mine[1:]+mine[:1]))-80, 25, 100)) if mine else 0.
+        for k in sorted({k for _, k, _ in mine}): q, p = [q for q, n, _ in mine if n == k], next(i for _, n, i in mine if n == k); t = Trip(E); t.leg(T[c], s+x, s, wait=wait, sign='Waterfront', v0=10.); t.doors.append((t.T-wait+2, t.T-3, side if x < 0 else -side)); off = t.T; t.leg(T[c], s, s+x, sign=p.to, v1=10.); out.append((k+'ab'[j], t, 720, [(v-off) % 720 for v in q], p.hour*len(q)/len(p.phase(720)))); say(f'    {k+"ab"[j]}: {len(q)} trains to {p.to} wait {wait:.0f} s at Waterfront')
     errand('mi', 'ma', -M/2, here(T['ma'], (494166, 5457031))+M/2+10, 'mb', T['mb'].d[-1]+M/2, 180, M, v0=15., v1=15.)
     for n, a, b in (('yv', 'ca', 'cb'), ('br', 'cd', 'cc')): errand(n, a, P[a][0][1]+150, P[a][-1][1], b, P[b][-1][1]-150, 360, C)
     return out
@@ -125,5 +131,5 @@ def freight(T, P, long):
     L = long['f1b']; t = Trip(L); s = max(m, b-L/2-30); t.leg(c, c.d[-1]+L/2, s, wait=60., v0=8., **slow); t.leg(c, s, c.d[-1]+L/2, v1=8., **slow); out['f1b'] = t
     for n in ('f2', 'f3'): c = T[n]; L = long[n]; t = Trip(L); t.leg(c, -L/2, c.d[-1]-L/2-25, wait=180., v0=8., **slow); t.leg(c, c.d[-1]-L/2-25, -L/2, v1=8., **slow); out[n] = t
     c = T['f4']; f = shapely.LineString(T['f1'].p); near = shapely.distance(shapely.points(c.p), f) < 8; x = c.d[np.flatnonzero(near)[0]]; L = long['f4']; t = Trip(L); t.leg(c, L/2+20, x-L/2-60, wait=150., **slow); t.leg(c, x-L/2-60, L/2+20, wait=300., **slow); out['f4'] = t
-    c = T['w']; L = long['w']; t = Trip(L); s = P['w'][-1][1]; t.leg(c, -L/2, s, [(q, 40., v or 1) for _, q, v in P['w'][:-1] if q > 100], 240., v0=15., top=19., a=.5, sign='Waterfront'); t.doors.append((t.T-236, t.T-6, P['w'][-1][2] or 1)); t.leg(c, s, -L/2, v1=15., top=19., a=.5, sign='Mission'); out['w'] = t
+    c = T['w']; L = long['w']; t = Trip(L); s = min(P['w'][-1][1], c.d[-1]-L/2-1); t.leg(c, -L/2, s, [(q, 40., v or 1) for _, q, v in P['w'][:-1] if q > 100], 240., v0=15., top=19., a=.5, sign='Waterfront'); t.doors.append((t.T-236, t.T-6, P['w'][-1][2] or 1)); t.leg(c, s, -L/2, v1=15., top=19., a=.5, sign='Mission'); out['w'] = t
     return out

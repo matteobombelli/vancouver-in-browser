@@ -1,14 +1,15 @@
-"""Proves tiles/rides as it is on disk, read as the viewer reads it: python -m pipeline.life.rides_check 
-1 wheels on the drawn rails (within 5 cm)  2 room for cars and hulls beside buildings, landmarks, bridges, piers, trees  3 no two trains or boats touch at any second of the hour, nor does anything jump when the hour wraps  4 room between all that flies"""
-import json, sys, time, warnings, numpy as np, shapely
+"""Proves tiles/rides as it is on disk, read as the viewer reads it: python -m pipeline.life.rides_check          only part 5, 2 to 4 minutes for each hour of the day: python -m pipeline.life.rides_check boarding [hour,hour]
+1 wheels on the drawn rails (within 5 cm)  2 room for cars and hulls beside buildings, landmarks, bridges, piers, trees  3 no two trains or boats touch at any second of the hour, nor does anything jump when the hour wraps  4 room between all that flies  5 who gets on and off: never closer than 40 cm to each other, through a door only while it is open, never past the edge, feet on the drawn floor and nothing standing in the way (rides_board.mjs runs the page's own code)"""
+import json, subprocess, sys, tempfile, time, warnings, numpy as np, shapely
 from pipeline.common import parts
-from pipeline.common.grid import ORIGIN, OUT, SRC, parse
+from pipeline.common.grid import ORIGIN, OUT, ROOT, SRC, parse
 from pipeline.life import table
 from pipeline.life.rides_cast import Drawn, Rails, world
 from pipeline.life.rides_clash import WIDE
 from pipeline.life.rides_move import hermite
 from pipeline.life.rides_sea import Sea
 from pipeline.life.rides_track import region
+from pipeline.life.rides_ways import Floor
 METRO, TRAIN = ('v_', 'iii_', 'i_', 'can_'), ('wce', 'loco', 'well', 'hopper', 'tank', 'box', 'lumber')
 class C: pass
 def load():
@@ -87,6 +88,23 @@ def aloft(runs, f, note, say=print):
         for b, q in P[:i]:
             d = p-q; h = np.hypot(d[:, 0], d[:, 1]); k = np.where(np.maximum(p[:, 2], q[:, 2]) > 12, np.maximum(h/600, np.abs(d[:, 2])/150), h/40); k = np.where(np.isfinite(k), k, 9e9); j = int(k.argmin()); near = min(near, (float(k[j]), f'{a} and {b} at {T[j]:.0f} s: {h[j]:.0f} m aside, {abs(d[j, 2]):.0f} m in height'))
     say(f'    in the air: the least room is {near[0]:.2f} of what it should be, {near[1]}; {off:.0f} m from a ship at anchor when low'); return near[0] < .9 or off < 150
+def boarding(say=print, hours='8,13,23'):
+    """Every opening of doors in these hours; the floor under everybody's way, station by station."""
+    t0 = time.time(); f = table.read('rides', 'all'); E = f['edge'][:, :3]/100
+    with tempfile.NamedTemporaryFile(suffix='.f32') as tmp:
+        r = subprocess.run(['node', str(ROOT/'pipeline/life/rides_board.mjs'), tmp.name, hours], capture_output=True, text=True); assert not r.returncode, r.stderr; *lines, last = r.stdout.strip().splitlines(); [say(x) for x in lines]; b = json.loads(last); P = np.fromfile(tmp.name, 'f4').reshape(-1, 4)
+    off = wall = n = 0; worst = []
+    for a in {tuple(np.round(e/150).astype(int)) for e in E[:, [0, 2]]}:          # places 150 m wide, one after the other
+        m = (np.round(E[:, [0, 2]]/150).astype(int) == a).all(1)[P[:, 0].astype(int)]; q = P[m]
+        if not len(q): continue
+        k = np.unique(np.round(q[:, 1:]/.2).astype(int), axis=0, return_index=True)[1]; q = q[k]; e, y, no = q[:, 1]+ORIGIN[0], q[:, 2], ORIGIN[1]-q[:, 3]; area = shapely.box(e.min()-2, no.min()-2, e.max()+2, no.max()+2); F = Floor(Drawn(area, ['landmarks', 'bridges', 'streets', 'terrain', 'buildings']), area, y.min()-2, y.max()+2); c = np.stack([e, no], 1); cell = np.round((c-F.o)/.2).astype(int); at_ = cell[:, 1]*F.nx+cell[:, 0]
+        o = np.argsort(F.all[0], kind='stable'); qs, hs = F.all[0][o], F.all[1][o]; d = np.full(len(y), 9.)
+        for by in (a+b*F.nx for a in (-1, 0, 1) for b in (-1, 0, 1)): i0, i1 = np.searchsorted(qs, at_+by), np.searchsorted(qs, at_+by, 'right'); d = np.minimum(d, [np.abs(hs[i:j]-h).min(initial=9) for i, j, h in zip(i0, i1, y)])          # the cells around it too: a steep stair climbs .3 m from one to the next
+        free = F.at(c, y, .35) >= 0; off += (d > .25).sum(); wall += ((d <= .25) & ~free).sum(); n += len(q); j = np.flatnonzero((d > .25) | ~free)
+        if len(j): worst.append((len(j), tuple(int(x) for x in np.round(c[j].mean(0))), round(float(np.median(d[j])), 2)))
+    say(f'boarding: {b["events"]} openings of doors, {b["off"]} got off, {b["on"]} got on ({(b["off"]+b["on"])/max(b["wanted"], 1):.0%} of those wanted); least distance {b["least"]:.2f} m, {b["close"]} times nearer than .4; {b["door"]} times through what is not an open door, {b["edge"]} past the edge; {sum(1 for x in b["stops"] if not x)} of {len(E)} platform sides without a train, {sum(1 for x in b["exits"] if not x)} without a way out')
+    say('    ways out: '+', '.join(f'{b["ends"].count(i)} {t}' for i, t in enumerate(('through a dark door', 'along the street to the door of a house', 'on along the street', 'ending in the open')))); say(f'    {n} places under their feet: {off} not on a drawn floor, {wall} with something in the way'+''.join(f'; {k} near {e} {no} ({d} m)' for k, (e, no), d in sorted(worst, reverse=True)[:6])); say(f'    plans: {b["ms"]/max(b["events"], 1):.1f} ms each, in slices of {b["ms"]/max(b["slices"], 1):.2f} ms, the longest {b["worst"]:.1f}; {time.time()-t0:.0f} s')
+    return int(b['close'] > 0)+int(b['door'] > 0)+int(b['edge'] > 0)+int(off+wall > .015*n)
 def main(say=print):
     warnings.filterwarnings('ignore'); t0 = time.time(); runs, cs, f, note = load(); bad = 0; rail = {}; sea = {}
     for r in runs:
@@ -128,5 +146,6 @@ def main(say=print):
     tight.sort(); low = [v for v in tight if v[0] < 0]; say(f'boats: {len(tight)} courses, {len(low)} touch what is drawn; the tightest: '+'; '.join(f'{b} {a:.1f} m at {e:.0f} {n:.0f}' for a, b, e, n in tight[:5])); bad += sum(v[0] < -1 for v in low)
     bad += touching(runs, f, note, say, t0)
     bad += aloft(runs, f, note, say)
+    bad += boarding(say)
     say(f'{"FAILED" if bad else "passed"}: {bad}; {time.time()-t0:.0f} s'); return bad
-if __name__ == '__main__': sys.exit(1 if main() else 0)
+if __name__ == '__main__': sys.exit(1 if (boarding(print, *sys.argv[2:]) if sys.argv[1:2] == ['boarding'] else main()) else 0)

@@ -82,7 +82,7 @@ def check(src, say=False):
     for a, b in (('left', 'right'), ('against', 'against')):
         for i in np.flatnonzero(A[a] != NONE):
             if A[a][i] >> 24 or A[b][A[a][i]] != i: note('pair', i, a)
-    # what follows starts where this one ends
+    # what follows starts where this one ends. 20 degrees: the tightest curve a car drives, 3.4 m, turns 17 between one metre and the next
     into = {}
     for t in near:
         B = tile(t)
@@ -93,7 +93,7 @@ def check(src, say=False):
     for j, L in into.items():
         for t, i in L:
             a, b = tile(t)['ends'][i, 1], A['ends'][j, 0]; d = np.hypot(*(a-b)[:2]); w = abs((a[2]-b[2]+np.pi) % (2*np.pi)-np.pi); z = abs(tile(t)['h'][tile(t)['f'][i+1]-1]-A['h'][A['f'][j]])
-            if d > .3 or w > np.radians(25 if cycle[j] or K[j] in (3, 4) or tile(t)['kind'][i] in (3, 4) or tile(t)['allow'][i] == 8 else 15) or z > .06: note('next', j, f'{d:.2f} m {np.degrees(w):.0f} deg {z:.2f} up')
+            if d > .3 or w > np.radians(25 if cycle[j] or K[j] in (3, 4) or tile(t)['kind'][i] in (3, 4) or tile(t)['allow'][i] == 8 else 20) or z > (.17 if cycle[j] else .06): note('next', j, f'{d:.2f} m {np.degrees(w):.0f} deg {z:.2f} up')
     deg = np.diff(A['next0'].astype(int)); street = np.isin(K, [0, 2, 6])
     edge = np.array([min((np.hypot(*np.maximum(np.maximum(np.array(parse(t))-p, p-np.array(parse(t))-SRC), 0)) for t in REGION if max(abs(parse(t)[0]+SRC/2-p[0]), abs(parse(t)[1]+SRC/2-p[1])) < 2300), default=0) == 0 for p in A['ends'][:, 1, :2]])
     starts = np.concatenate([np.c_[B['ends'][:, 0], B['kind'], np.arange(B['n']), np.full(B['n'], k)] for k, t in enumerate(near) if (B := tile(t)) is not None and (B['kind'] != 1).any()]); starts = starts[starts[:, 3] != 1]
@@ -141,7 +141,7 @@ def check(src, say=False):
     kind = lambda T, r: (B['kind'][r & 0xffffff] if (B := tile(T['near'][r >> 24])) is not None and (r & 0xffffff) < B['n'] else 4); drive = {i for i in np.flatnonzero(K == 1).tolist() if i not in into or tile(into[i][0][0])['kind'][into[i][0][1]] in (3, 4) or not deg[i] or kind(A, int(A['next'][A['next0'][i]])) in (3, 4)}
     for i in np.unique(P[off, 3]):
         if int(i) not in drive and not cycle[int(i)] and off[P[:, 3] == i].sum() > 1: note('offroad', i, f'{2*off[P[:, 3] == i].sum()} m')
-    B, S = parked_near(src); ok = ~deck & ~under
+    B, S = parked_near(src, True); ok = ~deck & ~under
     if S is not None: q = np.flatnonzero(ok); a, b = S.query(shapely.points(P[q, :2]), predicate='dwithin', distance=np.where(cycle[P[q, 3].astype(int)], .35, np.where(np.isin(K[P[q, 3].astype(int)], [3, 4]), .55, .75))); [note('parked', i, 'stands in the way') for i in np.unique(P[q[a], 3])]
     from pipeline.furniture.read import records
     F = []
@@ -154,9 +154,7 @@ def check(src, say=False):
         r = np.flatnonzero((K != 1) & (np.hypot(*(A['ends'][:, 0, :2]-A['ends'][i, 1, :2]).T) < 3) & (np.hypot(*(A['ends'][:, 1, :2]-A['ends'][i, 0, :2]).T) > 3) & (np.abs(A['h'][A['f'][:-1]]-A['h'][A['f'][i+1]-1]) < 1))          # its own other half is no way on
         if len(r): note('loose', i, f'{len(r)} within 3 m')
     # nobody waits, or drives outside a junction, on ground that a way through a junction crosses; no steps
-    lines = shapely.linestrings(A['xy'], indices=np.repeat(np.arange(n), np.diff(A['f']))); follow = lambda i: {r for r in A['next'][A['next0'][i]:A['next0'][i+1]].tolist()}; prior = {}; L = shapely.length(lines)
-    for i in range(n):
-        for r in follow(i): prior.setdefault(r, set()).add(i)
+    lines = shapely.linestrings(A['xy'], indices=np.repeat(np.arange(n), np.diff(A['f']))); follow = lambda i: {r for r in A['next'][A['next0'][i]:A['next0'][i+1]].tolist()}; prior = {j: {i if t == src else (t, i) for t, i in q} for j, q in into.items()}; L = shapely.length(lines)          # the lane before may be another tile's
     kin = [{int(A['left'][i]), int(A['right'][i]), int(A['against'][i]), *A['foe'][A['foe0'][i]:A['foe0'][i+1]].tolist(), *follow(i), *prior.get(i, ())} for i in range(n)]; Q = P[(P[:, 4] > 2.2) & (P[:, 4] < L[P[:, 3].astype(int)]-2.2)]; a, b = shapely.STRtree(lines).query(shapely.points(Q[:, :2]), predicate='dwithin', distance=1.4); i = Q[a, 3].astype(int); pair = {}
     ok = i != b; q = shapely.get_coordinates(shapely.get_point(shapely.shortest_line(shapely.points(Q[a[ok], :2]), lines[b[ok]]), 1)); off_ = np.hypot(*(Q[a[ok], :2]-q).T); o = np.argsort(-off_, kind='stable'); at = dict(zip(zip(i[ok][o].tolist(), b[ok][o].tolist()), zip(q[o].tolist(), Q[a[ok], 2][o].tolist(), off_[o].tolist())))          # the nearest place of each pair
     for (i, j), (q, h, far) in at.items():

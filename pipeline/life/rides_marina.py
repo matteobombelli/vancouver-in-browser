@@ -4,6 +4,7 @@ import numpy as np, geopandas as gpd, shapely
 from scipy.ndimage import distance_transform_edt, label
 from skimage.graph import MCP_Geometric
 from pipeline.common.grid import WORK
+from pipeline.life.rides_clash import abreast
 from pipeline.life.rides_move import go
 from pipeline.life.rides_sea import Sea, pull, soft
 from pipeline.life.rides_track import region
@@ -79,12 +80,13 @@ class Basin:
         return Boat(NAME[kind], [(kind, 0.)], [(B, 1, a), (C, 1, np.r_[b, [[T, C.d[-1], 0.]]])], T, paint=paint)
 def marinas(say=print):
     """-> [(Boat, None)], three to eight in each."""
-    out = []
-    for k, (name, q, docks) in enumerate(basins()[ONLY]):
-        b = Basin(q, np.random.default_rng(100+k)); n = int(np.clip(round(docks/420)+3, 5, 10)); got = []
-        if not b.one: say(f'    {name}: no water'); continue
+    A = basins()[ONLY]; out = []
+    def one(k):
+        name, q, docks = A[k]; b = Basin(q, np.random.default_rng(100+k)); n = int(np.clip(round(docks/420)+3, 5, 10)); got = []
+        if not b.one: return got, f'    {name}: no water'
         for i in range(n):
             x = b.trip(FLEET[(i+k) % len(FLEET)], i+k) or b.trip('tender', i+k)
             if x: x.rank, x.home = RANK[i], (k, q.centroid.x, q.centroid.y); got.append(x)
-        out += [(x, None) for x in got]; say(f'    {name[:34]:34s} {q.centroid.x:.0f},{q.centroid.y:.0f}  docks {docks:.0f} m  boats {len(got)} of {n}  under way {sum((x.legs[1][2][-2, 0])/x.T for x in got):.1f} at a time')
+        return got, f'    {name[:34]:34s} {q.centroid.x:.0f},{q.centroid.y:.0f}  docks {docks:.0f} m  boats {len(got)} of {n}  under way {sum((x.legs[1][2][-2, 0])/x.T for x in got):.1f} at a time'
+    for got, line in abreast(one, range(len(A)), 0): out += [(x, None) for x in got]; say(line)
     return out

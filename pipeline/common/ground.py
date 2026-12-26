@@ -12,6 +12,7 @@ from .scan import DIR as SCAN, read
 from .cuts import cut, places
 DIR = WORK/'ground'
 PAD, STEP, N = 64, 2.5, 600            # margin in metres; spacing and number of the near mesh's cells
+MANY = 1000000                         # points looked up at a time
 def raw(src):
     f = WORK/'dtm'/f'{src}.npy'; e0, n0 = parse(src); near = [SCAN/f'{e0+i*LEAF}_{n0+j*LEAF}.npy' for i in range(-1, 4) for j in range(-1, 4)]
     if f.exists() and f.stat().st_mtime > max((p.stat().st_mtime for p in near if p.exists()), default=0): return np.load(f)          # its margin is a neighbour's ground: made again once that has a scan
@@ -41,7 +42,9 @@ def height(src):
     if level(src) is None: return bare(src)
     G = ground(src); g = padded(src); e0, n0 = parse(src)
     def f(x, y):
-        x, y = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float)); z = np.array(map_coordinates(g, [y-n0+PAD, x-e0+PAD], order=1, mode='nearest'), float); k = (x >= e0) & (x <= e0+SRC) & (y >= n0) & (y <= n0+SRC)
+        x, y = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float))
+        if x.size > MANY: q, p = x.ravel(), y.ravel(); return np.concatenate([f(q[i:i+MANY], p[i:i+MANY]) for i in range(0, x.size, MANY)]).reshape(x.shape)          # each point needs a dozen numbers while it is looked up
+        z = np.array(map_coordinates(g, [y-n0+PAD, x-e0+PAD], order=1, mode='nearest'), float); k = (x >= e0) & (x <= e0+SRC) & (y >= n0) & (y <= n0+SRC)
         if k.any(): q = G.land(np.c_[x[k], y[k]]); z[k] = np.where(q > .4501, q, np.minimum(z[k], q))          # the mesh is never below 0.45, the shore is
         return z
     return f

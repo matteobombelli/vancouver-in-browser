@@ -1,22 +1,29 @@
 """All lettering of one tile in one signed-distance-field atlas. Row 0 holds the ten digits of the house numbers.
-Fonts: this Mac's own system fonts (only their drawn pixels are shipped); DejaVu Sans Bold (fonts/) where one is missing."""
+Fonts: this computer's own (only their drawn pixels are shipped): the Mac's, or their likeness among those of Windows, seen from WSL; DejaVu Sans Bold (fonts/) where neither is there."""
 import pathlib, functools, numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import distance_transform_edt as edt
 HERE = pathlib.Path(__file__).parent/'fonts/DejaVuSans-Bold.ttf'
 SYS, SUP = '/System/Library/Fonts/', '/System/Library/Fonts/Supplemental/'
 # name -> (file, face in the file)
-FONTS = dict(sans=(SYS+'HelveticaNeue.ttc', 1), serif=(SUP+'Georgia Bold.ttf', 0), narrow=(SUP+'DIN Condensed Bold.ttf', 0), futura=(SUP+'Futura.ttc', 0),
+MAC = dict(sans=(SYS+'HelveticaNeue.ttc', 1), serif=(SUP+'Georgia Bold.ttf', 0), narrow=(SUP+'DIN Condensed Bold.ttf', 0), futura=(SUP+'Futura.ttc', 0),
              script=(SUP+'SignPainter.ttc', 1), didot=(SUP+'Didot.ttc', 2), slab=(SUP+'Rockwell.ttc', 2), round=(SUP+'Arial Rounded Bold.ttf', 0),
              gill=(SUP+'GillSans.ttc', 1), type=(SUP+'AmericanTypewriter.ttc', 2), chalk=(SUP+'Chalkboard.ttc', 1), times=(SUP+'Times New Roman Bold.ttf', 0))
+# the same names on Windows, some of them from Office; a third value is the cut of a font that holds several
+WIN = dict(sans='arialbd.ttf', serif='georgiab.ttf', narrow=('bahnschrift.ttf', 0, 'Bold Condensed'), futura='TCB_____.TTF', script='BRUSHSCI.TTF', didot='BOD_B.TTF', slab='ROCKB.TTF', round='ARLRDBD.TTF', gill='GILB____.TTF', type='LFAXD.TTF', chalk='comicbd.ttf', times='timesbd.ttf')
+def face(name):
+    """-> (file, face, cut or None): the first that this computer has"""
+    w = WIN[name]; f, i, cut = w if isinstance(w, tuple) else (w, 0, None)
+    return next(((str(p), i, c) for p, i, c in ((*MAC[name], None), ('/mnt/c/Windows/Fonts/'+f, i, cut)) if pathlib.Path(p).exists()), (str(HERE), 0, None))
 WIDE, OVER, CAP, DIGIT = 2048, 3, .5, .44        # atlas width; supersampling; capital height / quad height; width of one digit / quad height
 
 @functools.lru_cache(None)
 def font(name, row):
     """-> (font whose capitals are CAP*row*OVER tall, baseline as a share of the row)"""
-    path, face = FONTS[name] if pathlib.Path(FONTS[name][0]).exists() else (str(HERE), 0)
-    probe = ImageFont.truetype(path, 200, index=face); cap = -probe.getbbox('H', anchor='ls')[1]/200
-    f = ImageFont.truetype(path, round(CAP*row*OVER/cap), index=face)
+    path, i, cut = face(name)
+    def at(size):
+        f = ImageFont.truetype(path, size, index=i); cut and f.set_variation_by_name(cut); return f
+    cap = -at(200).getbbox('H', anchor='ls')[1]/200; f = at(round(CAP*row*OVER/cap))
     return f, .5+CAP/2
 
 def aspect(text, name):

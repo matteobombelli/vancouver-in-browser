@@ -59,7 +59,7 @@ def clear_of(t, hydrants):
     ways = list(t.load('city_lanes').geometry.buffer(4.0))
     ways += list(roads.geometry[roads['class'].eq('service') & roads.subclass.astype(str).isin(['driveway', 'alley', 'parking_aisle'])].buffer(3.0))
     stops = pd.concat([det.geometry[det.kind == 'highway=bus_stop'], inf.geometry[inf['class'].eq('bus_stop')]])
-    ways += list(shapely.buffer(shapely.centroid(stops.values), 9.0))
+    ways += list(shapely.buffer(shapely.centroid(stops.values), 9.0)) + list(shapely.buffer(shapely.points(t.stops[['e', 'n']].to_numpy(float)), 9.0))
     ways += list(inf.geometry[inf['class'].eq('crossing')].buffer(4.0)) + list(shapely.buffer(hydrants, 3.5))
     g = t.major.geometry.values; tree = shapely.STRtree(t.roads.geometry.values)
     for i, k in zip(*tree.query(g, predicate='intersects')):

@@ -45,7 +45,10 @@ def make(bikes=False):
     g = r.geometry.values.copy(); back = (r.oneway < 0).to_numpy(); g[back] = shapely.reverse(g[back]); c, i = shapely.get_coordinates(g, return_index=True)
     _, inv, n = np.unique(np.round(c*100).astype('i8'), axis=0, return_inverse=True, return_counts=True); inv = inv.ravel(); end = np.r_[True, i[1:] != i[:-1]] | np.r_[i[1:] != i[:-1], True]
     ends = np.bincount(inv, end, len(n)) > 0; stop = end | ends[inv] | (n[inv] > 1); k = np.flatnonzero(stop); s = i[k[1:]] == i[k[:-1]]; A, B = k[:-1][s], k[1:][s]          # a part runs from coordinate A to B
-    L = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]; L = L[B]-L[A]; ok = L > .05; A, B, L = A[ok], B[ok], L[ok]
+    L = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]; L = L[B]-L[A]; ok = L > .05
+    for u, v in zip(A[~ok], B[~ok]):          # too short to be a road: its two ends become one node (Phibbs Exchange: the buses' way in starts 1 cm beside Main Street)
+        if inv[u] != inv[v]: m = inv == inv[v]; c[m] = c[u]; inv[m] = inv[u]
+    A, B, L = A[ok], B[ok], L[ok]
     a, b, row = inv[A], inv[B], i[A]; soft = (r['class'].eq('service') & (sub != 'bus')).to_numpy()[row]; stub = np.zeros(len(a), bool) if bikes else soft | (r.name.isna().to_numpy()[row] & (L < 25)); live = np.ones(len(a), bool)
     while True:                                                      # what leads nowhere
         deg = np.bincount(a[live], minlength=len(n))+np.bincount(b[live], minlength=len(n)); dead = live & stub & ((deg[a] < 2) | (deg[b] < 2) | (a == b) & (deg[a] < 4))

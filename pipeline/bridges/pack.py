@@ -1,5 +1,7 @@
-"""Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC"""
-import sys, json, time, pickle, numpy as np, shapely
+"""Raised decks, footbridges, guideways and railway track -> one GLB per 500 m leaf. usage: python -m pipeline.bridges.pack SRC [--decks | --lines]
+The lines between the lanes (life/deck_lines.py) go on where the road goes on, so they need the decks (data/work/G9) and streets of the tiles around. For many tiles it is therefore done in two halves, as pipeline/follow.py does:
+--decks fits the decks and keeps them, for all tiles; then --lines paints and publishes. Without either it does both, with what is there of the tiles around."""
+import os, sys, json, time, pickle, numpy as np, shapely
 from pipeline.bridges.seams import ease
 from shapely import Point
 from scipy.ndimage import binary_closing, map_coordinates
@@ -212,6 +214,29 @@ def lid(M, src, D, top):
     yellow, white, wall = (shapely.transform(q, lambda c: c-parse(src)).intersection(road.buffer(-.1)) for q in highway(vectors(src)[1]))
     lay(yellow, YELLOW, .05); lay(white, WHITE, .05); wall = shapely.union_all([q for q in shapely.get_parts(wall) if q.geom_type == 'Polygon']); lay(wall, PARAPET, .85); side(wall, .03, .85, PARAPET)
 
+def repaint(M, D, L, known, o):
+    """M: the decks as build() drew them. Out go the two yellow lines wherever the lanes are known, and the white edge where its line is yellow; in come the stripes L of life/deck_lines.py. o: corner of the tile; L and known are in map metres."""
+    edge = [P for P, kind, _ in L if kind == 'yellow']; T = shapely.STRtree([shapely.linestrings(P[:, :2]) for P in edge])
+    for k, (Q, C) in enumerate(zip(M.Q, M.C)):
+        if not (np.array_equal(C[0], YELLOW) or np.array_equal(C[0], WHITE)): continue
+        q = Q.mean(1)+[*o, 0.]; gone = known(q) if np.array_equal(C[0], YELLOW) else np.zeros(len(q), bool)
+        if np.array_equal(C[0], WHITE):
+            for i, j in zip(*T.query(shapely.points(q[:, :2]), predicate='dwithin', distance=.35)): P = edge[j]; gone[i] |= abs(P[np.hypot(*(P[:, :2]-q[i, :2]).T).argmin(), 2]-q[i, 2]) < .8
+        M.Q[k], M.C[k] = Q[~gone], C[~gone]
+    stripes(M, D, L, o)
+
+def stripes(M, D, L, o):
+    """Painted 2 cm above the deck, as its edge lines are; each side of a stripe at the height the deck has there."""
+    from pipeline.ground.paint import C, RGB
+    from pipeline.life.deck_lines import high, surface
+    if not L: return
+    col = dict(white=WHITE, yellow=YELLOW, green=rgb(*RGB[C['green']])); cut = np.cumsum([0]+[len(P) for P, *_ in L]); P = np.concatenate([P for P, *_ in L]); w = np.concatenate([np.full(len(P), w) for P, _, w in L]); H = surface(D, o); N = []
+    for q, *_ in L: t = np.gradient(q[:, :2], axis=0); t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]; N.append(np.c_[-t[:, 1], t[:, 0]])
+    def at(side): q = P[:, :2]+np.concatenate(N)*(side*w/2)[:, None]; z = high(H, q, P[:, 2], .3); return np.c_[q-o, np.where(np.isfinite(z), z, P[:, 2])+.02]
+    E = {side: at(side) for side in (-1, 0, 1)}
+    for (_, kind, width), i, j in zip(L, cut[:-1], cut[1:]):
+        for a, b in ((-1, 0), (0, 1)) if width > .5 else ((-1, 1),): M.band(E[a][i:j], E[b][i:j], col[kind])
+
 def split(M, src, sub, root):
     """One welded mesh per leaf of this source tile (by triangle centre) -> {leaf: mesh}."""
     if not M.Q: return {}
@@ -243,25 +268,37 @@ def node_of(src, A, B, D, out):
     if not kids: return None
     b = np.array([k['boundingVolume']['box'] for k in kids]); h = b[:, [3, 7, 11]]; return tiles.node((b[:, :3]-h).min(0), (b[:, :3]+h).max(0), 1000, None, kids, 'ADD')
 
-def run(src):
-    t0 = time.time(); S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
+def fitted(src):
+    """The decks, and what is drawn of them, of the slabs over streets and of the track: all but the lines between the lanes. Writes data/work/G9."""
+    S = Scene(src); part = lambda key: shapely.union_all([shapely.LineString(np.reshape(c, (2, 2))-parse(src)) for l in landmarks() for c in l.get(key, [])])
     S.span, S.own = part('clear'), part('decks').buffer(20, cap_style='flat')      # spans that a landmark's towers carry; decks that it draws itself
     on_lids(S, src); top = shapely.transform(carried(src, vectors(src)[1]), lambda c: c-parse(src)); D = [o for o in decks(S) if o['marked'] or shapely.intersection(o['line'], top).length < .4*o['line'].length]          # a road over a street that only the scan knows: lid() draws all of it
-    ease(src, D); main, near = Mesh(), Mesh(); S.decks = D
+    ease(src, D); main, lid_, near = Mesh(), Mesh(), Mesh(); S.decks = D
     for o in D: build(main, S, o)
-    lid(main, src, D, top)
+    write(WORK/'G9'/f'{src}.pkl', D); lid(lid_, src, D, top)
     rails = [o['line'].buffer(2.5) for o in D if o['cls'] == 'rail']
     track(near, S, S.track, shapely.union_all([*rails, S.own]))                   # nor under a deck that a landmark draws
-    A = B = {}
-    def write(out):
+    return D, [(M.Q, M.C) for M in (main, lid_, near)]
+def write(f, x):
+    """The tiles around may be reading these decks just now: whole or not at all; and not anew if they are the same, for life/roads.py goes by the file's date."""
+    b = pickle.dumps(x); f.parent.mkdir(exist_ok=True)
+    if not f.exists() or f.read_bytes() != b: t = f.with_suffix(f'.{os.getpid()}'); t.write_bytes(b); os.replace(t, f)
+
+def run(src, half=None):
+    from pipeline.life.deck_lines import known, lines
+    t0 = time.time(); kept = WORK/'bridges'/f'{src}.pkl'                          # from --decks to --lines, no longer: it would grow old
+    if half == '--decks': write(kept, fitted(src)); print(f'decks kept, {time.time()-t0:.1f} s'); return
+    D, kinds = pickle.loads(kept.read_bytes()) if half == '--lines' and kept.exists() else fitted(src); main, lid_, near = Mesh(), Mesh(), Mesh(); A = B = {}
+    for M, (Q, C) in zip((main, lid_, near), kinds): M.Q, M.C = Q, C
+    repaint(main, D, lines(src), known(src), parse(src)); main.Q += lid_.Q; main.C += lid_.C
+    def draw(out):
         nonlocal A, B
         A, B = split(main, src, '0', out), split(near, src, 'r', out); return node_of(src, A, B, D, out)
-    size = tiles.publish('bridges', src, write)
-    (WORK/'G9').mkdir(exist_ok=True); pickle.dump(D, open(WORK/'G9'/f'{src}.pkl', 'wb'))
+    size = tiles.publish('bridges', src, draw); kept.unlink(missing_ok=True); e0, n0 = parse(src)
     print(json.dumps(dict(map=sum(o['marked'] for o in D), scan=sum(not o['marked'] for o in D), deck_tris=sum(len(m['indices']) for m in A.values())//3,
                           track_tris=sum(len(m['indices']) for m in B.values())//3, piers=sum(len(o.get('piers', [])) for o in D), mb=round(size/1e6, 2), s=round(time.time()-t0, 1))))
     for o in sorted(D, key=lambda o: -o['line'].length*o['width']):
         c = o['line'].centroid
-        print(o['cls'], 'map' if o['marked'] else 'SCAN', f"L={o['d'][-1]:.0f} w={o['width']:.1f} at E{S.e0+c.x:.0f} N{S.n0+c.y:.0f} z {o['z'].min():.1f}..{o['z'].max():.1f} over {(o['z']-o['gz']).max():.1f} seen {o['seen'].mean():.2f} {o['ends']} piers {len(o.get('piers', []))}{' enclosed' if o['enclosed'] else ''}")
+        print(o['cls'], 'map' if o['marked'] else 'SCAN', f"L={o['d'][-1]:.0f} w={o['width']:.1f} at E{e0+c.x:.0f} N{n0+c.y:.0f} z {o['z'].min():.1f}..{o['z'].max():.1f} over {(o['z']-o['gz']).max():.1f} seen {o['seen'].mean():.2f} {o['ends']} piers {len(o.get('piers', []))}{' enclosed' if o['enclosed'] else ''}")
 
-if __name__ == '__main__': run(sys.argv[1])
+if __name__ == '__main__': run(next(a for a in sys.argv[1:] if a[0] != '-'), next((a for a in sys.argv[1:] if a in ('--decks', '--lines')), None))

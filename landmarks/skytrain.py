@@ -12,12 +12,20 @@ HALF = {'motorway': 6.5, 'trunk': 7.5, 'primary': 7.5, 'secondary': 6.5, 'tertia
 @functools.lru_cache(4)
 def table(name, box): g = gpd.read_parquet(ROOT/f'data/work/vec/{name}.parquet'); return g[g.intersects(shapely.box(*box))]
 def lerp(a, b, w): return a+(b-a)*w
+def pieces(t0, t1, v0, v1, holes=()):
+    """A rectangle without the holes (t0, t1, v0, v1, ...) in it, as rectangles."""
+    cuts = sorted({t0, t1, *[x for h in holes for x in h[:2] if t0 < x < t1]}); out = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        x = v0
+        for h in sorted((h for h in holes if h[0] < (a+b)/2 < h[1]), key=lambda h: h[2]): out.append((a, b, x, h[2])); x = h[3]
+        out.append((a, b, x, v1))
+    return [q for q in out if q[3]-q[2] > .05]
 def soft(x): x = min(max(x, 0.), 1.); return x*x*(3-2*x)
 
 class Station:
     def __init__(s, e, n, d, tracks, bed, span, plats, turn=0., reach=None):
         """tracks: v of each track's middle at the platforms; bed: rough height of the deck the rails lie on; span: (t0, t1) of guideway drawn here; plats: [(t0, t1, v0, v1)]; turn: correction of the direction d."""
-        s.o = np.array([e, n], float); d = np.array(d, float); d += turn*np.array([d[1], -d[0]]); s.d = d/np.hypot(*d); s.n = np.array([s.d[1], -s.d[0]]); s.m = Mesh(*MATS); s.tracks, s.span, s.plats, s.extra = tracks, span, plats, []
+        s.o = np.array([e, n], float); d = np.array(d, float); d += turn*np.array([d[1], -d[0]]); s.d = d/np.hypot(*d); s.n = np.array([s.d[1], -s.d[0]]); s.m = Mesh(*MATS); s.tracks, s.span, s.plats, s.exits, s.bends, s.rise, s.off = tracks, span, plats, [], {}, .5, 1.3      # bends: {track: [(t, v), ...]} where a track is not straight; rise: of the walk between the tracks over their bed; off: how far that walk keeps from the tracks' middle
         r = reach or max(abs(span[0]), abs(span[1]))+12; s.box = (e-r, n-r, e+r, n+r); p = read(s.box); q = np.c_[p.x, p.y]-s.o; s.t, s.v, s.z = q@s.d, q@s.n, p.z; k = (abs(s.t) < r) & (abs(s.v) < 60); s.t, s.v, s.z = s.t[k], s.v[k], s.z[k]
         T, Z = [], []
         for c in tracks:                                                                      # the deck between the rails, every 4 m where the scan sees it
@@ -48,7 +56,9 @@ class Station:
         for e in {int(x//1500)*1500 for x in s.box[::2]}:
             for n in {int(y//1500)*1500 for y in s.box[1::2]}:
                 f = ROOT/f'data/work/G9/{e}_{n}.pkl'
-                if f.exists(): out += [np.c_[(np.array(o['p'])+[e, n]-s.o)@s.d, (np.array(o['p'])+[e, n]-s.o)@s.n, o['z'], o['gz']] for o in pickle.load(open(f, 'rb')) if o['cls'] == 'rail']
+                for o in pickle.load(open(f, 'rb')) if f.exists() else ():
+                    p = np.array(o['p']); k = ((p > -20) & (p < 1520)).all(1)          # farther outside its own tile a deck saw no scan: its height there is only drawn on (Stadium's east end, 8 m too high)
+                    if o['cls'] == 'rail' and k.sum() > 2: out.append(np.c_[(p+[e, n]-s.o)@s.d, (p+[e, n]-s.o)@s.n, o['z'], o['gz']][k])
         return out
     def meet(s, c, t):
         """(v, z) where the track with its middle at c meets the bridges' own deck at t."""
@@ -60,7 +70,7 @@ class Station:
         return v, s.see(t-4, t+4, min(v, c)-.9, max(v, c)+.9, s.bed(t)-1.2, s.bed(t)+.4, 40) or s.bed(t)
     def track(s, i, t):
         """(v, z) of track i at t: on the scan along the platforms, eased over to where the bridges have it."""
-        c = s.tracks[i]; w = 0. if s.pa-3 <= t <= s.pb+3 else soft((s.pa-3-t)/(s.pa-3-s.span[0])) if t < s.pa else soft((t-s.pb-3)/(s.span[1]-s.pb-3)); v, z = s.ends[i][int(t > s.pa)]; T = s.span[int(t > s.pa)]
+        c = float(np.interp(t, *zip(*s.bends[i]))) if i in s.bends else s.tracks[i]; w = 0. if s.pa-3 <= t <= s.pb+3 else soft((s.pa-3-t)/(s.pa-3-s.span[0])) if t < s.pa else soft((t-s.pb-3)/(s.span[1]-s.pb-3)); v, z = s.ends[i][int(t > s.pa)]; T = s.span[int(t > s.pa)]
         return c+(v-c)*w, s.bed(t)+(z-s.bed(T))*w
     # ---- mesh helpers in the frame
     def quad(s, P, col, mat, out=None):
@@ -95,13 +105,13 @@ class Station:
                 q(-.15, -.15, .12, .15, .15, .12, (150, 154, 156), 'steel', (0, 0, 1))
                 if not low: q(-1.15, -1.15, -1.9, 1.15, 1.15, -1.9, UNDER, 'cast', (0, 0, -1))
                 for k in (-1, 1):
-                    n = s.near(i, mid, k); e = k*2.25
+                    n = s.near(i, mid, k); e = k*2.25; n = n or ('close' if any(0 < (s.track(j, mid)[0]-s.track(i, mid)[0])*k < 3.7 for j in range(len(s.tracks)) if j != i) else None)      # close: tracks that run together have no wall between them
                     if not low: q(e, e, -.3, e, e, 0, EDGE, 'cast', (0, k, 0)); q(k*1.15, k*1.15, -1.9, e, e, -.3, UNDER, 'cast', (0, k, -.6))
                     if n is None and not low:
                         i_ = e-k*.2; q(e, e, 0, e, e, .8, EDGE, 'cast', (0, k, 0)); q(i_, i_, 0, i_, i_, .8, EDGE, 'cast', (0, -k, 0)); q(i_, i_, .8, e, e, .8, EDGE, 'cast', (0, 0, 1))
                     if n == 'track' and k > 0 and walk:                                                  # the raised walk between the tracks
-                        c0, c1 = s.tracks[i]+1.3, min(x for x in s.tracks if x > s.tracks[i])-1.3
-                        if c1-c0 > .3: s.box3(a, b, c0, c1, (za, zb), (za+.5, zb+.5), CONC, bottom=False); low or s.flat(a, b, c0, c1, za-.3, zb-.3, UNDER, 'cast', -1)
+                        c0, c1 = s.tracks[i]+s.off, min(x for x in s.tracks if x > s.tracks[i])-s.off
+                        if c1-c0 > .3: s.box3(a, b, c0, c1, (za, zb), (za+s.rise, zb+s.rise), CONC, bottom=False); low or s.flat(a, b, c0, c1, za-.3, zb-.3, UNDER, 'cast', -1)
     def posts(s, ts, vs, top=None, head=None, r=.62, sides=10, deep=1.1):
         """Columns under the guideway with a cross head from head[0] to head[1]. Slid along the track, up to 9 m, until they stand clear of the streets."""
         b = shapely.box(*s.box); road = table('osm_roads', s.box); road = road[road['class'].isin(list(HALF)) & ~road.is_tunnel.astype(str).eq('True') & ~road.is_bridge.astype(str).eq('True')]; no = shapely.union_all([g.buffer(HALF[c]+r+.4) for g, c in zip(road.geometry, road['class'])]) if len(road) else shapely.Polygon()
@@ -120,11 +130,7 @@ class Station:
     def platform(s, k, edges=None, thick=.55, line=True, holes=()):
         """Platform k of s.plats. edges: is its left / right side a track side (found out if not given). holes: stairwells (t0, t1, v0, v1, open end 'a', 'b'), with a glass rail round them."""
         t0, t1, v0, v1 = s.plats[k]; F = s.floor; edges = edges or tuple(any(0 < (v0-c if i == 0 else c-v1) < 2.4 for c in s.tracks) for i in (0, 1))
-        cuts = sorted({t0, t1, *[x for h in holes for x in h[:2]]})
-        for a, b in zip(cuts[:-1], cuts[1:]):
-            h = next((h for h in holes if h[0] <= (a+b)/2 <= h[1]), None)
-            for x, y in ([(v0, v1)] if h is None else [(v0, h[2]), (h[3], v1)]):
-                if y-x > .05: s.flat(a, b, x, y, F(a), F(b), FLOOR, 'sidewalk'); s.flat(a, b, x, y, F(a)-thick, F(b)-thick, UNDER, 'cast', -1)
+        for a, b, x, y in pieces(t0, t1, v0, v1, holes): s.flat(a, b, x, y, F(a), F(b), FLOOR, 'sidewalk'); s.flat(a, b, x, y, F(a)-thick, F(b)-thick, UNDER, 'cast', -1)
         for a, b, x, y, o in holes:
             for v, f in ((x, 1), (y, -1)): s.side(a, b, v, (F(a)-thick, F(b)-thick), (F(a), F(b)), EDGE, 'cast', f)
             for t, f, k_ in ((a, 1, 'a'), (b, -1, 'b')): s.quad([(t, x, F(t)-thick), (t, y, F(t)-thick), (t, y, F(t)), (t, x, F(t))], EDGE, 'cast', (f, 0, 0)); o != k_ and s.glaze((t, x), (t, y), F(t), F(t)+1.15, 2, mat='glass')
@@ -133,20 +139,22 @@ class Station:
             z = np.array([F(t0), F(t1)]); s.side(t0, t1, v, z-(1. if on else thick), z, EDGE, 'cast', f)
             if on and line: s.flat(t0, t1, v-f*.12, v-f*.72, *(z+.012), YELLOW, 'paint')
         for t, f in ((t0, -1), (t1, 1)): s.quad([(t, v0, F(t)-thick), (t, v1, F(t)-thick), (t, v1, F(t)), (t, v0, F(t))], EDGE, 'cast', (f, 0, 0))
-    def sides(s, h, gaps=((), ()), wind=2.3, seats=4, lamp=6., holes=((), ()), bay=2.5, lit=None):
-        """Both platforms of a station with the tracks in the middle: a wind screen along the outer edges and at the ends, benches, lamps under a roof at h(t, v). gaps: stretches (t0, t1) of the left / right edge where a stair or a lift comes in."""
+    def sides(s, h, gaps=((), ()), wind=2.3, seats=4, lamp=6., holes=((), ()), bay=2.5, lit=None, ends='ab'):
+        """Both platforms of a station with the tracks in the middle: a wind screen along the outer edges and at the ends, benches, lamps under a roof at h(t, v). gaps: stretches (t0, t1) of the left / right edge where a stair or a lift comes in; ends: which ends are closed."""
         for k, (t0, t1, v0, v1) in enumerate(s.plats):
             f = -1 if (v0+v1)/2 < np.mean(s.tracks) else 1; o, i = (v0, v1) if f < 0 else (v1, v0); g = gaps[f > 0]; s.platform(k, holes=holes[f > 0]); cuts = sorted({t0, t1, *[min(max(x, t0), t1) for q in g for x in q]})
             for a, b in zip(cuts[:-1], cuts[1:]):
                 if b-a > .5 and not any(x <= (a+b)/2 <= y for x, y in g): s.screen(a, b, o-f*.12, wind, bay=bay, rows=(1.1,))
-            for t in (t0, t1): s.glaze((t, i+f*.5), (t, o-f*.12), s.floor(t), s.floor(t)+1.15, 1.6, mat='glass')
+            for t, e in ((t0, 'a'), (t1, 'b')): e in ends and s.glaze((t, i+f*.5), (t, o-f*.12), s.floor(t), s.floor(t)+1.15, 1.6, mat='glass')
             s.lamps(*(lit or (t0+2, t1-2)), (v0+v1)/2, h, lamp)
-            for t in np.linspace(t0+7, t1-7, seats): any(x-1.5 < t < y+1.5 for q in holes[f > 0] for x, y in [q[:2]]) or s.bench(t, o-f*.85)
-    def wing(s, roof, v0, v1, top, foot, lobby=None, col=ZINC, mat='metal', outer=None, under=WOOD, thick=.35):
-        """A glass stair house beside a platform: the roof along roof = [(t, z), ...], a stair and an escalator from the platform at t = top down to t = foot (on the ground, or a floor at height lobby)."""
-        c = (v0+v1)/2; g = s.g(foot, c)+.02 if lobby is None else lobby; f = 1 if foot > top else -1; F = s.floor(top); s.ways(foot, g, top, F, v0+.25, v1-.25)
-        lo = lambda t, v: float(np.interp(t*f, (top*f, foot*f), (F-.6, g-.4))) if t*f < foot*f else (s.g(t, v)-.3 if lobby is None else lobby-.4)
-        T = [r[0] for r in roof]; near = min(T) if f > 0 else max(T); o = 'l' if (v0+v1)/2 < np.mean(s.tracks) else 'r'; s.slope(min(T), max(T), v0, v1, roof, lo, col, thick, o+('b' if f > 0 else 'a')+('a' if f > 0 else 'b'), rows=(1.1,), mat=mat, under=under)
+            for t in np.linspace(t0+7, t1-7, seats): any(x-1.5 < t < y+1.5 for q in holes[f > 0] for x, y in [q[:2]]) or s.bench(t, o-f*.5)
+    def wing(s, roof, v0, v1, top, foot, lobby=None, col=ZINC, mat='metal', outer=None, under=WOOD, thick=.35, doors=()):
+        """A glass stair house beside a platform: the roof along roof = [(t, z), ...], a stair and an escalator from the platform at t = top down to t = foot (on the ground, or a floor at height lobby); doors: openings at its foot, (side, t or v of the middle[, width]); it then has a level floor there and steps outside."""
+        c = (v0+v1)/2; f = 1 if foot > top else -1; k = (max if f > 0 else min)(r[0] for r in roof); own = lobby is None; F = s.floor(top)
+        if own and doors: lobby = max(s.g(t, v) for t in np.linspace(foot, k, 6) for v in np.linspace(v0, v1, 5))+.06; s.box3(*sorted((foot-f*.6, k)), v0, v1, lobby-1.2, lobby, CONC, top=FLOOR, bottom=False); [s.stoop(*((x, v0 if o_ == 'l' else v1) if o_ in 'lr' else (k, x)), *dict(l=(0, -1), r=(0, 1), a=(-1, 0), b=(1, 0))[o_], lobby, *w) for o_, x, *w in doors]
+        g = s.g(foot, c)+.02 if lobby is None else lobby; s.ways(foot, g, top, F, v0+.25, v1-.25)
+        lo = lambda t, v: float(np.interp(t*f, (top*f, foot*f), (F-.6, g-.4))) if t*f < foot*f else (s.g(t, v)-.3 if own else lobby-.4)
+        T = [r[0] for r in roof]; near = min(T) if f > 0 else max(T); o = 'l' if (v0+v1)/2 < np.mean(s.tracks) else 'r'; s.slope(min(T), max(T), v0, v1, roof, lo, col, thick, o+('b' if f > 0 else 'a')+('a' if f > 0 else 'b'), rows=(1.1,), mat=mat, under=under, doors=[(o_, x, lobby, *(w or (2.4,))) for o_, x, *w in doors])
         i = v1 if o == 'l' else v0; k = [t for t in (min(T), max(T)) if (t-top)*f > 0][0]; a, b = sorted((top+f*2.5, k)); h = lambda t, v: float(np.interp(t, *zip(*roof)))-thick; s.glaze((a, i), (b, i), lo, h, 2.4, rows=(1.1,))      # and towards the platform, below its floor
         a, b = sorted((near, top)); b-a > .3 and s.box3(a, b, v0, v1, F-.55, F, CONC, top=FLOOR)
     def bench(s, t, v, z=None):
@@ -169,13 +177,29 @@ class Station:
             if Hi[i]-Lo[i] > .3: s.tube((*p, Lo[i]), (*p, Hi[i]), r, frame, 'steel', 4)
         for h in (*rows, None):
             for i, j in ([(0, n)] if straight else zip(range(n), range(1, n+1))): y = (lambda k: Hi[k]-.03 if h is None else min(Lo[k]+h, Hi[k])); s.tube((*P[i], y(i)), (*P[j], y(j)), r*.9, frame, 'steel', 4)
+    def wall(s, a, b, lo, hi, at=(), floor=0., w=2.4, h=2.5, rows=(), **q):
+        """A glass wall like glaze() with openings to walk through, w wide and h high over `floor`; at: the points (t, v) of their middles, or (t, v, its own floor, its own width). Nothing stands in them and nothing about them is in the card: pipeline/life/rides_folk.py finds the way out by itself, on to the nearest walkway."""
+        a, b = np.array(a, float), np.array(b, float); D = (b-a)/np.hypot(*(b-a)); x = 0.; far = lambda p, q: abs((q-p)@D) > .1
+        for c, y, k in sorted(((np.array(p[:2], float)-a)@D, *(*p[2:], *(floor, w)[len(p)-2:])) for p in at):
+            p, q_ = a+D*(c-k/2), a+D*(c+k/2); far(a+D*x, p) and s.glaze(a+D*x, p, lo, hi, rows=rows, **q); s.glaze(p, q_, y+h, hi, **q); x = c+k/2
+        far(a+D*x, b) and s.glaze(a+D*x, b, lo, hi, rows=rows, **q)
+    def stoop(s, t, v, dt, dv, z, w=2.4):
+        """Steps before an opening at (t, v), out in the direction (dt, dv), from its floor z down to the ground."""
+        for k in range(1, 14):
+            a, y = .4*(k-1), z-.16*k; p, q = (t+dt*a-dv*w/2, v+dv*a-dt*w/2), (t+dt*(a+.4)+dv*w/2, v+dv*(a+.4)+dt*w/2)
+            if y < s.g(t+dt*(a+.2), v+dv*(a+.2))+.1: break
+            s.box3(*sorted((p[0], q[0])), *sorted((p[1], q[1])), y-1.2, y, CONC, top=FLOOR, bottom=False)
     def screen(s, t0, t1, v, h=1.15, base=0., bay=2.4, **q): s.glaze((t0, v), (t1, v), lambda t, w: s.floor(t)+base, lambda t, w: s.floor(t)+base+h, bay, mat='glass', **q)
-    def hall(s, t0, t1, v0, v1, z1, z0=None, bay=2.6, band=.5, col=CONC, rows=(2.7,), roof=PALE, open_=(), over=.35):
-        """A glass-walled house from the ground (or z0) to z1 with a band of `col` round its flat roof. open_: sides left out, of 'a' (t0), 'b' (t1), 'l' (v0), 'r' (v1)."""
+    def hall(s, t0, t1, v0, v1, z1, z0=None, bay=2.6, band=.5, col=CONC, rows=(2.7,), roof=PALE, open_=(), over=.35, wells=(), floor=None, doors=()):
+        """A glass-walled house from the ground (or z0) to z1 with a band of `col` round its flat roof. open_: sides left out, of 'a' (t0), 'b' (t1), 'l' (v0), 'r' (v1); wells: stairs that go down through the roof (what down() gave); floor: height of its floor (or at t0, at t1), else one stands on the bare ground; doors: openings to the street, (side, t or v of the middle), or with its own floor and steps down outside (side, middle, floor), or with its own width too and no steps (side, middle, floor, width)."""
         g = s.low(t0, t1, v0, v1)-.3 if z0 is None else z0; f = (lambda t, v: s.g(t, v)-.3) if z0 is None else z0
         for k, a, b in (('l', (t1, v0), (t0, v0)), ('r', (t0, v1), (t1, v1)), ('a', (t0, v0), (t0, v1)), ('b', (t1, v1), (t1, v0))):
-            if k not in open_: s.glaze(a, b, g, z1-band, bay, rows=[x+.3 for x in rows if g+x < z1-band-.4], both=False)
-        s.box3(t0-over, t1+over, v0-over, v1+over, z1-band, z1, col, 'cast'); s.flat(t0-over+.25, t1+over-.25, v0-over+.25, v1+over-.25, z1+.02, z1+.02, roof, 'membrane')
+            at = [((x, a[1]) if k in 'lr' else (a[0], x))+tuple(r) for o, x, *r in doors if o == k]; [s.stoop(p[0], p[1], *dict(l=(0, -1), r=(0, 1), a=(-1, 0), b=(1, 0))[k], p[2]) for p in at if len(p) == 3]
+            if k not in open_: s.wall(a, b, g, z1-band, at, 0. if not at or floor is None else float(np.interp(at[0][0], (t0, t1), np.broadcast_to(floor, 2))), bay=bay, rows=[x+.3 for x in rows if g+x < z1-band-.4], both=False)
+        if floor is not None: y = np.broadcast_to(floor, 2); s.box3(t0, t1, v0, v1, y-.5, y, CONC, top=FLOOR, bottom=False)
+        cut = [(*sorted(lerp(t, u, (z-h)/(z-y)) for h in (min(z1+.1, z), max(z1-band-2.3, y))), a, b) for t, z, u, y, a, b in wells]
+        for q in pieces(t0-over, t1+over, v0-over, v1+over, cut): s.box3(*q, z1-band, z1, col, 'cast')
+        for q in pieces(t0-over+.25, t1+over-.25, v0-over+.25, v1+over-.25, cut): s.flat(*q, z1+.02, z1+.02, roof, 'membrane')
     def lift(s, t, v, z1, z0=None, w=1.25, l=1.25, col=FRAME):
         """A lift tower in glass with a steel frame."""
         g = s.low(t-l, t+l, v-w, v+w)-.3 if z0 is None else z0
@@ -202,6 +226,19 @@ class Station:
         w = v1-v0
         if w < 2.6: return s.flight(t0, z0, t1, z1, v0, v1)
         s.flight(t0, z0, t1, z1, v0, v1-1.3); s.flight(t0, z0, t1, z1, v1-1.15, v1, esc=True)
+    def down(s, top, f, v0, v1, foot=None, lobby=None, steep=.62):
+        """A stair and an escalator from the platform at t = top through its stairwell, in direction f, to the ground (or a floor at height lobby) at t = foot; glass round it under the platform. -> where it runs, for the roof of the hall below: hall(wells=...)."""
+        c = (v0+v1)/2; F = s.floor(top)-.02; g = lambda t: s.g(t, c)+.1 if lobby is None else lobby
+        if foot is None:
+            foot = top+f*9.
+            for _ in range(4): foot = top+f*(F-g(foot))/steep
+        z = g(foot); s.ways(foot, z, top, F, v0, v1); s.box3(*sorted((top, top-f*.35)), v0, v1, F-.5, F, CONC, top=FLOOR); lo = lambda t, v: float(np.interp(t*f, (top*f, foot*f), (F-.45, z-.45))); hi = lambda t, v: s.floor(t)-.55
+        a, b = sorted((top-f*.3, min(max(foot, s.pa), s.pb))); x, y = v0-.2, v1+.2; s.glaze((b, x), (a, x), lo, hi, 2.4, both=False); s.glaze((a, y), (b, y), lo, hi, 2.4, both=False); return top, F, foot, z, x, y
+    def door(s, t, v, dt=0, dv=1, z=None, w=2.4, h=2.5):
+        """A dark doorway in the wall at (t, v), one goes in in the direction (dt, dv). Its place goes into the card ("exits"): there pipeline/life/rides_folk.py lets people go in and come out."""
+        z = s.floor(t) if z is None else z; a, b = (t-dv*w/2, v+dt*w/2), (t+dv*w/2, v-dt*w/2); o = lambda p, k=.05: (p[0]-dt*k, p[1]-dv*k); s.quad([(*o(a), z), (*o(b), z), (*o(b), z+h), (*o(a), z+h)], (20, 22, 24), 'cast', (-dt, -dv, 0))
+        for p, q in (((*o(a), z), (*o(a), z+h)), ((*o(b), z), (*o(b), z+h)), ((*o(a), z+h), (*o(b), z+h))): s.tube(p, q, .07, FRAME, sides=4)
+        s.exits.append([round(float(x), 2) for x in (*s.A(t-dt*.65, v-dv*.65), z, *s.A(t+dt*.9, v+dv*.9))])
     def zigzag(s, t, f, v0, v1, z=None, run=4.2, drop=2.1):
         """An open emergency stair from the platform's end at t down to the ground, going out in direction f and back."""
         z = s.floor(t) if z is None else z; g = s.g(t+f*run/2, (v0+v1)/2); m = (v0+v1)/2; k = max(1, round((z-g)/drop)); h = (z-g)/k; s.box3(t, t+f*1.2, v0, v1, z-.2, z, CONC) if f > 0 else s.box3(t-1.2, t, v0, v1, z-.2, z, CONC); a, b = t+f*1.2, t+f*(1.2+run)
@@ -209,15 +246,15 @@ class Station:
             lane = (v0, m-.05) if i % 2 == 0 else (m+.05, v1); p, q = (a, b) if i % 2 == 0 else (b, a); s.flight(p, z-i*h, q, z-(i+1)*h, *lane, solid=.2)
             if i < k-1: e = f if i % 2 == 0 else -f; x, y = sorted((q, q+e*1.2)); s.box3(x, y, v0, v1, z-(i+1)*h-.2, z-(i+1)*h, CONC); s.tube((q+e*1.2, v0, z-(i+1)*h+1), (q+e*1.2, v1, z-(i+1)*h+1), .04, FRAME, 'steel', 4)
         for v in (v0, v1): s.tube((b+f*1.1, v, g-.6), (b+f*1.1, v, z-h), .12, FRAME, 'steel', 6)
-    def slope(s, t0, t1, v0, v1, roof, floor=None, col=ZINC, thick=.3, sides='lr', bay=2.4, rows=(), mat='metal', under=WOOD):
-        """A covered way: a roof along the points roof = [(t, z), ...] and glass sides down to floor(t, v) (None: the ground)."""
+    def slope(s, t0, t1, v0, v1, roof, floor=None, col=ZINC, thick=.3, sides='lr', bay=2.4, rows=(), mat='metal', under=WOOD, doors=()):
+        """A covered way: a roof along the points roof = [(t, z), ...] and glass sides down to floor(t, v) (None: the ground); doors: openings in them, (side, t or v of the middle, floor, width)."""
         T, Z = zip(*roof); h = lambda t, v=0: float(np.interp(t, T, Z)); f = floor or (lambda t, v: s.g(t, v)-.3); K = [x for x in T if t0 < x < t1]; K = [t0, *K, t1]
         for a, b in zip(K[:-1], K[1:]): s.box3(a, b, v0-.2, v1+.2, (h(a)-thick, h(b)-thick), (h(a), h(b)), col, mat); s.flat(a, b, v0, v1, h(a)-thick-.02, h(b)-thick-.02, under, 'oak', -1)
         for k, v, x in (('l', v0, -1), ('r', v1, 1)):
             if k in sides:
-                for a, b in zip(K[:-1], K[1:]): s.glaze(*(((a, v), (b, v)) if x > 0 else ((b, v), (a, v))), f, lambda t, v: h(t)-thick, bay, rows, both=False)
+                for a, b in zip(K[:-1], K[1:]): s.wall(*(((a, v), (b, v)) if x > 0 else ((b, v), (a, v))), f, lambda t, v: h(t)-thick, [(u, v, *r) for o, u, *r in doors if o == k and a <= u < b], bay=bay, rows=rows, both=False)
         for k, t in (('a', t0), ('b', t1)):
-            if k in sides: s.glaze(*(((t, v0), (t, v1)) if k == 'a' else ((t, v1), (t, v0))), f, h(t)-thick, 2., rows, both=False)
+            if k in sides: s.wall(*(((t, v0), (t, v1)) if k == 'a' else ((t, v1), (t, v0))), f, h(t)-thick, [(t, u, *r) for o, u, *r in doors if o == k], bay=2., rows=rows, both=False)
         return h
     # ---- the steel hoops of 1985
     def hoop(s, t, vl, vr, top, foot, turn=1.4, half=.42, deep=.62, r=.075, col=WHITE, lace=1.5):
@@ -252,10 +289,10 @@ class Station:
                 for q in range(4): np.add.at(M, (J[:, p], J[:, q]), u*B[:, p]*B[:, q])
             Z = np.linalg.solve(M, y); e = z-zm-(Z[J]*B).sum(1); u = 1/(1+(e/.12)**2)**2
         return Roof(s, T, W, Z.reshape(nt, nv)+zm+tilt, float(np.median(abs(e))) if len(e) else 9.)
-    def finish(s, slug, name, replaces=(), size=None, extra_decks=(), turn=35, mats=('membrane', 'oak', 'metal'), **more):
-        """Writes the model and its card."""
-        smooth(s.m, turn, mats, roofs=True); (ROOT/'landmarks'/slug).mkdir(exist_ok=True); r = lambda *p: [round(float(x), 1) for x in p]; D = [r(*s.A(s.span[0]), *s.A(s.span[1])), *[r(*s.A(*a), *s.A(*b)) for a, b in extra_decks]]; e, n = s.A(sum(s.span)/2, float(np.mean(s.tracks)))
-        more |= {} if getattr(s, 'nodeck', False) else {'decks': D}; card(slug, name, e, n, size or round(s.span[1]-s.span[0]+20), replaces, covers=plan(s.m), **more); s.m.write(slug, f'{int(e//1500)*1500}_{int(n//1500)*1500}')
+    def finish(s, slug, name, replaces=(), size=None, extra_decks=(), turn=35, mats=('membrane', 'oak', 'metal'), across=None, **more):
+        """Writes the model and its card. across: (v0, v1) the station takes up, or a list of (t0, t1, v0, v1), 40 m long or longer. The bridges leave out 20 m on either side of a card's line; where another track or road is nearer than that, the lines are laid across the track instead, one every 40 m or less, and only this width is left out."""
+        smooth(s.m, turn, mats, roofs=True); (ROOT/'landmarks'/slug).mkdir(exist_ok=True); r = lambda *p: [round(float(x), 1) for x in p]; across = [(*s.span, *across)] if across is not None and np.ndim(across) == 1 else across; D = [*([r(*s.A(s.span[0]), *s.A(s.span[1]))] if across is None else [r(*s.A(t, v0), *s.A(t, v1)) for a, b, v0, v1 in across for t in np.linspace(a+20, b-20, int(np.ceil((b-a)/40-.01)))]), *[r(*s.A(*a), *s.A(*b)) for a, b in extra_decks]]; e, n = s.A(sum(s.span)/2, float(np.mean(s.tracks)))
+        more |= ({} if getattr(s, 'nodeck', False) else {'decks': D})|({'exits': s.exits} if s.exits else {}); card(slug, name, e, n, size or round(s.span[1]-s.span[0]+20), replaces, covers=plan(s.m), **more); s.m.write(slug, f'{int(e//1500)*1500}_{int(n//1500)*1500}')
 def zip2(L): return [np.array((a, b)) for a, b in zip(L[:-1], L[1:])]
 
 class Roof:

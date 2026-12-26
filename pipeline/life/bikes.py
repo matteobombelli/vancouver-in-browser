@@ -107,8 +107,8 @@ def twins():
     return out
 @lru_cache(12)
 def drawn(t):
-    from pipeline.streets.ways import of, U
-    W = of(t); g = U([W.bike, W.track, W.path, W.plaza, W.board, W.gravel, W.side, W.paved]).buffer(.6); shapely.prepare(g); return g
+    def make(): from pipeline.streets.ways import of, U; W = of(t); return U([W.bike, W.track, W.path, W.plaza, W.board, W.gravel, W.side, W.paved]).buffer(.6)
+    g = kept('drawn', t, [WORK/'ways'/f'{t}.parquet'], make); shapely.prepare(g); return g
 def crossings(S, reach=1.5):
     """Distances along a strip where paths cross it or end on it."""
     line = shapely.linestrings(S.p) if len(S.p) > 1 else None; out = []; w = net()['way']
@@ -117,6 +117,30 @@ def crossings(S, reach=1.5):
         if bool(w.bridge[i]) != bool(S.w.bridge): continue
         g = net()['geo'][i]; x = [p for p in shapely.get_parts(shapely.intersection(g, line)) if p.geom_type == 'Point']+[p for p in shapely.points(shapely.get_coordinates(g)[[0, -1]]) if shapely.distance(p, line) < reach]; out += [float(np.interp(line.project(p), np.r_[0, np.cumsum(np.hypot(*np.diff(S.p, axis=0).T))], S.d)) for p in x]
     return sorted(out)
+def on_deck(q, n):
+    """How far aside a path on a bridge has to run to lie on what is drawn, with 1 m to spare on both sides: the mapped line may run along the gap between two decks. 3 m at most, nothing at its ends."""
+    from pipeline.life.heights import over
+    from scipy.ndimage import gaussian_filter1d
+    o = np.arange(-4, 4.1, .5); Z = over((q[:, None]+n[:, None]*o[None, :, None]).reshape(-1, 2)).reshape(len(q), len(o), -1); on = (Z[..., 1:] > Z[..., :1]+1.5).any(-1)
+    if on[:, len(o)//2].mean() > .85: return np.zeros(len(q))        # it lies on its deck, but for a joint
+    on = on[:, 2:-2] & on[:, 4:] & on[:, :-4]; o = o[2:-2]
+    U = np.abs(o)*.2+np.where(on, 0, 3.); T = 4*np.abs(o[:, None]-o); cost = U[0]; B = []
+    for u in U[1:]: c = cost[:, None]+T; B.append(c.argmin(0)); cost = c.min(0)+u
+    k = [int(cost.argmin())]
+    for b in B[::-1]: k.append(int(b[k[-1]]))
+    i = np.arange(len(q)); return gaussian_filter1d(o[k[::-1]], 4., mode='nearest')*np.clip(np.minimum(i, i[::-1])/12, 0, 1)
+@lru_cache(24)
+def land(t): from pipeline.common.ground import Ground; return Ground(t)
+def wall(q, road):
+    """How many points (1 m apart) a path loses at its start because the ground jumps there: it runs against a wall, or into a tunnel, which is no part of these paths. In the whole region real steep paths rise .4 m a metre at most; what counts here is 1.2 m within one of the first 4 m, and 2 m in all. Dips further on stay: small bridges that are not mapped as such."""
+    q = q[:14]; t = [tile_of(*p) for p in q]
+    if len(q) < 8 or road[:5].any() or not set(t) <= set(REGION): return 0
+    z = np.zeros(len(q))
+    for name in set(t): k = np.array([x == name for x in t]); z[k] = land(name).land(q[k])
+    dz = np.abs(np.diff(z)); j = int((dz > 1.2).argmax())
+    if dz[j] <= 1.2 or j > 3: return 0
+    while j < len(dz) and dz[j] > .35: j += 1
+    return j+1 if abs(z[j]-z[0]) > 2 else 0
 def pieces(src, around):
     """The paths near a tile as lanes, cut where they cross a street (kind 1). -> lanes, {node: (those that end there, those that begin there, the paths' ends)}"""
     from pipeline.life.turns import Lane, tidy
@@ -134,7 +158,12 @@ def pieces(src, around):
             if road_way.cls[j] == 'service' and not (road_way.bridge[j] or road_way.tunnel[j]):
                 for p in shapely.get_parts(shapely.intersection(g, streets()['geo'][j])):
                     if p.geom_type == 'Point': road |= np.abs(d-g.project(p)) < 3.6
-        if high: road[:], own[:] = False, True
+        lo = hi = 0
+        if high: road[:], own[:] = False, True; q = q+nr*on_deck(q, nr)[:, None]
+        else:
+            lo, hi = wall(q, road), wall(q[::-1], road[::-1])
+            if lo or hi: d, q, nr, road, own = (x[lo:len(x)-hi] for x in (d, q, nr, road, own))
+            if len(d) < 3: continue
         own &= ~road; kind = np.where(road, 1, np.where(own, 5, 0)); cut = np.r_[0, np.flatnonzero(kind[1:] != kind[:-1])+1, len(d)]; runs = [[a, b, kind[a]] for a, b in zip(cut[:-1], cut[1:])]
         for r in runs:                                               # a few metres that are drawn as something else do not break a path; a street is crossed, not ridden along
             if r[2] == 0 and d[r[1]-1]-d[r[0]] < 25: r[2] = 5
@@ -147,12 +176,13 @@ def pieces(src, around):
         flat = np.zeros(len(d)); H = SimpleNamespace(d=d, p=q, n=nr, lo=flat, hi=flat, guide=flat*np.nan, w=SimpleNamespace(bridge=high, tunnel=False), path=True); ways = (1, -1) if not w.one[i] else (1,); prev = {1: None, -1: None}
         for a, b, k in merged:
             b2 = min(b+1, len(d))
-            if k == 0 or d[b2-1]-d[a] < .8: prev = {1: None, -1: None}; continue
+            m = tile_of(*q[(a+b2)//2])
+            if k == 0 or d[b2-1]-d[a] < .8 or m not in REGION: prev = {1: None, -1: None}; continue          # the path ends where the city does
             for way in ways:
-                x = q[a:b2]-nr[a:b2]*way*(SIDE if len(ways) > 1 else 0); m = tile_of(*q[(a+b2)//2]); l = Lane(key=('b', int(i), way, int(a)), owner=m if m in REGION else src, xy=tidy(x if way > 0 else x[::-1]), kind=5 if k == 5 else 1, allow=8, speed=SPEED if k == 5 else 14, width=1.4, dir=way, flow=OWN, strip=H); new.append(l); p = prev[way]
+                x = q[a:b2]-nr[a:b2]*way*(SIDE if len(ways) > 1 else 0); l = Lane(key=('b', int(i), way, int(a)), owner=m, xy=tidy(x if way > 0 else x[::-1]), kind=5 if k == 5 else 1, allow=8, speed=SPEED if k == 5 else 14, width=1.4, dir=way, flow=OWN, strip=H); new.append(l); p = prev[way]
                 if p is not None: u, z = (p, l) if way > 0 else (l, p); u.next.append([z.key, 1.]); z.fed = True
                 prev[way] = l
-                for e_, first in ((0, a == 0), (1, b2 == len(d))):
+                for e_, first in ((0, a == 0 and not lo), (1, b2 == len(d) and not hi)):
                     if first: at.setdefault(int((w.a, w.b)[e_][i]), ([], []))[(way > 0) == (e_ == 0)].append(l)
     return new, at
 def paths(new, at, C, lanes):

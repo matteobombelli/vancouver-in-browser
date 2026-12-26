@@ -32,7 +32,7 @@ def look(E, N, size, out, what=('lanes', 'turns')):
                 D.polygon(P(shapely.get_coordinates(g.exterior)), fill=c)
                 if name == 'road': [D.polygon(P(shapely.get_coordinates(h)), fill=(206, 212, 200)) for h in g.interiors]
         from pipeline.life.lanes import parked
-        [D.polygon(P(b), fill=(105, 105, 115)) for b in parked(t) if abs(b[0, 0]-E) < size and abs(b[0, 1]-N) < size]
+        [D.polygon(P(b), fill=(105, 105, 115)) for b in parked(t, True) if abs(b[0, 0]-E) < size and abs(b[0, 1]-N) < size]
     w = max(int(.16*k), 2); near = [t for t in sorted(REGION) if max(abs(parse(t)[0]+SRC/2-E), abs(parse(t)[1]+SRC/2-N)) < SRC/2+size/2+200]
     hues = {0: (40, 40, 40), 2: (20, 60, 200), 3: (120, 70, 20), 4: (120, 70, 20), 5: (0, 130, 40), 6: (130, 0, 160)}; turn = [(30, 30, 30, 150), (235, 110, 0, 200), (0, 100, 235, 200), (230, 0, 200, 220)]; axes = [(230, 30, 30), (0, 170, 60), (30, 80, 240), (240, 200, 0)]
     def arrow(c, col, s=1.):

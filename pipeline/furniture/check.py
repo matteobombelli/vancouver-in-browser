@@ -21,8 +21,8 @@ def check(src):
     # well above the drawn surface = on a bridge or plaza deck, whose height the drawn ground does not know
     deck = (y-surface > 2)[solid]; off = np.abs(y-surface)[solid]
     on = lambda area, m: int(sum(area.intersection(g).area > .002 for g in F[m & shapely.intersects(area, F)])) if not area.is_empty else 0
-    for a in (t.closed, t.lanes, t.deck): shapely.prepare(a)
-    road, lane, bridge = on(t.closed, ~deck), on(t.lanes, ~deck), on(t.deck, deck)
+    for a in (t.closed, t.lanes, t.bays, t.deck): shapely.prepare(a)
+    own = kind[solid] == 'bus_stop'; road, lane, bridge = on(t.closed, ~deck), on(t.lanes, ~deck & ~own)+on(t.bays, ~deck & own), on(t.deck, deck)
     fp = shapely.STRtree(footprints(t)); inside = len(set(fp.query(F[~deck], predicate='intersects')[0]))
     floating = int((off[~deck] > .05).sum())
     tree = shapely.STRtree(F); a, b = tree.query(F, predicate='intersects'); a, b = a[a < b], b[a < b]
@@ -42,6 +42,8 @@ def check(src):
         g = t.load(f'towns_{name}'); p = shapely.get_coordinates(shapely.centroid(g.geometry.values)); g = g[(p[:, 0] >= t.e0) & (p[:, 0] < t.e0+1500) & (p[:, 1] >= t.n0) & (p[:, 1] < t.n0+1500)]
         if len(g): real = int(g.real.sum()) if 'real' in g else 0; own.append(f'{name} {real} recorded, {len(g)-real} filled in')
     if own: print('  outside the City, before clearing:', '; '.join(own))
+    b = t.stops[t.stops.id.notna() & t.mine(t.stops[['e', 'n']].to_numpy(float))]; P = xy[kind == 'bus_stop']; far = cKDTree(P).query(b[['e', 'n']].to_numpy(float))[0] if len(P) and len(b) else np.full(len(b), np.inf)
+    if len(b): print(f'  bus stops with a line: {len(b)}, {int((~b.real.astype(bool)).sum())} of them not in OSM (or elsewhere there); without a pole within 25 m: {int((far > 25).sum())}', [(i, *map(round, p)) for i, p in zip(b.id[far > 25], b[['e', 'n']].to_numpy(float)[far > 25])][:6])
     J = list(signalled(t))
     print(f'  signals: {len(J)} junctions, {int((kind == "signal").sum())} signal poles, {int((kind == "phase").sum())} with a clock')
     return not (road or lane or bridge or inside or floating) and served(t, kind, xy)

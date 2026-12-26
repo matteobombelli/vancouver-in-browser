@@ -161,8 +161,11 @@ def contrast(geoms, s):
     """How well outlines sit on what the scan has standing there, for every shift: share of high cells inside minus the share in a ring round it. -> (n, 49)"""
     if not len(geoms): return np.zeros((0, 49))
     n = len(geoms)+1; ids = np.arange(1, n); high = ((s['hgt'] > 2.2) & ~s['veg']).astype('f4').ravel(); A = raster(geoms, ids, tr=s['tr']).ravel(); B = raster(list(shapely.buffer(geoms, 1.7)), ids, tr=s['tr']).ravel(); C = raster(list(shapely.buffer(geoms, .45)), tr=s['tr'], dtype='uint8').ravel()
-    B = np.where(C > 0, 0, B); a, b = np.flatnonzero(A), np.flatnonzero(B); la, lb = A[a], B[b]; ca, cb = np.maximum(np.bincount(la, minlength=n), 1), np.maximum(np.bincount(lb, minlength=n), 1); out = np.zeros((n-1, 49))
-    for k, (i, j) in enumerate(SHIFTS): d = i*N+j; out[:, k] = (np.bincount(la, high[np.clip(a+d, 0, N*N-1)], n)/ca-np.bincount(lb, high[np.clip(b+d, 0, N*N-1)], n)/cb)[1:]
+    B = np.where(C > 0, 0, B); out = np.zeros((n-1, 49)); m = 3*N+3; T = np.r_[0, np.cumsum(np.pad(high, m, mode='edge'), dtype='f8').astype('i4')]          # running sums: a row of cells under an outline is one difference, whatever its length
+    def rows(L):
+        a = np.flatnonzero(L); l = L[a]; new = np.flatnonzero(np.r_[True, (np.diff(a) != 1) | (np.diff(l) != 0)][:len(a)]); return a[new]+m, a[np.r_[new[1:], len(a)][:len(new)]-1]+m+1, l[new], np.maximum(np.bincount(l, minlength=n), 1)
+    (a0, a1, la, ca), (b0, b1, lb, cb) = rows(A), rows(B)
+    for k, (i, j) in enumerate(SHIFTS): d = i*N+j; out[:, k] = (np.bincount(la, T[a1+d]-T[a0+d], n)/ca-np.bincount(lb, T[b1+d]-T[b0+d], n)/cb)[1:]
     return out
 
 def standing(geoms, s):

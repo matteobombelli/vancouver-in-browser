@@ -20,7 +20,7 @@ class Drawn:
         for i, (_, f) in enumerate(F):
             t = np.fromfile(f'{name(f)}.f32', 'f4').reshape(-1, 3, 3); c = np.fromfile(f'{name(f)}.u8', 'u1').reshape(-1, 3); lo, hi = t.min(1), t.max(1)
             k = shapely.intersects(w, shapely.box(lo[:, 0], lo[:, 2], hi[:, 0], hi[:, 2])); T.append(t[k]); C.append(c[k]); K.append(np.full(k.sum(), i, 'i4'))
-        s.T = np.concatenate(T).astype('f8') if T else np.zeros((0, 3, 3)); s.C, s.K = np.concatenate(C), np.concatenate(K); s.lo, s.hi = s.T.min(1), s.T.max(1); s.cell = cell
+        s.T = np.concatenate(T).astype('f8') if T else np.zeros((0, 3, 3)); s.C, s.K = np.concatenate(C or [np.zeros((0, 3), 'u1')]), np.concatenate(K or [np.zeros(0, 'i4')]); s.lo, s.hi = s.T.min(1), s.T.max(1); s.cell = cell
         s.tree = shapely.STRtree(shapely.box(s.lo[:, 0], s.lo[:, 2], s.hi[:, 0], s.hi[:, 2]))
     def of(s, *layers): return np.isin(np.array(s.layer)[s.K], layers)
     def pairs(s, x, z):

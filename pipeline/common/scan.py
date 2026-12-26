@@ -54,8 +54,12 @@ def read(src, margin=0, only=None):
             if not p.exists(): continue
             r = np.load(p, mmap_mode='r'); k = np.ones(len(r), bool) if only is None else np.isin(r['c'], only)
             if a < e0 or a+LEAF > e1 or b < n0 or b+LEAF > n1: x, y = r['x']/100+a, r['y']/100+b; k &= (x >= e0) & (x < e1) & (y >= n0) & (y < n1)
-            r = np.asarray(r[k]); out.append((r['x']/100+a, r['y']/100+b, r['z']/100-50, *(r[v] for v in FIELD.values())))
-    kind = ['f8']*3+[REC[v] for v in FIELD.values()]; cat = lambda i: np.concatenate([o[i] for o in out]) if out else np.zeros(0, kind[i])
+            r = np.asarray(r[k]); out.append([r['x']/100+a, r['y']/100+b, r['z']/100-50, *(r[v].copy() for v in FIELD.values())]); del r, k
+    kind = ['f8']*3+[REC[v] for v in FIELD.values()]
+    def cat(i):       # the pieces of a field go as soon as it is whole, so that the points are never in memory twice
+        v = np.concatenate([o[i] for o in out]) if out else np.zeros(0, kind[i])
+        for o in out: o[i] = None
+        return v
     return SimpleNamespace(**{k: cat(i) for i, k in enumerate(['x', 'y', 'z', *FIELD])})
 
 if __name__ == '__main__':

@@ -55,6 +55,7 @@ class Place:
     def __init__(s, t, fp, road, cycle_half):
         s.t = t; s.road = road
         s.kerb = {False: U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4), t.lanes.buffer(.05), t.paths]), True: t.deck.buffer(.42, quad_segs=4)}
+        s.kerb['stop'] = U([t.closed.buffer(.42, quad_segs=4), t.cycle.buffer(cycle_half, quad_segs=4), t.bays.buffer(.05)])       # the platform of a bus loop is a path in the map
         for g in s.kerb.values(): shapely.prepare(g)
         s.fp = fp; s.fpt = shapely.STRtree(fp); s.grid = {}; s.dropped = {}
         near = trees(t.src)
@@ -67,9 +68,9 @@ class Place:
         return [(i, j) for i in range(int(x0//6), int(x1//6)+1) for j in range(int(y0//6), int(y1//6)+1)]
     def take(s, g):
         for c in s.cells(g): s.grid.setdefault(c, []).append(g)
-    def free(s, g, deck, skip_taken=False, clear=.12):
+    def free(s, g, deck, skip_taken=False, clear=.12, on=None):
         if not g.is_valid or g.area == 0: return False
-        if s.kerb[deck].intersects(g): return False
+        if s.kerb[deck if on is None else on].intersects(g): return False
         # wholly on the raised sidewalk or wholly off it, so nothing hangs over its edge
         if not deck and s.t.walk.intersects(g) != s.t.walk.contains(g): return False
         # not astride a step or ramp edge: the models reach 0.3 m below their anchor
@@ -89,6 +90,12 @@ class Place:
             c = p+tan*a+n*b
             if s.free(rect(*c, heading, w, d), deck, clear=clear): return c
         return None
+    def stop(s, p, heading, w, d, reach=20.):
+        """A bus stop always has its pole. No room by the rules above: on the platform itself, then the nearest free spot that is not across the road, better near the kerb (many loops lie under a drawn building)."""
+        a = np.arange(-reach, reach+.1, .3); c = np.stack(np.meshgrid(a, a), -1).reshape(-1, 2); c = c[np.hypot(*c.T) <= reach]+p; q = shapely.points(c)
+        bad = shapely.intersects(s.kerb['stop'], q); bad[s.fpt.query(q, predicate='dwithin', distance=.2)[0]] = True; c = c[~bad]; near = shapely.distance(shapely.points(c), s.t.closed)
+        c = c[np.argsort(np.hypot(*(c-p).T)+.6*near, kind='stable')]; go = shapely.linestrings(np.stack([np.broadcast_to(p, c.shape), c], 1)); over = shapely.length(shapely.intersection(go, s.t.closed)) > 1.
+        return next((q for q in [np.asarray(p), *c[~over]] if s.free(rect(*q, heading, w, d), False, on='stop')), None)
 
 ORDER = dict(signal=0, beacon=1, lamp=2, post=2, hydrant=3, bus_stop=4, post_box=5, waste_basket=6, bench=7, bollard=8)
 
@@ -98,6 +105,7 @@ def settle(d, place):
     for i in d.kind.map(ORDER).sort_values(kind='stable').index:
         r = d.loc[i]; p = np.array([r.e, r.n]); w, dp = FOOT[r.kind]; h = r.heading; deck = not np.isnan(r.deck)
         at = p if place.free(rect(*p, h, w, dp), deck) else place.find(p, h, w, dp, deck, 7 if r.kind in ('signal', 'beacon') else 4)
+        if at is None and r.kind == 'bus_stop' and not deck: at = place.stop(p, h, w, dp)
         if at is None: place.dropped[r.kind] = place.dropped.get(r.kind, 0)+1; continue
         keep[i] = True; place.take(rect(*at, h, w, dp)); move = at-p
         d.loc[i, ['e', 'n']] = at
@@ -145,8 +153,8 @@ def items(t, d, fp, lidar, cycle_half):
         add(9, 'art', p, seed=variant, reach=2)
 
     det = load('osm_detail'); inf = load('osm_infrastructure')
-    stops = det[det.kind == 'highway=bus_stop']; poles = d[d.kind == 'bus_stop'][['e', 'n']].to_numpy(float)
-    for p, tg in zip(xy(stops), stops.tags.map(tags)):
+    poles = d[d.kind == 'bus_stop'][['e', 'n']].to_numpy(float)
+    for p, tg in zip(t.stops[['e', 'n']].to_numpy(float), t.stops.tags):
         if len(poles) and (i := np.linalg.norm(poles-p, axis=1)).min() < 4: p = poles[i.argmin()]
         q, tan, *_ = road(p); out = unit(p-q); ahead = np.array([-out[1], out[0]])   # travel direction, the kerb on its right
         shelter = tg.get('shelter') == 'yes'

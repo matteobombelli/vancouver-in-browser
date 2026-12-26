@@ -1,4 +1,4 @@
-"""Horseshoe Bay ferry terminal: the large double-ended car ferry at berth 3 and the small one at berth 2 as the 2022 scan caught them, the lift gantries over the ramps, the wing walls that catch the bows and the covered gangways.
+"""Horseshoe Bay ferry terminal: the small car ferry at berth 2 as the 2022 scan caught it, the lift gantries over the ramps, the wing walls that catch the bows and the covered gangways.
 Sizes, decks, bridges, funnel and gantries are read off the scan; paint, windows, boats and rails are drawn from knowledge, without any name or badge. Piers, ramp decks and the walkway over the lanes are the pipeline's.
 usage: python landmarks/horseshoe-bay-terminal/build.py"""
 import sys, pathlib, numpy as np; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes')); from shapes import *; import kit
@@ -23,36 +23,8 @@ def wheelhouse(F, u0, u1, half, z0, z1, q):
     F.box(u0, u1, -half, half, z0, z1, WHITE, 'painted', topcol=DECK); a = u1 if q > 0 else u0; e = a+q*.06
     for v0, v1 in zip(np.linspace(-half+.3, half-.3, 9)[:-1], np.linspace(-half+.3, half-.3, 9)[1:]): m.quad(F.at(e, v0+.12, z1-1.5), F.at(e, v1-.12, z1-1.5), F.at(e, v1-.12, z1-.45), F.at(e, v0+.12, z1-.45), GLASS, 'glass', (*(F.u*q), 0))
     windows(F, lambda u: half, z1-1.5, z1-.45, u0+.3, u1-.3, 1.7, .8); F.box(u0-.3, u1+.3, -half-.4, half+.4, z1, z1+.18, WHITE, 'painted', True)
-# ---- the big ship: 139 by 27 metres, the same at both ends
-A = Frame(m, 480341.2, 5469384.6, 11.32); T = [(0, 13.4), (36, 13.4), (44, 12.4), (48, 11.3), (52, 10.3), (56, 9.), (60, 7.1), (64, 4.9), (67, 3.3), (69.5, 2.4)]; f = lambda u: float(np.interp(abs(u), *zip(*T))); slim = lambda u: f(u)*(.96 if abs(u) < 50 else .8)
-body(A, f, 1.1, 7.5, -69.5, 69.5, WHITE, 3.4, DECK, g=lambda u: f(u)*(.985 if abs(u) < 50 else .9)); body(A, lambda u: f(u)*(.985 if abs(u) < 50 else .9), -1.5, 1.1, -69.5, 69.5, BLUE, 3.4, g=slim)
-S = np.linspace(-66, 66, 40)
-for a, b in zip(S[:-1], S[1:]):
-    for q in (-1, 1): m.quad(A.at(a, q*(f(a)+.04), 6.9), A.at(b, q*(f(b)+.04), 6.9), A.at(b, q*(f(b)+.04), 7.35), A.at(a, q*(f(a)+.04), 7.35), BLUE, 'painted', (*(A.v*q), 0))
-windows(A, f, 3.9, 5.7, -46, 46, 5.2, .62, DARK, 'painted')                                               # openings along the car deck
-for s in (-1, 1):                                                                                         # the ends: a well with doors at car-deck height between two raised sides
-    u0, u1 = sorted((s*47, s*57.5)); S = np.linspace(u0, u1, 4)
-    for a, b in zip(S[:-1], S[1:]):
-        for q in (-1, 1):
-            i = 4.1; o = (f(a), f(b)); m.quad(A.at(a, q*i, 10.2), A.at(b, q*i, 10.2), A.at(b, q*o[1], 10.2), A.at(a, q*o[0], 10.2), DECK, 'painted', UP); m.quad(A.at(a, q*o[0], 7.5), A.at(b, q*o[1], 7.5), A.at(b, q*o[1], 10.2), A.at(a, q*o[0], 10.2), WHITE, 'painted', (*(A.v*q), 0)); m.quad(A.at(a, q*i, 7.5), A.at(b, q*i, 7.5), A.at(b, q*i, 10.2), A.at(a, q*i, 10.2), WHITE, 'painted', (*(-A.v*q), 0))
-            m.tube(A.at(a, q*(o[0]-.1), 11.2), A.at(b, q*(o[1]-.1), 11.2), .04, .04, RAIL, 'steel', 3); m.tube(A.at(a, q*(o[0]-.1), 10.2), A.at(a, q*(o[0]-.1), 11.2), .04, .04, RAIL, 'steel', 3)
-    e = s*57.5; [m.quad(A.at(e, q*4.1, 7.5), A.at(e, q*f(e), 7.5), A.at(e, q*f(e), 10.2), A.at(e, q*4.1, 10.2), WHITE, 'painted', (*(A.u*s), 0)) for q in (-1, 1)]; m.quad(A.at(s*47.02, -4.1, 7.5), A.at(s*47.02, 4.1, 7.5), A.at(s*47.02, 4.1, 10.2), A.at(s*47.02, -4.1, 10.2), DARK, 'painted', (*(A.u*s), 0))
-    for a, b in zip((57.5, 61, 64.5, 67.5), (61, 64.5, 67.5, 69.5)):
-        for q in (-1, 1): p = lambda u, z: A.at(s*u, q*f(u), z); m.quad(p(a, 7.5), p(b, 7.5), p(b, 8.6), p(a, 8.6), WHITE, 'painted', (*(A.v*q), 0)); m.quad(p(a, 7.5), p(b, 7.5), p(b, 8.6), p(a, 8.6), WHITE, 'painted', (*(-A.v*q), 0))
-body(A, f, 7.5, 10.4, -47, 47, WHITE, 4.7, DECK); windows(A, f, 8.3, 9.5, -45, 45, 2.5); g = lambda u: f(u)-.5; body(A, g, 10.4, 13.05, -46, 46, WHITE, 4.6, DECK); windows(A, g, 11.1, 12.3, -44, 44, 2.5)
-for u0, u1 in ((-47, -20), (-10, 9), (20, 47)): A.box(u0, u1, -7.4, 7.4, 13.05, 15.6, WHITE, 'painted', topcol=DECK); windows(A, lambda u: 7.4, 13.8, 14.9, u0+1, u1-1, 2.6)
-for s in (-1, 1):
-    u0, u1 = sorted((s*39, s*47.6)); wheelhouse(A, u0, u1, 7.4, 15.6, 17.3, s); m.tube(A.at(s*39.5, 0, 17.3), A.at(s*39.5, 0, 24), .16, .07, WHITE, 'steel', 5); m.tube(A.at(s*39.5, -1.8, 21.6), A.at(s*39.5, 1.8, 21.6), .08, .08, WHITE, 'steel', 4); A.box(s*39.5-.2, s*39.5+.2, -1.1, 1.1, 22.4, 22.7, GREY, 'steel', True)
-    for q in (-1, 1): u0, u1 = sorted((s*43.4, s*46)); A.box(u0, u1, *sorted((q*7.4, q*12.2)), 15.3, 15.6, WHITE, 'painted', True)
-P = [A.xy(u, v) for u, v in ((-6.5, -1.7), (-5.6, -2.5), (2.2, -2.5), (3.4, -1.2), (3.4, 1.2), (2.2, 2.5), (-5.6, 2.5), (-6.5, 1.7))]; prism(m, P, 15.6, 20.2, WHITE, 'painted'); prism(m, P, 20.2, 21.4, BLUE, 'painted', topcol=DARK); [m.tube(A.at(u, v, 21.4), A.at(u, v, 22.1), .28, .28, DARK, 'steel', 6, True) for u in (-3.8, -1.5) for v in (-.8, .8)]
-rail(A, lambda u: g(u)-.15, 13.05, -46, 46)
-for q in (-1, 1):                                                                                         # boats and raft canisters along the sun deck
-    for u in (-31, 27):
-        F = Frame(m, *A.xy(u, q*10.4), 11.32); p = lambda x, y, z: F.at(x, y, z); R = [(-3.9, 0), (-3., -1.2), (3., -1.2), (3.9, 0), (3., 1.2), (-3., 1.2)]; lo = [p(x*.8, y*.5, 14.0) for x, y in R]; hi = [p(x, y, 15.0) for x, y in R]; tp = [p(x*.85, y*.55, 15.8) for x, y in R]
-        for i in range(6): j = (i+1) % 6; c = np.array(p(0, 0, 14.8)); m.quad(lo[i], lo[j], hi[j], hi[i], ORANGE, 'painted', (np.array(lo[i])+hi[j])/2-c); m.quad(hi[i], hi[j], tp[j], tp[i], ORANGE, 'painted', (np.array(hi[i])+tp[j])/2-c+(0, 0, .4))
-        m.quad(tp[0], tp[1], tp[2], tp[3], ORANGE, 'painted', UP); m.quad(tp[0], tp[3], tp[4], tp[5], ORANGE, 'painted', UP); [m.tube(p(x, -q*1.7, 13.05), p(x, -q*1.2, 16.3), .1, .1, WHITE, 'steel', 4) for x in (-2.6, 2.6)]; [m.tube(p(x, -q*1.2, 16.3), p(x, q*.3, 16.4), .1, .1, WHITE, 'steel', 4) for x in (-2.6, 2.6)]
-    for u in np.arange(-17, 18, 2.2): m.tube(A.at(u-.7, q*11.6, 13.6), A.at(u+.7, q*11.6, 13.6), .38, .38, WHITE, 'painted', 6, True)
-for u in np.arange(-42, 43, 12.): [m.quad(*[A.at(u+a, q*(g(u)+.06), z) for a, z in ((-.25, 12.6), (.25, 12.6), (.25, 12.85), (-.25, 12.85))], (255, 246, 226), 'lamp', (*(A.v*q), 0)) for q in (-1, 1)]
+# ---- berth 3: its big ferry, 139 by 27 metres, sails in pipeline/life/rides_water.py; here only her place and her outline, for the wing walls, the gangway and "covers" (the scan caught her lying here)
+A = Frame(m, 480341.2, 5469384.6, 11.32); T = [(0, 13.4), (36, 13.4), (44, 12.4), (48, 11.3), (52, 10.3), (56, 9.), (60, 7.1), (64, 4.9), (67, 3.3), (69.5, 2.4)]; f = lambda u: float(np.interp(abs(u), *zip(*T)))
 # ---- the small ship: 96 by 21 metres, an open car deck with the cabin across its middle
 B = Frame(m, *Frame(m, 480295.04, 5469332.37, 9.13).xy(3.5, 0), 11.7); T2 = [(0, 10.6), (26, 10.6), (34, 9.8), (40, 8.2), (44, 6.), (47, 3.6), (48, 2.8)]; h = lambda u: float(np.interp(abs(u), *zip(*T2))); dk = 1.4
 body(B, h, .9, dk, -48, 48, WHITE, 4., DECK, g=h); body(B, h, -1.5, .9, -48, 48, BLUE, 4., g=lambda u: h(u)*.92); hh = lambda u: h(u)-.02

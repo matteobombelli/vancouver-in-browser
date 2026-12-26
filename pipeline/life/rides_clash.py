@@ -1,7 +1,21 @@
 """Do two trains ever get in each other's way? meet(a, b, ...) looks at every moment; best(...) finds the start times that keep them apart. For pipeline/life/rides.py and rides_check.py."""
-import warnings, numpy as np, shapely
+import os, warnings, numpy as np, shapely
+from multiprocessing import get_context
 WIDE, HOUR = 2.05, 3600                                  # nearer than this it is the same track; some neighbouring SkyTrain tracks are drawn only 2.1 to 2.6 m apart
-_on = {}
+_on = {}; _work = None
+def _one(x): return _work(x)
+def abreast(f, items, warm=1):
+    """f(x) for the items in their order, after the first `warm` ones many at a time side by side. This process is copied for it, so f may use all there is; what it returns should be small. Whoever has found what will do just stops asking."""
+    global _work; items = list(items)
+    for x in items[:warm]: yield f(x)
+    if len(items) > warm:
+        _work = f
+        with get_context('fork').Pool(min(max((os.cpu_count() or 2)-4, 2), len(items)-warm)) as p: yield from p.imap(_one, items[warm:])
+def known(a, others):
+    """Works out all onto() of trip a and these [(trip, start, every)] once, before copies of this process do it each for itself."""
+    for b, _, _ in others:
+        for ca, _, _ in a.legs:
+            for cb, _, _ in b.legs: onto(ca, cb)
 def onto(a, b):
     """For every point of course a: how far along course b the same place is, nan where b is not within WIDE of it (or passes over or under, or where nobody sees it: two tunnels are not one on top of the other here)."""
     if (id(a), id(b)) not in _on:
@@ -27,7 +41,7 @@ def meet(a, sa, ea, b, sb, eb, gap=30., step=2., same=False):
     return out
 def best(a, ea, others, grid=10., gap=30.):
     """The start in [0, ea) for trip a (one train every ea s) that keeps it clear of the others [(trip, start, every)] with the most time to spare; None if there is none."""
-    free = np.array([not any(meet(a, s, ea, b, sb, eb, gap, 4.) for b, sb, eb in others) for s in np.arange(0, ea, grid)]); n = len(free)
+    known(a, others); free = np.array(list(abreast(lambda s: not any(meet(a, s, ea, b, sb, eb, gap, 4.) for b, sb, eb in others), np.arange(0, ea, grid)))); n = len(free)
     if not free.any(): return None
     if free.all(): return 0.
     run = np.array([next((k for k in range(n) if not (free[(i-k) % n] and free[(i+k) % n])), n) for i in range(n)]); return float(run.argmax()*grid)

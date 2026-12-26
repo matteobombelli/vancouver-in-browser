@@ -4,13 +4,14 @@ a car seen at a kerb is snapped to it and aligned; one seen in a travel lane (or
 nearby or is dropped. Kerb spaces, lane garage pads, driveways and the bays of car parks (bays.py) that the scan found empty are filled to a
 plausible share (flag INVENTED), seeded from position. Run it after pipeline.yards.pack, which draws the driveways, and pipeline.ground.paint, which knows what is paved. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
 import sys, json, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
+from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.landmarks import low
-from pipeline.common.ground import height
+from pipeline.common.ground import height, padded, PAD as GPAD
 from pipeline.common import parts
 from pipeline.common.grid import WORK, OUT, SRC, parse
 from pipeline.streets import pack as streets
@@ -110,13 +111,14 @@ class Tile:
         rule = load('dnv_kerb_rules'); rule = rule[rule.kind.isin(['no parking', 'no stopping', 'bus zone', 'loading zone', 'commercial loading zone'])]
         s.no = dict(crosswalk=s.cross.buffer(1.), mouth=union(mouths+list(shapely.buffer(gates, 3.5))), hydrant=union([shapely.Point(kerb_at(p)).buffer(5.) for p in hyd]),
                     bike=union([green, cyc]), rule=union(shapely.buffer(rule.geometry.values, 2.2, cap_style='flat')), water=s.water)
-        stops = [*shapely.get_coordinates(infra[infra['class'].eq('bus_stop') & (infra.geom_type == 'Point')].geometry.values)]
-        od = load('osm_detail'); stops += [*shapely.get_coordinates(od[od.kind.eq('highway=bus_stop')].geometry.centroid.values)]
+        from pipeline.furniture.stops import table                   # OSM's stops and TransLink's, as furniture.pack puts them up
+        od = load('osm_detail'); b = table(); b = b[(np.abs(b.e-s.e0-750) < 800) & (np.abs(b.n-s.n0-750) < 800)]
         zonesb = []
-        for p in stops:                                              # 30 m before the stop, 6 m after, on its side of the street
+        for p, way, real in zip(b[['e', 'n']].to_numpy(float), b.way, b.real):       # 30 m before the stop, 6 m after, on its side of the street
             rd = s.road(p)
             if not rd: continue
-            d, off, W, n, _ = rd; sign = s.flow(p, d) or (-1 if off > 0 else 1); side = 1 if off > 0 else -1
+            d, off, W, n, _ = rd; sign = s.flow(p, d) or (-1 if off > 0 else 1); side = 1 if off > 0 else -1; along = np.array([np.sin(np.radians(way)), np.cos(np.radians(way))]) @ d
+            if not real and abs(along) > .5: sign = 1 if along > 0 else -1; side = -sign             # TransLink's points can lie across the street: the kerb on the right of the bus
             k = p-n*off+n*side*W/2; u = d*sign; inw = -n*side
             zonesb.append(shapely.Polygon([k-u*30-inw*1.5, k+u*6-inw*1.5, k+u*6+inw*3.5, k-u*30+inw*3.5]))
         s.no['bus'] = union(zonesb)
@@ -224,9 +226,11 @@ def split(uv, h, idx, lot, out, depth=0):
 
 def detect(t):
     """Fitted vehicles from the returns: list of dicts."""
-    f = scan_read(t.src, PAD)
-    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = np.asarray(f.classification); inten = np.asarray(f.intensity)
-    low = np.flatnonzero(c == 0); P = np.c_[x[low], y[low]]; h = z[low]-t.ground(P)
+    f = scan_read(t.src, PAD, only=(0,))                             # what the survey left unnamed; the ground and the plants are most of the points
+    x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); inten = np.asarray(f.intensity)
+    # what is far above all ground near it (towers: two returns in three downtown) goes first, and the rest a million at a time: asking for the ground under nine million points at once took 4 GB and 40 s
+    g = maximum_filter(padded(t.src), 9); i, j = (np.clip(np.round(v), 0, len(g)-1).astype(int) for v in (y-t.n0+GPAD, x-t.e0+GPAD)); low = np.flatnonzero(z < g[i, j]+15); del i, j
+    P = np.c_[x[low], y[low]]; h = z[low]-np.concatenate([np.zeros(0), *(t.ground(P[k:k+10**6]) for k in range(0, len(P), 10**6))])
     ok = (h > .35) & (h < 12) & (P[:, 0] >= t.e0-PAD) & (P[:, 0] < t.e0+SRC+PAD) & (P[:, 1] >= t.n0-PAD) & (P[:, 1] < t.n0+SRC+PAD)
     P, h, inten = P[ok], h[ok], inten[low][ok]
     last = (np.asarray(f.return_number) == np.asarray(f.number_of_returns))[low][ok]
@@ -678,7 +682,7 @@ def run(src):
     pads(t, placed, returns); driveways(t, placed, returns); fill_lots(t, placed, returns)
     cars = [c for c in placed.cars if mine(t, c['c'])]
     colours(cars, list(parse(src)))
-    up = []
+    up = []; del returns
     if len(pd.read_parquet(WORK/'G5'/f'{src}_buildings.parquet', columns=['bid'])):
         from pipeline.cars.decks import find
         up = [dict(c, place='deck', flags=0) for c in find(src)[2]]    # car-park roofs, dealt and painted on their own seed

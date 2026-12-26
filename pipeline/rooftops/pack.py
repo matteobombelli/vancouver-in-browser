@@ -140,8 +140,11 @@ def wall_colour(sc, bid):
 def parapets(sc):
     """bid -> list of (rim polygon ring, roof height, parapet height, measured?, building id, segments)."""
     x, y, z, i, j = sc.all
-    edge = ndi.distance_transform_edt((ndi.minimum_filter(sc.id, 3) == sc.id) & (ndi.maximum_filter(sc.id, 3) == sc.id) & (sc.id > 0), sampling=R)
-    bid_at = sc.id[i, j]; over = z-sc.z[i, j]; e = edge[i, j]
+    e = np.zeros(len(i)); B, M = 1000, 20                       # metres to the roof's edge, in strips with 5 m around them: right up to 3 m, more than that is not asked
+    for a in range(0, sc.n, B):
+        lo = max(a-M, 0); q = sc.id[lo:a+B+M]; k = (i >= a) & (i < a+B)
+        if k.any(): e[k] = ndi.distance_transform_edt((ndi.minimum_filter(q, 3) == q) & (ndi.maximum_filter(q, 3) == q) & (q > 0), sampling=R)[i[k]-lo, j[k]]
+    bid_at = sc.id[i, j]; over = z-sc.z[i, j]
     def per(mask, q):
         return pd.Series(over[mask]).groupby(bid_at[mask]).agg(['median' if q is None else (lambda v: v.quantile(q)), 'size']).set_axis(['v', 'n'], axis=1)
     rim = per((e < .6) & (over > -.6) & (over < 1.8), .7); mid = per((e > 1.2) & (e < 3) & (abs(over) < 1), None)

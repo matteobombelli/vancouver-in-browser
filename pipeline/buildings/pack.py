@@ -17,6 +17,7 @@ from pipeline.common.pieces import pieces
 from pipeline.buildings.fronts import Fronts
 from pipeline.buildings.reconstruct import prism
 from pipeline.buildings import porch
+from pipeline.streets.ways import safe
 TRIM = 300                               # metres from a 500 m leaf at which its fascias, soffits and porches appear
 NEAR, FAR, SKYLINE = 900, 2200, 5000          # metres from the camera where level 1, level 2 and the boxes take over
 REC = np.dtype([('x', '<u2'), ('z', '<u2'), ('base', '<u2'), ('wall', '<u2'), ('eave', 'u1'), ('ridge', 'u1'), ('long', 'u1'), ('wide', 'u1'), ('yaw', 'u1'), ('look', 'u1'), ('seed', 'u1'), ('cell', 'u1'), ('roof', '<u2'), ('size', 'u1'), ('alpha', 'u1')])
@@ -77,7 +78,7 @@ def stack(x, tol, gap, least, most=5):
         h = [np.average(z[g], weights=A[g]) for g in groups]; k = int(np.argmin([A[g].sum() for g in groups])); j = min((j for j in (k-1, k+1) if 0 <= j < len(groups)), key=lambda j: abs(h[j]-h[k])); groups[min(j, k)] = groups[j]+groups[k]; del groups[max(j, k)]
     F, below = [], x['ground']
     for k, g in enumerate(groups):
-        top = float(np.average(z[g], weights=A[g])); P = shapely.union_all([roofs[i][0] for h in groups[k:] for i in h]).buffer(.3, join_style='mitre').buffer(-.3, join_style='mitre').simplify(tol)
+        top = float(np.average(z[g], weights=A[g])); P = safe(shapely.union_all, [roofs[i][0] for h in groups[k:] for i in h]).buffer(.3, join_style='mitre').buffer(-.3, join_style='mitre').simplify(tol)
         for q in shapely.get_parts(P):
             if q.geom_type == 'Polygon' and q.area >= min(least, 10): F += prism(shapely.Polygon(q.exterior, [r for r in q.interiors if shapely.Polygon(r).area > 4*least]), below, top)
         below = top

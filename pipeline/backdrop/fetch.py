@@ -14,5 +14,5 @@ def run():
     with rasterio.open(S3+DTM) as d:
         w = from_bounds(*transform_bounds('EPSG:26910', d.crs, *BOX, densify_pts=41), d.transform).round_offsets().round_lengths(); a = d.read(1, window=w)
         reproject(a, out, src_transform=d.window_transform(w), src_crs=d.crs, src_nodata=d.nodata, dst_transform=T, dst_crs='EPSG:26910', dst_nodata=np.nan, resampling=Resampling.bilinear)
-    print('read', a.shape, f'{np.isfinite(out).mean():.1%} covered'); np.savez_compressed(WORK/'D8/dem.npz', z=out)
+    print('read', a.shape, f'{np.isfinite(out).mean():.1%} covered'); (WORK/'D8').mkdir(parents=True, exist_ok=True); np.savez_compressed(WORK/'D8/dem.npz', z=out)
 if __name__ == '__main__': run()

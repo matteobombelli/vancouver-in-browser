@@ -8,7 +8,7 @@ A crossing (kind 3) lies on the carriageway, whole from kerb to kerb; two only w
 Arrays beyond docs/LIFE.md: `road` u1: 1 = along a lane or a street without pavement, where people keep to the edge; `mouth` u1: 1 = sidewalk over the mouth of a lane; `door_kind` u1: 0 shop, 1 main door of a building, 2 home (every third is there);
 `over_of` u4: checksums of the roads tiles (this one, then those in `near`) from which `over` was made: if they differ from what is there, --over has to run again (walks_check says so).
 REAL: sidewalks, paths, crossings, signals, doors, stops, benches, café sets, pitches. INVENTED: how busy a way is (crowd, rhythm: from shops, offices, stations, parks near by) and who stands where (walks_spots.py)."""
-import json, os, pickle, sys, time, zlib, numpy as np, pandas as pd, shapely
+import json, os, sys, time, zlib, numpy as np, pandas as pd, shapely
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,12 +19,13 @@ from pipeline.common.scan import city
 from pipeline.life import table
 from pipeline.life.walks_ground import FINE, HERE, OFF, REACH, cast, cover, furniture, pieces, things
 from pipeline.life.walks_decks import climb
-from pipeline.life.walks_net import BRIDGE, CROSSING, EDGE, LAWN, PATH, PIER, PLATFORM, SEAWALL, SIDEWALK, SQUARE, STAIRS, TRAIL, ends, raw, sea, site, sub, unit
+from pipeline.life.walks_net import BRIDGE, CROSSING, EDGE, LAWN, PATH, PIER, PLATFORM, SEAWALL, SIDEWALK, SQUARE, STAIRS, TRAIL, ends, once, raw, sea, site, sub, unit
 from pipeline.streets.pack import Lift
 from pipeline.streets.ways import U, area, flag, polygons
 XZ, Y, LOW = .05, .025, -50                                          # units of positions and heights
 BODY, KERBSIDE, STEP = .25, .35, .5                                  # half a person; how far from the kerb; stations along a way
 SIDES = ((-1, 0), (1, 0), (0, -1), (0, 1))
+LANE, NARROW, PASS, TALK = 2.1, 1.3, 1.6, (4, 5)                                # nobody stands nearer to the middle of a lane, of a back lane or bicycle lane; acts that need another
 near = lambda src, s: '_'.join(str(v+d*SRC) for v, d in zip(parse(src), SIDES[s]))
 
 # ---- the tile's edge
@@ -66,18 +67,18 @@ def clip(src):
     return np.array(G, object), np.array(K, int), np.array(C, int).reshape(-1, 2)
 def gates(src):
     """Where ways leave the tile to the east (1) and north (3), as both tiles see it: {side: points}, how high where that is on a deck {side+4: NaN on the ground}, how high in any case {side+8}. Moved off whatever stands there."""
-    f = HERE/'gates'/f'{src}.pkl'; from_ = [HERE/'raw'/f'{src}.pkl', Path(__file__).with_name('walks_net.py')]; raw(src)
-    if f.exists() and all(p.stat().st_mtime < f.stat().st_mtime for p in from_) and 9 in (old := pickle.loads(f.read_bytes())): return old
+    raw(src); return once(HERE/'gates'/f'{src}.pkl', [HERE/'raw'/f'{src}.pkl', Path(__file__).with_name('walks_net.py')], lambda: gates_(src))
+def gates_(src):
     G, K, C = clip(src); out = {}; F = free(src); D = raw(src).deck
     for side in (1, 3):
         have = near(src, side) in city(); i, j = np.nonzero(C == side) if have and len(G) else (np.zeros(0, int),)*2; p = shapely.get_coordinates(shapely.get_point(G[i], np.where(j == 0, 0, -1))) if len(i) else np.zeros((0, 2)); axis = 1 if side == 1 else 0
         o = np.lexsort([p[:, 1-axis], p[:, axis]]); p, i = p[o], i[o]; k = np.r_[True, (np.hypot(*np.diff(p, axis=0).T) > .3) | ((K[i[1:]] == BRIDGE) != (K[i[:-1]] == BRIDGE))] if len(p) else np.zeros(0, bool); p, i = p[k], i[k]; up = K[i] == BRIDGE; out[side+4] = np.array([D['z'][np.hypot(*(D['xy']-q).T).argmin()] if u else np.nan for q, u in zip(p, up)]); out[side] = np.where(up[:, None], p, F.move(p, np.isin(K[i], (EDGE,)), along=axis)) if len(p) else p; out[side+8] = np.where(up, out[side+4], Walks(src).ground(out[side])) if len(p) else np.zeros(0)
-    f.parent.mkdir(parents=True, exist_ok=True); t = f.with_suffix(f'.{os.getpid()}'); t.write_bytes(pickle.dumps(out)); os.replace(t, f); return out
+    return out
 
 # ---- what is free
 class Free:
     def __init__(s, src):
-        s.site = S = site(src); g, z, k, up = things(src); g = g[~up]; s.kind = k[~up]; s.thing = g; s.thick = pieces(shapely.buffer(g, BODY+.02, quad_segs=3)); s.kerb = pieces(S.W.closed.buffer(KERBSIDE, quad_segs=3)); s.lane = pieces([S.W.lanes, S.W.service, S.W.closed, S.W.apron, S.W.shoulder])
+        s.site = S = site(src); g, z, k, up = things(src); g = g[~up]; s.kind = k[~up]; s.thing = g; s.thick = pieces(shapely.buffer(g, BODY+.02, quad_segs=3)); s.kerb = shapely.buffer(S.road, KERBSIDE, quad_segs=3); s.lane = pieces([S.W.lanes, S.W.service, S.W.closed, S.W.apron, S.W.shoulder])
         s.T = {k: shapely.STRtree(getattr(s, k)) for k in ('thick', 'kerb', 'lane')} | {'hard': S.hard_, 'road': S.road_, 'water': S.water_}; s.hard, s.road, s.water = S.hard, S.road, S.water
     def on(s, what, p):
         out = np.zeros(len(p), bool); out[s.T[what].query(shapely.points(p), predicate='intersects')[0]] = True; return out
@@ -191,7 +192,7 @@ def thin(V, tol, high=None):
             k = int(np.searchsorted(d[a:b+1], (d[a]+d[b])/2))
         k = min(max(k, 1), b-a-1); keep[a+k] = True; stack += [(a, a+k), (a+k, b)]
     return np.flatnonzero(keep)
-TOL = (.08, .05, .2, 1.5)                                           # and 0.025 in height on stairs and within KERB m of a kerb
+TOL = (.1, .05, .3, 1.5)                                            # and 0.025 in height on stairs and within KERB m of a kerb
 KERB = 1.2
 opened = lambda v, n: maximum_filter1d(minimum_filter1d(v, n, mode='nearest'), n-2, mode='nearest')
 calm = lambda v: np.minimum(np.maximum(opened(v, 49), np.minimum(opened(v, 5), .8)), 2.2)          # a band without its short bays, but a narrow place stays short; nobody needs more than 2.5 m
@@ -535,7 +536,7 @@ class Walks:
         d = doors(s.src); d = d[d.kind.isin(['shop', 'main', 'home']) & (d.x >= s.e0) & (d.x < s.e0+SRC) & (d.y >= s.n0) & (d.y < s.n0+SRC)].reset_index(drop=True); n = d[['nx', 'ny']].to_numpy(float); p = d[['x', 'y']].to_numpy(float); foot = p+n*(d.depth.to_numpy(float)+.45)[:, None]; row, at = s.reach(foot, 26.); k = (row >= 0) & (~d.kind.eq('home').to_numpy() | (np.arange(len(d)) % 3 == 0)); s.door = SimpleNamespace(face=np.degrees(np.arctan2(*n[k].T)) % 360, xy=foot[k], row=row[k], at=at[k], kind=np.where(d.kind[k] == 'shop', 0, np.where(d.kind[k] == 'main', 1, 2)).astype('u1')); s.door.z = s.ground(s.door.xy)
     def spots(s):
         from pipeline.life.walks_spots import Places
-        P = Places(s).rows; xy = np.array([p[0] for p in P]).reshape(-1, 2); on = (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC); f = {n: np.array([p[i] for p in P]) if len(P) else np.zeros(0) for i, n in enumerate(('face', 'act', 'seat', 'rhythm', 'group', 'use'), 1)}
+        P = Places(s).rows; xy = np.array([p[0] for p in P]).reshape(-1, 2); on = (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC); f = {n: np.array([p[i] for p in P]) if len(P) else np.zeros(0) for i, n in enumerate(('face', 'act', 'seat', 'rhythm', 'group', 'use', 'want', 'rank'), 1)}
         row, at = s.reach(xy, 30.); far = row < 0; row[far], at[far] = s.reach(xy[far], 90., ('house', 'fence', 'landmark')); z = s.ground(xy) if len(xy) else np.zeros(0); k = on & (row >= 0) & ~(s.miss if len(xy) else False); s.spot = SimpleNamespace(xy=xy[k], row=row[k], at=at[k], z=z[k], **{n: v[k] for n, v in f.items()})
     def room(s, p, clear=.4):
         """True where a person fits: `clear` from everything, off the road."""
@@ -556,25 +557,44 @@ class Walks:
                  link0=np.r_[0, np.cumsum([len(l) for l in link])].astype('u4'), link=np.array([x for l in link for x in l], 'u4'), crowd=crowd, rhythm=rhythm, guard=guard, sig=sig, over0=np.zeros(len(W)+1, 'u4'), over=np.zeros(0, 'u4'), over_at=np.zeros((0, 2), 'u2'),
                  door=np.c_[D.row, np.round(D.at*10)].astype('u4').reshape(-1, 2), door_xz=xz(D.xy), door_y=up(D.z), door_kind=D.kind,
                  spot=np.c_[P.row, np.round(P.at*10)].astype('u4').reshape(-1, 2), spot_xz=xz(P.xy), spot_y=up(P.z), spot_yaw=np.round(-P.face*256/360).astype(int).astype('u1'), spot_act=P.act.astype('u1'), spot_seat=P.seat.astype('u1'), spot_rhythm=P.rhythm.astype('u1'), spot_group=P.group.astype('u2'), spot_use=P.use.astype('u1'))
+        (HERE/'spots').mkdir(exist_ok=True); all_ = {k: v for k, v in A.items() if k[:4] == 'spot'}; f = HERE/'spots'/f'{s.src}.npz'; t = f.with_name(f'.{s.src}.{os.getpid()}.npz'); np.savez_compressed(t, band=A['band'], want=P.want.astype('u1'), rank=P.rank.astype('u1'), **all_); os.replace(t, f); A.update(taken(all_, P.want.astype(int), P.rank.astype(int), np.ones(len(P.want), bool)))
         return table.write('walks', s.src, A, dict(near=[*s.slot]))
+def taken(S, want, rank, ok):
+    """The places people use of all that were laid out: those that are `ok`; at a bus stop the best `want` of them, in the order they have. Nobody is left talking to himself."""
+    g = S['spot_group'].astype(int); ok = ok.copy(); talk = np.isin(S['spot_act'], TALK); n = np.bincount(g[ok], minlength=g.max(initial=0)+1); ok &= ~(talk & (g > 0) & (n[g] < 2)); i = np.flatnonzero(ok & (want > 0)); i = i[np.lexsort([rank[i], g[i]])]; nth = np.arange(len(i))-np.searchsorted(g[i], g[i]); ok[i[nth >= want[i]]] = False
+    return {k: v[ok] for k, v in S.items()}
+def by_lanes(xy, z, G, H, K):
+    """Too near the middle line of a lane at the same height: a bus is 1.3 m wide on each side and swings out."""
+    p = shapely.points(xy); i, j = shapely.STRtree(G).query(p, predicate='dwithin', distance=LANE); d = shapely.distance(p[i], G[j]); k = d < np.where(np.isin(K[j], (3, 5)), NARROW, LANE); i, j = i[k], j[k]; a = shapely.line_locate_point(G[j], p[i]); bad = np.zeros(len(p), bool)
+    for x, l, a in zip(i, j, a): v = shapely.get_coordinates(G[l]); bad[x] |= abs(np.interp(a, np.r_[0, np.cumsum(np.hypot(*np.diff(v, axis=0).T))], H[l])-z[x]) < 1.5
+    return bad
+def beside(T, G, H, K):
+    """The bands without the edge that a lane alongside sweeps (a crossing over a side street lies beside the through lanes): PASS from its middle line, half a bus and half a person. Lanes that cross the way do not count, nor do ways that lie on the road itself (back lanes, road edges): there the cars look out."""
+    f = T['first'].astype(int); P = T['xz']*[XZ, -XZ]; z = T['y']*Y+LOW; own = np.repeat(np.arange(len(f)-1), np.diff(f)); a = np.flatnonzero(own[1:] == own[:-1]); v = P[a+1]-P[a]; L = np.hypot(*v.T); n = np.maximum(np.ceil(L).astype(int), 1); r = np.repeat(np.arange(len(a)), n); t = (np.arange(len(r))-np.repeat(np.cumsum(n)-n, n)+.5)/n[r]; p = P[a[r]]+v[r]*t[:, None]; u = unit(v)[r]; h = z[a[r]]*(1-t)+z[a[r]+1]*t
+    q = shapely.points(p); i, j = shapely.STRtree(G).query(q, predicate='dwithin', distance=PASS+2.); at = shapely.line_locate_point(G[j], q[i]); xy = lambda s: shapely.get_coordinates(shapely.line_interpolate_point(G[j], np.maximum(s, 0))); w = unit(xy(at+.5)-xy(at-.5)); o = ((xy(at)-p[i])*np.c_[u[i, 1], -u[i, 0]]).sum(1); room = np.abs(o)-np.where(np.isin(K[j], (3, 5)), PASS-.5, PASS); b = T['band'].astype(float)/10; side = (o > 0).astype(int); edge = np.maximum(np.abs(b[a[r[i]], side]), np.abs(b[a[r[i]]+1, side])); k = (np.abs((w*u[i]).sum(1)) > .82) & (np.abs(o) > .3) & (room < edge) & (T['road'][own[a[r[i]]]] == 0); i, j, at, room, side = i[k], j[k], at[k], room[k], side[k]
+    if len(i): hl = np.array([np.interp(s, np.r_[0, np.cumsum(np.hypot(*np.diff(shapely.get_coordinates(G[l]), axis=0).T))], H[l]) for l, s in zip(j, at)]); k = np.abs(hl-h[i]) < 1.5; i, room, side = i[k], np.maximum(room[k], .1), side[k]
+    cap = np.full((len(P), 2), 99.); np.minimum.at(cap, (a[r[i]], side), room); np.minimum.at(cap, (a[r[i]]+1, side), room); return np.c_[np.maximum(b[:, 0], -cap[:, 0]), np.minimum(b[:, 1], cap[:, 1])].__mul__(10).round().astype('i1')
 def over(src):
-    """Second step: the lanes that each crossing goes over, from the finished `roads` tiles, written into the same file."""
+    """Second step, from the finished `roads` tiles, written into the same file: the lanes that each crossing goes over, and the places to stand that are clear of all lanes."""
     T = dict(table.read('walks', src))
     if not T: return print(src, 'no walks')
-    slots = near_(src); cross = np.flatnonzero(T['kind'] == CROSSING); e0, n0 = parse(src); G, ref, H, E_ = [], [], [], []
+    slots = near_(src); cross = np.flatnonzero(T['kind'] == CROSSING); e0, n0 = parse(src); G, ref, H, E_, K = [], [], [], [], []
     for q in around_(src):
         R = table.read('roads', q)
         if not R: continue
         if q != src and q not in slots: slots.append(q)
-        d = np.subtract(parse(q), (e0, n0)); xy = R['xz']*[XZ, -XZ]+d; f = R['first'].astype(int); y = R['y']*Y+LOW; ok = np.flatnonzero(np.diff(f) > 1); G += [shapely.LineString(xy[f[k]:f[k+1]]) for k in ok]; H += [(y[f[k]:f[k+1]]) for k in ok]; E_ += np.isin(R['end'][ok], (1, 2, 3, 4, 7)).tolist(); ref += [(slots.index(q)+1 if q != src else 0) << 24 | int(k) for k in ok]
-    f = T['first'].astype(int); P = T['xz']*[XZ, -XZ]; z = T['y']*Y+LOW; c = np.array([shapely.LineString(P[f[k]:f[k+1]]) for k in cross], object); out = []
+        d = np.subtract(parse(q), (e0, n0)); xy = R['xz']*[XZ, -XZ]+d; f = R['first'].astype(int); y = R['y']*Y+LOW; ok = np.flatnonzero(np.diff(f) > 1); G += [shapely.LineString(xy[f[k]:f[k+1]]) for k in ok]; H += [(y[f[k]:f[k+1]]) for k in ok]; E_ += np.isin(R['end'][ok], (1, 2, 3, 4, 7)).tolist(); K += R['kind'][ok].tolist(); ref += [(slots.index(q)+1 if q != src else 0) << 24 | int(k) for k in ok]
+    f = T['first'].astype(int); P = T['xz']*[XZ, -XZ]; z = T['y']*Y+LOW; c = np.array([shapely.LineString(P[f[k]:f[k+1]]) for k in cross], object); out = []; s = HERE/'spots'/f'{src}.npz'
+    if s.exists():
+        S = dict(np.load(s)); T['band'] = S.pop('band'); T['band'] = beside(T, np.array(G, object), H, np.array(K)) if len(G) else T['band']; want, rank = S.pop('want').astype(int), S.pop('rank').astype(int); T.update(taken(S, want, rank, ~by_lanes(S['spot_xz']*[XZ, -XZ], S['spot_y']*Y+LOW, np.array(G, object), H, np.array(K)) if len(G) and len(want) else np.ones(len(want), bool)))
     if len(G) and len(c):
         G = np.array(G, object); i, j = shapely.STRtree(G).query(c, predicate='intersects'); x = shapely.intersection(c[i], G[j]); q, o = shapely.get_parts(x, return_index=True); k = shapely.get_type_id(q) == 0; q, i, j = q[k], i[o[k]], j[o[k]]; a, b = shapely.line_locate_point(G[j], q), shapely.line_locate_point(c[i], q)
         # and what only brushes past: a turning way beside it, a lane that starts on it; not one that waits at the stop bar before it
-        met = set(zip(i.tolist(), j.tolist())); u, v = shapely.STRtree(G).query(c, predicate='dwithin', distance=.6); k = np.array([(x, y) not in met for x, y in zip(u.tolist(), v.tolist())], bool); u, v = u[k], v[k]; w = shapely.shortest_line(c[u], G[v]); s_, t_ = shapely.line_locate_point(c[u], shapely.get_point(w, 0)), shapely.line_locate_point(G[v], shapely.get_point(w, 1)); k = ~(np.array([E_[x] for x in v], bool) & (shapely.length(G[v])-t_ < .3)) & (shapely.length(G[v]) > 1); i, j, a, b = np.r_[i, u[k]], np.r_[j, v[k]], np.r_[a, t_[k]], np.r_[b, s_[k]]
+        met = set(zip(i.tolist(), j.tolist())); u, v = shapely.STRtree(G).query(c, predicate='dwithin', distance=.6); k = np.array([(x, y) not in met for x, y in zip(u.tolist(), v.tolist())], bool); u, v = u[k], v[k]; w = shapely.shortest_line(c[u], G[v]); s_, t_ = shapely.line_locate_point(c[u], shapely.get_point(w, 0)), shapely.line_locate_point(G[v], shapely.get_point(w, 1)); k = ~(np.array([E_[x] for x in v], bool) & (shapely.length(G[v])-t_ < .3)) & (shapely.length(G[v]) > .3); i, j, a, b = np.r_[i, u[k]], np.r_[j, v[k]], np.r_[a, t_[k]], np.r_[b, s_[k]]
         for r, l, a, b in zip(i, j, a, b):                            # not a bridge above or a road below
             v = shapely.get_coordinates(G[l]); t = np.r_[0, np.cumsum(np.hypot(*np.diff(v, axis=0).T))]
-            if abs(np.interp(a, t, H[l])-z[f[cross[r]]]) < 1.5: out.append((int(cross[r]), ref[l], round(a*10), round(b*10)))
+            x = slice(f[cross[r]], f[cross[r]+1]); u = np.r_[0, np.cumsum(np.hypot(*np.diff(P[x], axis=0).T))]          # both heights where they meet: a long crossing on a hill climbs by metres
+            if abs(np.interp(a, t, H[l])-np.interp(b, u, z[x])) < 1.5: out.append((int(cross[r]), ref[l], round(a*10), round(b*10)))
     out = np.array(sorted(out, key=lambda v: (v[0], v[3])), int).reshape(-1, 4); T['over0'] = np.searchsorted(out[:, 0], np.arange(len(f))).astype('u4'); T['over'] = out[:, 1].astype('u4'); T['over_at'] = out[:, 2:].astype('u2'); T['over_of'] = stamps(slots, src); table.write('walks', src, T, dict(near=slots)); n = len(np.unique(out[:, 0])); print(f'{src}: {len(out)} lanes under {n} of {len(cross)} crossings', flush=True)
 stamps = lambda slots, src: np.array([zlib.crc32(f.read_bytes()) if (f := OUT/'roads'/f'{q}.bin').exists() else 0 for q in (src, *slots)], 'u4')          # which builds of the roads tiles `over` was made from; walks_check looks
 near_ = lambda src: list(json.loads((OUT/'walks/index.json').read_text())['tiles'].get(src, {}).get('near', []))
@@ -597,11 +617,11 @@ def load(src):
     return SimpleNamespace(ways=ways, doors=D, spots=S, near=nb, T=T)
 
 def run(src):
-    t = time.time(); w = Walks(src)
+    t = time.time(); [gates(q) for q in (near(src, 0), near(src, 2)) if q in city()]; w = Walks(src); gates(src)          # the neighbours first (kept from their own run, if they had it), so that what stays in memory is this tile's
     if not len(clip(src)[0]): table.write('walks', src, {}); print(src, 'nobody walks here'); return
     w.net(); (HERE/'cut').mkdir(exist_ok=True); np.save(HERE/'cut'/f'{src}.npy', w.P[~w.free]); w.rows()
     if not w.ways: table.write('walks', src, {}); print(src, 'nobody walks here'); return
-    size = w.write(); (OUT/'roads'/f'{src}.bin').exists() and over(src); b = (OUT/'walks'/f'{src}.bin').read_bytes(); import gzip
-    print(f"{src}: {len(w.ways)} ways, {sum(x.L for x in w.ways)/1e3:.1f} km, {sum(len(x.V) for x in w.ways)} points; {sum(x.kind == CROSSING for x in w.ways)} crossings, {len(w.door.xy)} doors, {len(w.spot.xy)} spots; cut {(~w.free).sum()*STEP:.0f} m, {getattr(w, 'mended', 0)+w.led} ends led on, {w.jumps} jumps cut, no drawn ground under {w.off.sum()*STEP:.0f} m; gates {[len(w.gate[k]) for k in range(4)]}, only next door {[len(v) for v in w.lost.values()]}; {size/1e3:.0f} KB, zipped {len(gzip.compress(b))/1e3:.0f}; {time.time()-t:.0f} s", flush=True)
+    size = w.write(); (OUT/'roads'/f'{src}.bin').exists() and over(src); b = (OUT/'walks'/f'{src}.bin').read_bytes(); import gzip, resource
+    print(f"{src}: {len(w.ways)} ways, {sum(x.L for x in w.ways)/1e3:.1f} km, {sum(len(x.V) for x in w.ways)} points; {sum(x.kind == CROSSING for x in w.ways)} crossings, {len(w.door.xy)} doors, {len(w.spot.xy)} spots; cut {(~w.free).sum()*STEP:.0f} m, {getattr(w, 'mended', 0)+w.led} ends led on, {w.jumps} jumps cut, no drawn ground under {w.off.sum()*STEP:.0f} m; gates {[len(w.gate[k]) for k in range(4)]}, only next door {[len(v) for v in w.lost.values()]}; {size/1e3:.0f} KB, zipped {len(gzip.compress(b))/1e3:.0f}; {time.time()-t:.0f} s, {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1048576:.1f} GB at most", flush=True)
 if __name__ == '__main__':
     for q in [a for a in sys.argv[1:] if a[:2] != '--']: (over if '--over' in sys.argv else run)(q)

@@ -1,11 +1,18 @@
 """Lakes, ponds, basins and swimming pools of a source tile, with their water levels (the sea is one plane in viewer/src/layers/water.ts)."""
 import numpy as np, geopandas as gpd, shapely
 from functools import lru_cache
-from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.grid import WORK, SRC, LEAF, parse
 from pipeline.common.ground import height
 from pipeline.common.scan import read
 from pipeline.water.rivers import shapes
 LAKE = ['lake', 'lagoon', 'pond', 'water', 'basin', 'reflecting_pool', 'wastewater', 'sewage', 'fountain', 'reservoir']
+def within(p, only):
+    """Height and class of the scan's points in a polygon, read piece by piece: a lake can be five kilometres long."""
+    a, b, c, d = p.bounds; q = p.buffer(-.5); shapely.prepare(q); Z, C = [np.zeros(0)], [np.zeros(0, 'u1')]
+    for e in range(int(a//LEAF)*LEAF, int(np.ceil(c)), LEAF):
+        for n in range(int(b//LEAF)*LEAF, int(np.ceil(d)), LEAF):
+            if q.intersects(shapely.box(e, n, e+LEAF, n+LEAF)): f = read((max(a, e), max(b, n), min(c, e+LEAF), min(d, n+LEAF)), 0, only); k = shapely.contains_xy(q, f.x, f.y); Z.append(f.z[k]); C.append(f.classification[k])
+    return np.concatenate(Z), np.concatenate(C)
 @lru_cache(2)
 def ponds(src):
     """-> [(polygon in map metres, level, is a swimming pool)], those that touch the tile."""
@@ -15,8 +22,8 @@ def ponds(src):
         pool = g.at[r.Index, 'class'] == 'swimming_pool'
         for p in shapely.get_parts(shapely.make_valid(r.geometry)):
             if p.geom_type != 'Polygon' or p.area < (12 if pool else 60) or any(p.representative_point().within(q) for q in taken): continue
-            f = read(p.bounds, 1); k = shapely.contains_xy(p.buffer(-.5), f.x, f.y); wet, dry = f.z[k & (f.classification == 9)], f.z[k & (f.classification == 2)]
-            if g.at[r.Index, 'class'] == 'reservoir' and len(wet) < .05*k.sum(): continue      # a tank for drinking water has a roof, or grass, on it
+            z, cls = within(p, None if g.at[r.Index, 'class'] == 'reservoir' else (2, 9)); wet, dry = z[cls == 9], z[cls == 2]
+            if g.at[r.Index, 'class'] == 'reservoir' and len(wet) < .05*len(z): continue      # a tank for drinking water has a roof, or grass, on it
             c = shapely.get_coordinates(shapely.segmentize(p.exterior, 5)); rim = H(*c.T)
             level = np.median(wet) if len(wet) > 40 else np.percentile(dry, 25) if len(dry) > 40 else np.percentile(rim, 10)-.1
             if pool: level = max(np.percentile(rim, 80), level)+.03

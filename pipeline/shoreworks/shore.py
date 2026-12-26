@@ -69,22 +69,23 @@ def openwater(src):
 
 @lru_cache
 def scan(src):
-    e0, n0 = parse(src); f = scan_read(src)
-    return np.asarray(f.x)-e0, np.asarray(f.y)-n0, np.asarray(f.z), np.asarray(f.classification)
+    e0, n0 = parse(src); f = scan_read(src); f.x -= e0; f.y -= n0
+    return f.x, f.y, f.z, f.classification
 
 @lru_cache
 def decks(src):
     """-> [(polygon, height or None where the deck slopes with the ground)]"""
-    x, y, z, c = scan(src); box = shapely.box(0, 0, SRC, SRC); pts = shapely.STRtree(shapely.points(x[c == 2], y[c == 2])); gz = z[c == 2]
-    water = masks(src)[0]; inf = vec('osm_infrastructure', src)
-    out = []
-    for g in inf.geometry[(inf['class'] == 'pier') & inf.geom_type.str.contains('Polygon')]:
+    box = shapely.box(0, 0, SRC, SRC); water = masks(src)[0]; inf = vec('osm_infrastructure', src); piers = inf.geometry[(inf['class'] == 'pier') & inf.geom_type.str.contains('Polygon')]; out = []
+    if len(piers):
+        e0, n0 = parse(src); f = scan_read(src, only=(2,)); x, y, gz = f.x-e0, f.y-n0, f.z; del f
+        def on(g): a, b, c, d = g.bounds; k = np.flatnonzero((x >= a) & (x <= c) & (y >= b) & (y <= d)); shapely.prepare(g); return k[shapely.intersects_xy(g, x[k], y[k])]          # no tree of all points: it took half a gigabyte
+    for g in piers:
         g = g.intersection(box)
-        if g.is_empty or len(pts.query(g, predicate='intersects')) < .3*g.area: continue   # no ground on it: it floats
+        if g.is_empty or len(on(g)) < .3*g.area: continue   # no ground on it: it floats
         if g.area > 5000: g = g.intersection(sea(src))                                     # the mapped pier runs on into the street
         for p in parts(g):
             if p.area < 50: continue
-            i = pts.query(p.difference(p.buffer(-6)), predicate='intersects'); out.append((p.simplify(.4), float(np.median(gz[i]))))
+            i = on(p.difference(p.buffer(-6))); out.append((p.simplify(.4), float(np.median(gz[i]))))
     b = vec('osm_buildings', src); b = b[b['name'].isin(PILED)]
     if len(b):
         r = 14; yy, xx = np.ogrid[-r:r+1, -r:r+1]; land = ~water
@@ -111,9 +112,11 @@ def widths(line, px, py, pz, tree):
 @lru_cache
 def floats(src):
     """-> [(polygon, deck height)], stats"""
-    x, y, z, c = scan(src); box = shapely.box(0, 0, SRC, SRC); water, _, _, level = masks(src); N = SRC+1
+    box = shapely.box(0, 0, SRC, SRC); water, _, _, level = masks(src); N = SRC+1; inf = vec('osm_infrastructure', src); pier = inf[inf['class'] == 'pier']
+    if not water.any() and not len(pier): return [], dict(lines_seen_m=0, median_width=None, median_offset=None, patches_added=0, patch_m2=0)          # the scan of a tile in the hills is long
+    x, y, z, c = scan(src)
     low = (c == 0) & (z > level+.23) & (z < 1.4); px, py, pz = x[low], y[low], z[low]; tree = shapely.STRtree(shapely.points(px, py))
-    fixed = shapely.union_all([p for p, _ in decks(src)]); inf = vec('osm_infrastructure', src); pier = inf[inf['class'] == 'pier']
+    fixed = shapely.union_all([p for p, _ in decks(src)])
     got, offs, ws, seen = [], [], [], 0
     for g in pier.geometry:
         g = g.intersection(box).difference(fixed.buffer(1))

@@ -89,6 +89,9 @@ def layout(src):
     add(water.geometry[sea], 'sea'); add(water.geometry[~sea], 'pond')
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
     add(polys(pier).geometry, 'deck'); add(shapely.buffer(pier.geometry[line].values, 1.5), 'pier'); add([translate(p, *parse(src)) for p in over(src)], 'asphalt'); return layers
+def among(lab, classes):
+    """np.isin for a large picture of classes, in strips: that one turns 144 million bytes into as many 8-byte numbers."""
+    T = np.zeros(256, bool); T[list(classes)] = True; return np.concatenate([T[lab[y:y+500]] for y in range(0, len(lab), 500)])
 def bars(src, lab):
     """Gravel bars and rocks that stand out of a river, and a strip of gravel along its banks. Changes lab."""
     from pipeline.common.ground import dtm
@@ -96,8 +99,8 @@ def bars(src, lab):
     from pipeline.water.rivers import bed, surface
     U, S = surface(src)
     if U is None: return
-    k = len(lab)//SRC; up = lambda a: np.kron(zoom(np.flipud(a[:SRC, :SRC]).astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')) > .5; e0, n0 = parse(src); G = dtm(src); B = bed(src, G); dry = burn([U.buffer(1)], e0, n0, SRC+1) & (S > .4) & ~binary_erosion(burn([U.buffer(-1)], e0, n0, SRC+1) & (B < S-.3), border_value=1); bank = burn([U.buffer(1.8)], e0, n0, SRC+1) & (S > .4)
-    lab[up(dry) & (lab == C['pond']) | up(bank) & np.isin(lab, [C[c] for c in ('lot', 'yard', 'grass', 'rough', 'wood', 'dirt')])] = C['shingle']
+    k = len(lab)//SRC; up = lambda a: np.kron(zoom(np.flipud(a[:SRC, :SRC]).astype('f4'), 4, order=1) > .5, np.ones((k//4, k//4), bool)); e0, n0 = parse(src); G = dtm(src); B = bed(src, G); dry = burn([U.buffer(1)], e0, n0, SRC+1) & (S > .4) & ~binary_erosion(burn([U.buffer(-1)], e0, n0, SRC+1) & (B < S-.3), border_value=1); bank = burn([U.buffer(1.8)], e0, n0, SRC+1) & (S > .4)
+    lab[up(dry) & (lab == C['pond']) | up(bank) & among(lab, [C[c] for c in ('lot', 'yard', 'grass', 'rough', 'wood', 'dirt')])] = C['shingle']
 def shore(src, lab, rng):
     """What lies between a seawall or a bank and the sea is rock and boulders, with shingle in flat pockets, whatever park or lot the map says it belongs to: only mapped beaches and lawns stay. Changes lab;
     -> how wet it is (1 m, north up): dark below the usual high tide."""
@@ -114,14 +117,14 @@ def shore(src, lab, rng):
     if path.any(): dp, (i, j) = distance_transform_edt(~path, return_indices=True); side = (dp < 60) & (d < d[i, j]-.3) & (z < 4.5)          # nearer the sea than the walk is
     WILD = [C[c] for c in ('lot', 'yard', 'grass', 'lawn', 'rough', 'wood', 'dirt', 'sea')]; s = np.isin(L, WILD) & ~lawn & ~beach & ~sea & (side | (z < 2.2) & (d < 60) | (slope > .3) & (d < 15) & (z < 4.5) | heap & (d < 60))
     n = label(s | sea, np.ones((3, 3)))[0]; s &= np.isin(n, np.unique(n[sea]))                                                            # not a hollow inland
-    wide = lambda a: np.kron(zoom(a.astype('f4'), 4, order=1), np.ones((k//4, k//4), 'f4')); noise = lambda r: (lambda a: a/a.std())(gaussian_filter(rng.standard_normal((M, M)).astype('f4'), r))
-    A = wide(gaussian_filter(np.where(s, 1., 0), .5)) > .12; A &= np.isin(lab, WILD); flat = wide(np.minimum(.17-gaussian_filter(slope, 1), 0.1*(noise(5)+.4*noise(2)-1.1))) > 0; high = wide(z-3-.8*noise(3)) > 0;
+    wide = lambda a, t: np.kron(zoom(a.astype('f4'), 4, order=1) > t, np.ones((k//4, k//4), bool)); noise = lambda r: (lambda a: a/a.std())(gaussian_filter(rng.standard_normal((M, M)).astype('f4'), r))
+    A = wide(gaussian_filter(np.where(s, 1., 0), .5), .12); A &= among(lab, WILD); flat = wide(np.minimum(.17-gaussian_filter(slope, 1), 0.1*(noise(5)+.4*noise(2)-1.1)), 0); high = wide(z-3-.8*noise(3), 0);
     lab[A] = C['rock']; lab[A & high] = C['moss']; lab[A & flat] = C['shingle']
     # dry ground that the map has as sea: a breakwater is rock, the lower part of a beach is sand; both go on a little way under the water
     heap = up(mounds(src)); ghost = (L == C['sea']) & ~sea & ~heap
     if ghost.any(): dn, (i, j) = distance_transform_edt(L == C['sea'], return_indices=True); ghost &= beach | (dn < 60) & (L[i, j] == C['sand']); n, m = label(ghost, np.ones((3, 3))); by = lambda q: np.isin(np.arange(m+1), n[binary_dilation(q, iterations=3)]); odd = (by(heap) & ~by(L == C["sand"]))[n] & ghost; heap |= odd; ghost &= ~odd          # the wider middle of a breakwater is rock like its arms
     for m, c in ((ghost, 'sand'), (heap, 'rock')):
-        if m.any(): lab[(wide(gaussian_filter(np.where(binary_dilation(m, iterations=4), 1., 0), .5)) > .5) & np.isin(lab, [C['sea']]+[C['sand'], C['rough']]*(c == 'rock'))] = C[c]
+        if m.any(): lab[wide(gaussian_filter(np.where(binary_dilation(m, iterations=4), 1., 0), .5), .5) & among(lab, [C['sea']]+[C['sand'], C['rough']]*(c == 'rock'))] = C[c]
     return np.clip((2-z)/.6, 0, 1).astype('f4')*(s | beach | heap | ghost)
 def paved(src, lab):
     """Town ground nobody mapped, in a gap of a few metres between a road and its sidewalk, is more sidewalk. Changes lab; -> where the land-cover map sees roofs and paving, 0 to 1 (1 m, north up)."""

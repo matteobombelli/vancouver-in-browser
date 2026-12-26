@@ -14,14 +14,14 @@ Arrays (table.py; the viewer half is viewer/src/layers-lib/life/rides/course.ts)
   run u2 (R, 6)                                         trip, start s, gang, paint, rank (0-255: runs while the hour is busier than this), rhythm (note `busy`; `hours` has the lines of TransLink's timetable)
   gang0 u2 (G+1), gang i2 (g, 2)                        body (note `kinds`), dm before the middle
   still i4 (S, 6)                                       what lies still: body, x, height, z cm, heading in degrees, paint
-  edge i4 (E, 5), spot i2 (P, 5)                        who waits on platforms and floats: rides_folk.py (rhythm: note `busy`)
+  edge i4 (E, 14), line, spot, exit, way i2, tail i4, go i2     platforms, who waits there, the ways out and how they go on along the street: rides_folk.py (rhythm: note `busy`)
   gate i4 (Q, 2) cm, shut0 u4 (Q+1), shut u2 (q, 2)     level crossings: where (x, z), and from second to second of the hour a train is on them, 25 s before it comes to 4 s after it is gone
 """
 import time, warnings, numpy as np, geopandas as gpd, shapely
 from pipeline.common.grid import ORIGIN, WORK
 from pipeline.life import table
 from pipeline.life.rides_air import flights
-from pipeline.life.rides_clash import best, between, discs, meet, moments
+from pipeline.life.rides_clash import abreast, best, between, discs, known, meet, moments
 from pipeline.life.rides_move import Timed, hermite, lean, thin
 from pipeline.life.rides_folk import LINES, folk
 from pipeline.life.rides_rail import commuter, courses, freight, platforms, skytrain
@@ -45,7 +45,7 @@ def ranks(n):
 def settle(t, start, every, done, name, say):
     """Trains that share tracks with others: out and back each a few seconds off the timetable where they must be, the time between spent at the turn -> seconds that it sets off later."""
     def first(j, order):
-        half = Timed(); half.legs, half.long, half.T = [t.legs[j]], t.long, t.legs[j][2][-1, 0]; return next((q for q in order if not any(meet(half, start+q, every, *o, 30., 4.) for o in done)), None)
+        half = Timed(); half.legs, half.long, half.T = [t.legs[j]], t.long, t.legs[j][2][-1, 0]; order = list(order); known(half, done); return next((q for q, ok in zip(order, abreast(lambda q: not any(meet(half, start+q, every, *o, 30., 4.) for o in done), order)) if ok), None)
     q = first(0, sorted(range(-every//2+every//2 % 10, every//2, 10), key=lambda q: (abs(q), q))); assert q is not None, name; to = first(1, range(q, q+every, 10)); assert to is not None, name; more = to-q
     if more: t.delay(more)
     if q or more: say(f'    {name} sets off {q} s off the timetable and waits {more} s more at the turn')
@@ -56,7 +56,7 @@ def rails(say=print):
     for k, t, e, at, hour in S:
         q = settle(t, at[0], e, done, k, say) if len(t.legs) > 1 else 0
         at = sorted((x+q) % e for x in at); done += [(t, x, e) for x in at]; every = sorted((x+i*e) % 3600 for x in at for i in range(3600//e)); n = len(every); HOURS[k] = [round(min(h/n, 1), 3) for h in hour.tolist()]
-        for i, r in enumerate(np.argsort(np.argsort([int(f'{i:05b}'[::-1], 2) for i in range(n)]))): runs.append((k, t, every[i], GANGS[k][i % len(GANGS[k])][0], i, int(np.ceil(255*r/n)), k))
+        for i, r in enumerate(np.argsort(np.argsort([int(f'{i:05b}'[::-1], 2) for i in range(n)]))): runs.append((k, t, every[i], GANGS[k[:2]][i % len(GANGS[k[:2]])][0], i, int(np.ceil(255*r/n)), k))
     HOURS['w'] = commuter(); on = []
     for k, e in (('f1b', 3600), ('f4', 3600), ('f3', 3600), ('f1a', 1800), ('w', 3600), ('f2', 3600)):
         s = best(X[k], e, on, 60, 40); assert s is not None, k; on.append((X[k], s, e))
@@ -76,10 +76,11 @@ def boats(planes, say=print):
             t = np.arange(0, 3600, 20.); under = np.zeros(len(t), bool)
             for c, _, k in b.legs: m = (t % b.T >= k[0, 0]) & (t % b.T <= k[-1, 0]); x, v = hermite(k, np.clip(t % b.T, k[0, 0], k[-1, 0]))[:2]; under |= m & (np.abs(v) > .3) & (np.hypot(np.interp(x, c.d, c.p[:, 0])-b.home[1], np.interp(x, c.d, c.p[:, 1])-b.home[2]) < 300)
             out = busy.setdefault(b.home, np.zeros(len(t))); tries = sorted(tries, key=lambda s: -(np.roll(under, int(s/20))/(1+out)**3).sum())
-        for s in tries:
-            d = [[(np.roll(P, int(s/2), 1), r) for P, r in x] for x in base]; spare.append((clear([q for x in d for q in x]), s, d))
-            if spare[-1][0] > 2.5: break
-        room, s, d = max(spare, key=lambda q: q[0])
+        at_ = lambda s: [[(np.roll(P, int(s/2), 1), r) for P, r in x] for x in base]
+        for s, room in zip(tries, abreast(lambda s: clear([q for x in at_(s) for q in x]), tries, 2)):
+            spare.append((room, s))
+            if room > 2.5: break
+        room, s = max(spare, key=lambda q: q[0]); d = at_(s)
         if room < 1 and not big: say(f'    no free time for a {b.name} at {b.legs[0][0].p[0].round()} ({room:.1f} m): left out'); continue
         if hasattr(b, 'home'): out += np.roll(under, int(s/20))
         done += [(hull(x), x) for x in d]; i = len(runs)
@@ -127,7 +128,7 @@ def pack(runs, still, gates):
         cut['leg0'].append(cut['leg0'][-1]+len(t.legs)); A['door'] += [(round(a*100), round(b*100), s) for a, b, s in t.doors]; cut['door0'].append(cut['door0'][-1]+len(t.doors)); trip.append((round(t.T*100), t.every))
     names = list(KINDS); BUSY.extend(k for k in HOURS if k not in BUSY)
     for _, g in G.values(): A['gang'] += [(names.index(k), round(x*10)) for k, x in g]; cut['gang0'].append(cut['gang0'][-1]+len(g))
-    run = [(P[id(t)][0], round(s) % 3600, G[tuple(g)][0], paint, rank, BUSY.index(busy)) for _, t, s, g, paint, rank, busy in runs]; cat = lambda k, t, w=0: (np.concatenate(A[k]) if w < 0 else np.array(A[k])).astype(t)
+    run = [(P[id(t)][0], round(s) % 3600, G[tuple(g)][0], paint, rank, BUSY.index(busy)) for _, t, s, g, paint, rank, busy in runs]; cat = lambda k, t, w=0: (np.concatenate(A[k] or [[]]) if w < 0 else np.array(A[k])).astype(t)
     out = dict(course0=np.array(cut['course0'], 'u4'), at=np.array(at, 'i4'), to=cat('to', 'i2', -1), up=cat('up', 'i1', -1), rise=cat('rise', 'i2', -1), fly=np.array(fly, 'u1'), tilt=cat('tilt', 'i1', -1), dark0=np.array(cut['dark0'], 'u4'), dark=cat('dark', 'u4'), leg0=np.array(cut['leg0'], 'u2'), leg=cat('leg', 'i2'), sign=cat('sign', 'u1'), knot0=np.array(cut['knot0'], 'u4'), **{'from': cat('from', 'i4')}, kt=cat('kt', 'u2', -1), ks=cat('ks', 'i2', -1), kv=cat('kv', 'i2', -1),
         trip=np.array(trip, 'u4'), door0=np.array(cut['door0'], 'u2'), door=cat('door', 'i4'), run=np.array(run, 'u2'), gang0=np.array(cut['gang0'], 'u2'), gang=cat('gang', 'i2'), still=np.array([(names.index(k), round((e-ORIGIN[0])*100), round(LEVEL*100), round((ORIGIN[1]-n)*100), h, p) for k, e, n, h, p in still], 'i4'))
     if gates: out |= dict(gate=np.array([(round((e-ORIGIN[0])*100), round((ORIGIN[1]-n)*100)) for (e, n), _ in gates], 'i4'), shut0=np.r_[0, np.cumsum([len(s) for _, s in gates])].astype('u4'), shut=np.array([q for _, s in gates for q in s], 'u2'))
@@ -135,9 +136,9 @@ def pack(runs, still, gates):
     return out, signs
 def air(F): return [(f.name, f, s, f.gang, f.paint, int(255*(i*.618034 % 1)*.8), 'flights') for f, at in F for i, s in enumerate(at)]
 def save(R, B, A, gates, wait):
-    out, signs = pack(R+B+A, anchored(), gates); e = wait['edge'].copy(); e[:, 4] = [BUSY.index(LINES[i]) for i in e[:, 4]]; out |= wait | dict(edge=e)
+    out, signs = pack(R+B+A, anchored(), gates); e = wait['edge'].copy(); e[:, 6] = [BUSY.index(LINES[i]) for i in e[:, 6]]; out |= wait | dict(edge=e)
     table.write('rides', 'all', out, dict(kinds=[[k, *v] for k, v in KINDS.items()], busy=BUSY, hours={k: HOURS[k] for k in BUSY if k in HOURS}, signs=signs, level=LEVEL, runs=[r[0] for r in R+B+A])); return out
 def main(say=print):
     warnings.filterwarnings('ignore'); t = time.time(); R, T, D = rails(say); wait = folk(T, D, say); say(f'  railways {time.time()-t:.0f} s'); F = flights(); A = air(F); B = boats(F, say); say(f'  water and air {time.time()-t:.0f} s'); gates = crossings(R, T); out = save(R, B, A, gates, wait)
     say(f'rides: {len(R)} trains, {len(B)} boats, {len(A)} flights an hour, {len(gates)} level crossings, {len(out["to"])} points, {sum(a.nbytes for a in out.values())/1000:.0f} KB, {time.time()-t:.0f} s'); return R+B+A, T
-if __name__ == '__main__': main()
+if __name__ == '__main__': main(lambda *a: print(*a, flush=True))

@@ -3,6 +3,7 @@ Each source tile becomes viewer/public/tiles/furniture/SRC.bin (records: pipelin
 (the street names its blades show). Run pipeline.trees.pack SRC first, so that things keep clear of the trunks, and pipeline.furniture.towns
 once for the region: outside the City what stands there comes from its tables."""
 import sys, time, numpy as np, pandas as pd, geopandas as gpd, shapely
+from functools import cached_property
 from scipy.spatial import cKDTree
 from pipeline.common.scan import read as scan_read
 from pipeline.common.footprints import footprints as outlines
@@ -11,7 +12,7 @@ from pipeline.common import parts
 from pipeline.common.grid import SRC, parse
 from pipeline.streets.pack import HALF, Ground, Lift, vectors, polygons, U
 from pipeline.streets.ways import of
-from pipeline.furniture import extras, towns
+from pipeline.furniture import extras, stops, towns
 from pipeline.furniture.read import KINDS, REC, SCALE, SY, H, PAD
 
 CAPS = {'Blue': 1, 'Green': 2, 'Yellow': 3, 'Red': 4, 'White/Blue': 5}
@@ -31,9 +32,16 @@ class Tile:
         s.deck = U(shapely.buffer(s.bridges.geometry.values, s.bridges.half.to_numpy(float)))
         s.cycle = U([W.bike, W.track]); s.paths = U([W.path, W.gravel, W.trail, W.board, W.side]); s.G = Ground(src); s.lift = Lift(W.low)
         s.lanes = U([W.lanes.buffer(-.7), W.service, W.apron])       # the outer 0.7 m of a lane is where real poles stand
+        s.bays = U([W.lanes.buffer(-.7), W.service.buffer(-.7), W.apron])  # and of a bus bay, for the stop's own pole
     def on(s, xy):
         """Height of the drawn surface: the ground, or the sidewalk on it."""
         return s.G(xy)+s.lift(xy)*shapely.contains_xy(s.walk, *np.asarray(xy).T)
+    @cached_property
+    def stops(s):
+        """The bus stops in and round the tile, at the kerb on their side of the road (pipeline/furniture/stops.py)."""
+        o = stops.table(); o = o[(o.e > s.e0-40) & (o.e < s.e0+SRC+40) & (o.n > s.n0-40) & (o.n < s.n0+SRC+40)].reset_index(drop=True)
+        if len(o) and len(s.roads): o[['e', 'n']] = stops.kerbside(o, extras.Road(s.roads), s.closed)
+        return o
     def mine(s, xy): return (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC)
 
 def toward(xy, lines, tree):
@@ -104,7 +112,8 @@ def items(t):
     add(l, 'lamp', np.where(wood, 8.2, np.where(post, np.fmin(l.tall.fillna(4.3), 4.9), l.tall.where(l.tall >= 5)).astype(float)))         # on a wooden pole: pipeline.wires draws that, only the arm shows
     h = t.load('city_water_hydrants'); add(h, 'hydrant', 0.75, h.color.map(CAPS).fillna(0).to_numpy())
     o = t.load('osm_infrastructure'); o = o[o.geom_type == 'Point']
-    for cls, ht in dict(bench=0.85, bus_stop=2.7, waste_basket=1.0, bollard=0.9, post_box=1.2).items():
+    b = t.stops; add(gpd.GeoDataFrame(geometry=gpd.points_from_xy(b.e, b.n)), 'bus_stop', 2.7); parts[-1]['way'] = b.way.to_numpy(float)[t.mine(b[['e', 'n']].to_numpy(float))]
+    for cls, ht in dict(bench=0.85, waste_basket=1.0, bollard=0.9, post_box=1.2).items():
         add(o[o['class'] == cls], cls, ht)
     o = t.load('towns_things')
     for cls, ht in dict(bench=.85, waste_basket=1.).items(): add(o[o.kind == cls], cls, ht)
@@ -122,16 +131,19 @@ def defaults(d, t):
 
 def lidar(d, t):
     """Measured lamp heights, and which things stand on a bridge or plaza deck (d.deck = its height, else NaN)."""
-    if not hasattr(t, 'las'):                                        # read and indexed once per tile
-        f = scan_read(t.src)
-        x, y, z = (np.asarray(v) for v in (f.x, f.y, f.z)); c = f.label
-        live = (c != 7) & (c != 8); pts = np.c_[x, y][live]; two = c == 2
-        t.las = pts, z[live], c[live], cKDTree(pts), cKDTree(np.c_[x, y][two]), z[two]
-    pts, pz, pc, kd, k2, z2 = t.las
-    xy = d[['e', 'n']].to_numpy(float); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False
-    if len(t.bridges):                                               # median return height over the nearest point of a bridge centreline
-        k, on, dist = toward(xy, t.bridges.geometry.values, shapely.STRtree(t.bridges.geometry.values))
-        for a in np.flatnonzero(dist < t.bridges.half.to_numpy()[k]+2.5):
+    M = SRC//4+40; cell = lambda x, y: np.clip((x-t.e0)//4+20, 1, M-2).astype(np.int32)*M+np.clip((y-t.n0)//4+20, 1, M-2).astype(np.int32)
+    if not hasattr(t, 'las'):                                        # read once per tile, sorted into squares of 4 m
+        f = scan_read(t.src); c = np.asarray(f.label); live = (c != 7) & (c != 8); x, y, z = (np.asarray(v)[live] for v in (f.x, f.y, f.z)); t.las = x, y, z, c[live], cell(x, y)
+    xy = d[['e', 'n']].to_numpy(float); ground = t.G(xy); d['deck'] = np.nan; d['measured'] = False; over = []
+    if len(t.bridges):
+        k, on, dist = toward(xy, t.bridges.geometry.values, shapely.STRtree(t.bridges.geometry.values)); over = np.flatnonzero(dist < t.bridges.half.to_numpy()[k]+2.5)
+    # only what lies near is indexed: a mountain tile has a hundred million returns and ten signs
+    want = np.zeros(M*M, bool); q = np.r_[xy, on[over]] if len(over) else xy; q = cell(*q.T)
+    for a in (-M, 0, M):
+        for b in (-1, 0, 1): want[q+a+b] = True
+    x, y, pz, pc, at = t.las; near = want[at]; pts, pz, pc = np.c_[x[near], y[near]], pz[near], pc[near]; two = pc == 2; kd, k2, z2 = cKDTree(pts), cKDTree(pts[two]), pz[two]
+    if len(over):                                                    # median return height over the nearest point of a bridge centreline
+        for a in over:
             q = kd.query_ball_point(on[a], 2.0)
             if len(q) > 5 and (deck := np.percentile(pz[q], 50)) >= ground[a]+3: d.loc[a, 'deck'] = deck; ground[a] = deck
     # off the street, a raised plaza (Canada Place, podium decks) is its own ground: the mesh there is the level below
@@ -178,7 +190,7 @@ def clear(d, t):
         far = U([road.buffer(.6, quad_segs=4), cycle.buffer(CYCLE+.3, quad_segs=4)])
         shapely.prepare(near); ids = np.flatnonzero(mask & shapely.contains_xy(near, *xy.T))
         if len(ids): xy[ids] = outward(xy[ids], far)
-        keep[ids] = np.hypot(*(xy[ids]-start[ids]).T) <= np.where(d.kind.iloc[ids].isin(['signal', 'beacon']), 14, 6)   # a lost signal leaves an arrival unsignalled
+        keep[ids] = np.hypot(*(xy[ids]-start[ids]).T) <= np.where(d.kind.iloc[ids].isin(['signal', 'beacon', 'bus_stop']), 14, 6)   # a lost signal leaves an arrival unsignalled, a lost pole a stop
     d[['e', 'n']] = xy; moved = xy-start
     d['arm'] = d.arm + moved[:, 0]*d.re + moved[:, 1]*d.rn            # the arm still ends where it did
     return d[keep].reset_index(drop=True)
@@ -187,6 +199,7 @@ def finish(d, t):
     xy = d[['e', 'n']].to_numpy(float); sig = d.kind.isin(['signal', 'beacon'])
     lines = t.roads.geometry.values; near = toward(xy, lines, shapely.STRtree(lines))[1]
     d.loc[~sig, 'heading'] = compass(near-xy)[~sig]
+    b = d.way-90; k = ((b-d.heading+180) % 360-180).abs() > 90; d.loc[k, 'heading'] = b[k] % 360          # a stop's pole faces the lane of its bus, not a side road nearer by
     if sig.any(): d.loc[sig, 'seed'] = np.clip(np.round(d.arm[sig].clip(3, 16)*10), 0, 255)
     d.loc[d.deck < t.G(xy)+2.5, 'deck'] = np.nan                    # moved off its deck: it stands on the ground
     d['y'] = np.where(d.deck.notna(), d.deck, t.on(xy))

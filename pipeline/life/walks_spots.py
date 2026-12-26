@@ -11,6 +11,7 @@ ACT = 'walk|run|stand|phone|talk|listen|sit|sit forward|sit on ground|lie|wave|e
 act = ACT.index
 WALK, LEISURE, EVENING = 0, 1, 2
 BUS, CHILD, JOB = 1, 2, 3
+SPARE = 8                                                            # waiting places laid out beyond those a stop needs
 turn = lambda v: np.degrees(np.arctan2(v[..., 0], v[..., 1])) % 360              # compass degrees of a direction
 ahead = lambda a: np.stack([np.sin(np.radians(a)), np.cos(np.radians(a))], -1)
 
@@ -19,7 +20,7 @@ class Places:
         s.w, s.S = w, w.S; s.e0, s.n0 = w.e0, w.n0; s.rows, s.groups = [], 0; s.rng = np.random.default_rng(int(s.e0*7+s.n0)); s.box = shapely.box(s.e0, s.n0, s.e0+SRC, s.n0+SRC); s.used = []
         for f in (s.stops, s.benches, s.cafes, s.talk, s.view, s.doorsteps, s.busker, s.children, s.games, s.dogs, s.lawns, s.gardens, s.docks): f()
     def group(s): s.groups += 1; return s.groups
-    def add(s, xy, face, what, seat=0, rhythm=WALK, group=0, use=0): s.rows.append((np.asarray(xy, float), float(face) % 360, what if isinstance(what, int) else act(what), seat, rhythm, group, use)); s.used.append(xy)
+    def add(s, xy, face, what, seat=0, rhythm=WALK, group=0, use=0, want=0, rank=0): s.rows.append((np.asarray(xy, float), float(face) % 360, what if isinstance(what, int) else act(what), seat, rhythm, group, use, want, rank)); s.used.append(xy)          # want: of this group only so many are taken, by rank: the rest are spare, for places too near a lane (walks.over)
     def ring(s, c, n, r, what, rhythm=WALK, use=0, clear=.4, off=None):
         """n people round c who face each other, if there is room for all. -> done?"""
         a = (s.rng.random()*360 if off is None else off)+np.arange(n)*360/n+s.rng.uniform(-14, 14, n); p = np.asarray(c)+ahead(a)*r
@@ -63,18 +64,18 @@ class Places:
             if i is None: continue
             q = shapely.get_coordinates(shapely.shortest_line(shapely.Point(p), s.S.road[i]))[-1]; v = q-p; w = np.hypot(*v)
             if w < .05 or w > 6: continue
-            v = v/w; back = np.array([-v[1], v[0]]); k = np.array([(a, b) for b in np.arange(.55, 4.2, .3) for a in np.arange(.8, 11, .75)]); c = q-v*k[:, 1:]+back*k[:, :1]; most = int(min(2+routes+(busy > 40)*3+(busy > 150)*4, 14)); ok = s.free(c, apart=.3); c, k = c[ok], k[ok]; best = []
+            v = v/w; back = np.array([-v[1], v[0]]); k = np.array([(a, b) for b in np.arange(.55, 4.2, .3) for a in np.arange(.8, 14, .75)]); c = q-v*k[:, 1:]+back*k[:, :1]; most = int(min(2+routes+(busy > 40)*3+(busy > 150)*4, 14)); ok = s.free(c, apart=.3); c, k = c[ok], k[ok]; best = []
             for need, top in ((1.2, most), (.8, 2)):                  # a row along the kerb or one along the wall, whichever holds more: people can always pass
                 for side in s.past(c, need) if len(c) else ():
                     m = np.flatnonzero(side); pick = []
                     if not len(m): continue
                     out = k[m, 1]-k[m, 1].min() if k[m, 1].mean() <= k[:, 1].mean() else k[m, 1].max()-k[m, 1]
                     for x in m[np.argsort(out*3+k[m, 0]*.4, kind='stable')]:
-                        if len(pick) < top and all(np.hypot(*(c[x]-c[y])) > .7 for y in pick): pick.append(x)
-                    best = pick if len(pick) > len(best) else best
+                        if len(pick) < top+SPARE and all(np.hypot(*(c[x]-c[y])) > .7 for y in pick): pick.append(x)
+                    if min(len(pick), top) > min(len(best), top): best, want = pick, top
                 if best: break
-            c = c[sorted(best, key=lambda x: k[x, 0])]; g = s.group(); f = turn(v)
-            for j, x in enumerate(c): s.add(x, f+((j*37) % 70-35), 'phone' if j % 3 == 1 else 'stand', group=g, use=BUS)
+            g = s.group(); f = turn(v)
+            for j, x in enumerate(sorted(best, key=lambda x: k[x, 0])): s.add(c[x], f+((j*37) % 70-35), 'phone' if j % 3 == 1 else 'stand', group=g, use=BUS, want=want, rank=best.index(x))          # nearest the front door first
     def benches(s):
         kind, P, z, head, seed = s.w.own(('bench', 'bench_stop'))
         for p, h in zip(P, head):

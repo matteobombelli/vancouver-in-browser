@@ -13,12 +13,17 @@ from pipeline.water.mask import masks
 
 WIDTH = {**{k: 2*v for k, v in HALF.items()}, 'service': 5, 'link': 9, 'footway': 3, 'path': 3, 'cycleway': 3.5, 'pedestrian': 4, 'rail': 4.5}
 FOOT = ['footway', 'path', 'cycleway', 'pedestrian']
+# Tracks put right by hand, one list of (E, N, height of the bed) each, read off the scan: east of Stadium both Expo tracks dip under the two viaducts, too short a dip for track_height()
+BEDS = [[(492438, 5458313, 6.3), (492472, 5458292, 5.3), (492484, 5458282, 5.4), (492505, 5458258, 6.3), (492514, 5458245, 7.2), (492522, 5458231, 8.1), (492528, 5458216, 9.1), (492533, 5458201, 9.95)],
+        [(492424, 5458323, 7.1), (492439, 5458317, 6.7), (492446, 5458314, 6.5), (492479, 5458292, 5.7), (492491, 5458281, 5.95), (492512, 5458257, 7.), (492520, 5458243, 7.9), (492527, 5458229, 8.8), (492533, 5458214, 9.7), (492537, 5458199, 10.5)]]
 MARGIN, STEP = 150, 2.     # scan borrowed from neighbour tiles; profile node spacing
 
 class Scene:
     def __init__(s, src):
         s.src = src; s.e0, s.n0 = parse(src); a = scan_read(src, MARGIN, only=(0, 1, 2)); k = a.number_of_returns <= 1
-        s.P = np.c_[a.x-s.e0, a.y-s.n0, a.z][k]; s.tree = shapely.STRtree(shapely.points(s.P[:, :2]))
+        s.P = np.empty((np.count_nonzero(k), 3))
+        for i, (v, o) in enumerate((('x', s.e0), ('y', s.n0), ('z', 0))): s.P[:, i] = getattr(a, v)[k]; s.P[:, i] -= o; delattr(a, v)
+        s.tree = cKDTree(s.P[:, :2], 32, False, balanced_tree=False); del a, k          # an STRtree of as many points takes 2 to 3 GB
         s.G = Ground(src)
         s.water = masks(src)[0]
         box = shapely.box(s.e0-MARGIN, s.n0-MARGIN, s.e0+SRC+MARGIN, s.n0+SRC+MARGIN)
@@ -28,6 +33,7 @@ class Scene:
         r = r[~r.is_tunnel.astype(str).eq('True') & ~r.is_abandoned.astype(str).eq('True') & r['class'].isin(list(WIDTH)) & (r.lv >= 0)]
         rail = load('osm_rail'); rail['lv'] = pd.to_numeric(rail.level, errors='coerce').fillna(0); rail = rail[~rail.is_tunnel.astype(str).eq('True') & (rail.lv >= 0) & rail['class'].isin(['standard_gauge', 'subway'])]
         city = load('city_railways'); near = shapely.union_all(rail.geometry.values).buffer(3)
+        s.metro = shapely.union_all(rail.geometry[rail['class'].eq('subway')].values).buffer(.5)
         s.track = [p for g in [*rail.geometry, *city.geometry.difference(near)] for p in shapely.get_parts(g) if p.geom_type == 'LineString' and p.length > 4]
         r = pd.concat([r, rail.assign(**{'class': 'rail'})])
         s.marked = r[r.is_bridge.astype(str).eq('True') | (r.lv > 0)]; s.ground = r[~r.index.isin(s.marked.index) | (r.lv == 0) & ~r.is_bridge.astype(str).eq('True')]
@@ -48,10 +54,9 @@ def frame(line, step=STEP):
 
 def window(S, p, t, n, half, along=1.5):
     """Scan returns in a box across the line -> [(lateral offset, height)] per node."""
-    q = shapely.polygons(np.stack([p-t*along-n*half, p+t*along-n*half, p+t*along+n*half, p-t*along+n*half], 1))
-    I, J = S.tree.query(q, predicate='intersects'); cut = np.searchsorted(I, np.arange(len(p)+1)); out = []
-    for k in range(len(p)):
-        P = S.P[J[cut[k]:cut[k+1]]]; out.append((( P[:, :2]-p[k])@n[k], P[:, 2]))
+    out = []
+    for q, u, v, J in zip(p, t, n, S.tree.query_ball_point(p, np.hypot(half, along)) if len(S.P) else [[]]*len(p)):
+        P = S.P[J]; w = P[:, :2]-q; k = (np.abs(w@u) <= along) & (np.abs(w@v) <= half); out.append((w[k]@v, P[k, 2]))
     return out
 
 def modes(z):
@@ -88,6 +93,14 @@ def track_height(C, d, p, gz):
         z[r], seen = viterbi([(c or [(float(l), 3)])+([(float(l), 2)] if all(abs(l-m) > .3 for m, _ in c) else []) for c, l in zip(near, long)], d[r], gz[r], .06, 25., .03, 2.6 if whole else 1.4); s[r] = seen & have
     ok = np.isfinite(z)
     return (np.interp(d, d[ok], z[ok]), s) if ok.any() else (gz.copy(), s)
+
+def road_height(C, d, p, gz):
+    """viterbi for a mapped road bridge, as far as the scan reaches: beyond it there is only the bare ground, which would pull the whole deck down (Commissioner Street 494995,5459127); there it goes on level. The street seen past the deck's edge counts for less than the deck itself."""
+    k = np.flatnonzero(((p > -MARGIN+3) & (p < SRC+MARGIN-3)).all(1)); z, s = np.full(len(d), np.nan), np.zeros(len(d), bool)
+    C = [[(h, c if c == top[1] or h > top[0]-2.5 else 15*c/max(top[1], 15)) for h, c in cs] if (top := max(cs, key=lambda q: q[1], default=None)) else cs for cs in C]
+    for r in np.split(k, np.flatnonzero(np.diff(k) > 1)+1):
+        if len(r) > 2: z[r], s[r] = viterbi([C[i] for i in r], d[r], gz[r])
+    ok = np.isfinite(z); return (np.interp(d, d[ok], z[ok]), s) if ok.any() else (gz.copy(), s)
 
 def steady(d, z, seen, most=.055):
     """A guideway never climbs a metre or two at more than 9 %: beyond such a step lies a roof, a train or the street below, as far as `most` does not lead there from the longest even stretch. It goes straight on over that. -> z, seen, what was passed over"""
@@ -144,37 +157,81 @@ def strokes(geoms, classes):
         out.append((LineString(np.concatenate(pts)), max(cl, key=cl.get)))
     return out
 
-def unmapped(S, taken):
-    """Stretches of mapped road where the scan shows a flat, road-wide surface well above ground that comes down to the ground at one end at least."""
-    r = S.ground[~S.ground['class'].isin(FOOT)]; out = []
+def open_end(q, done, road=None):
+    """Height of the deck in the air that ends at q (and on the line `road`), where no other deck goes on; or None. Not further out than the tile knows its ground."""
+    D = [o for o in done if o['cls'] not in ('rail', *FOOT)]
+    for o in D:
+        for e in (0, -1):
+            if o['ends'][e] != 'open' or o['z'][e]-o['gz'][e] < 2.5: continue
+            c = shapely.get_coordinates(o['line'])[e]
+            if (c > -60).all() and (c < SRC+60).all() and np.hypot(*(c-q)) < o['width']/2+4 and (road is None or road.distance(Point(c)) < 1.5) and not any(x is not o and x['line'].distance(Point(c)) < 1. for x in D): return float(o['z'][e])
+
+def comes_up(C, d, e, z, most=30.):
+    """A road whose end e (0 or -1) comes to the open end of a deck, z high, is there as high as that deck: what lies far above or below is something else (the guideway hides the ramp at Lougheed Highway 502244,5456446)."""
+    k = e % len(d); I = np.flatnonzero(np.abs(d-d[k]) < most); L = [[c for c in C[i] if abs(c[0]-z) < 2+.1*abs(d[i]-d[k])] for i in I]; h = np.array([max(l, key=lambda c: c[1])[0] if l else z if i == k else np.nan for i, l in zip(I, L)]); ok = np.isfinite(h); C = list(C)
+    for i, l, v in zip(I, L, np.interp(d[I], d[I][ok], h[ok])): C[i] = l or [(float(v), 3)]          # where nothing is seen: straight on between what is
+    return C
+
+def landing(low, e):
+    """Of the nodes above the ground those from end e (0 or -1) on to where the road first comes down."""
+    v = low[::-1] if e else low; return np.sort(v[np.cumprod(np.r_[True, np.abs(np.diff(v)) == 1]).astype(bool)])
+
+def unmapped(S, taken, own, done):
+    """Stretches of mapped road where the scan shows a flat, road-wide surface well above ground that comes down to the ground at one end at least.
+    taken: the decks there are and what lies near them. own: those decks alone; done: the decks as made so far. A road that comes to the open end of one of them is looked at from there, however short; a stretch that is still in the air where `taken` ends goes on to the deck itself (Willingdon Avenue had a hole of 14 m there)."""
+    r = S.ground[~S.ground['class'].isin(FOOT)]; out = []; road = [o['line'].buffer(o['width']/2+2) for o in done if o['cls'] != 'rail']; road = shapely.union_all(road) if road else shapely.Polygon()
     for cls in ('rail', 'road'):
         g = r[r['class'].eq('rail') == (cls == 'rail')]
-        for line, c in strokes(g.geometry.values, g['class'].values):
-            line = max(shapely.get_parts(shapely.difference(line, taken)), key=lambda x: x.length, default=line)
+        S_ = []
+        for full, c in strokes(g.geometry.values, g['class'].values):          # the longest piece, and each that comes to the open end of a deck, under a guideway too
+            line = max(shapely.get_parts(shapely.difference(full, taken)), key=lambda x: x.length, default=full); S_.append((full, line, c, None))
+            S_ += [(full, x, c, (e, z)) for x in shapely.get_parts(shapely.difference(full, road)) if c != 'rail' and x.geom_type == 'LineString' and not x.is_empty for e in (0, -1) if (z := open_end(shapely.get_coordinates(x)[e], done, full)) is not None]
+        for full, line, c, met in S_:
             cls = c
-            if line.geom_type != 'LineString' or line.length < 20: continue
+            if line.geom_type != 'LineString' or line.length < (20 if met is None else 8): continue
             d, p, t, n = frame(line, 3.); gz = S.terrain(p); w = 2.5 if cls == 'rail' else 3.5
             W = window(S, p, t, n, w); C = []
             for off, z in W:
                 c = []
                 for m, k in modes(z):
-                    if np.histogram(off[np.abs(z-m) < .3], 8, (-w, w))[0].astype(bool).mean() > .7: c.append((m, k))
+                    if np.histogram(off[np.abs(z-m) < .3], 8, (-w, w))[0].astype(bool).mean() > (.7 if met is None else .4): c.append((m, k))          # half hidden by what is above it
                 C.append(c)
+            C, few = (C, 5) if met is None else (comes_up(C, d, *met), 3)
             z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz); high = seen & (z-gz > 2.5) & ~shapely.contains_xy(S.fp, p[:, 0], p[:, 1])
-            if high.sum() < 5: continue
+            if high.sum() < few: continue
             # walk out from each high run while the surface is continuous; it must reach the ground
             ok = np.r_[np.abs(np.diff(z)) < .12*np.diff(d)+.25, False]; k = 0
             while k < len(d):
                 j = k
                 while j < len(d)-1 and ok[j]: j += 1
                 seg = slice(k, j+1)
-                if high[seg].sum() >= 5 and min(z[k]-gz[k], z[j]-gz[j]) < .7:
-                    low = np.flatnonzero(z[seg]-gz[seg] > .4)+k; a, b = max(low[0]-1, 0), min(low[-1]+1, len(d)-1)
-                    out.append((cls, shapely.ops.substring(line, d[a], d[b]), False))
+                if high[seg].sum() >= few and (met is None or (j == len(d)-1 if met[0] else k == 0)) and min(z[k]-gz[k], z[j]-gz[j]) < .7:
+                    low = np.flatnonzero(z[seg]-gz[seg] > .4)+k; low = low if met is None else landing(low, met[0]); a, b = max(low[0]-1, 0), min(low[-1]+1, len(d)-1)
+                    if met and (high[low].sum() < few or not shapely.intersects(shapely.box(0, 0, SRC, SRC), shapely.ops.substring(line, d[a], d[b]))): break          # what lies outside the tile altogether is its neighbour's, who knows the ground there
+                    out.append((cls, reach(shapely.ops.substring(line, d[a], d[b]), a == 0 and z[a]-gz[a] > 1, b == len(d)-1 and z[b]-gz[b] > 1, full, own), False, met))
                 k = j+1
     return out
 
-def fit(S, cls, line, marked, done):
+def reach(piece, first, last, full, own, most=30.):
+    """A piece of the line `full`, lengthened at its first or last end to where the decks `own` begin, if that is near."""
+    if not (first or last) or full.geom_type != 'LineString' or full.is_ring: return piece
+    g = next((g for g in shapely.get_parts(shapely.difference(full, own)) if g.geom_type == 'LineString' and g.distance(piece.interpolate(.5, True)) < .01), None)
+    if g is None: return piece
+    at = lambda c: full.project(Point(c)); a, b, u, v = at(piece.coords[0]), at(piece.coords[-1]), at(g.coords[0]), at(g.coords[-1])
+    if first and .5 < a-u < most and own.distance(Point(g.coords[0])) < 1: a = u
+    if last and .5 < v-b < most and own.distance(Point(g.coords[-1])) < 1: b = v
+    return shapely.ops.substring(full, a, b) if a < b else piece
+
+def hidden(d, z, seen, gz, most=60.):
+    """Where a ramp crosses overhead the scan sees only the ramp: a deck in the air that leaps up and comes back down within `most` metres goes straight on under it (Arthur Laing). -> z, seen, what was passed over"""
+    z, seen, gone, i = z.copy(), seen.copy(), np.zeros(len(d), bool), 1
+    while i < len(d)-1:
+        j = next((j for j in range(i+1, len(d)) if d[j]-d[i-1] < most and z[j-1]-z[j] > 2.5 and abs(z[j]-z[i-1]) < .1*(d[j]-d[i-1])+.5), 0) if z[i]-z[i-1] > 2.5 and z[i-1]-gz[i-1] > 2.5 and seen[i-1] else 0
+        if j and seen[j] and z[j]-gz[j] > 2.5: z[i:j] = np.interp(d[i:j], [d[i-1], d[j]], [z[i-1], z[j]]); seen[i:j] = False; gone[i:j] = True; i = j
+        i += 1
+    return z, seen, gone
+
+def fit(S, cls, line, marked, done, met=None):
     """-> deck record, or None where a building already draws it."""
     d, p, t, n = frame(line)
     covered = shapely.contains_xy(S.fp, p[:, 0], p[:, 1])
@@ -185,14 +242,20 @@ def fit(S, cls, line, marked, done):
     # what passes under a longer bridge does not lie on it: Anderson Street at Granville Island stood 26 m up in the air
     over = [] if cls == 'rail' or cls in FOOT else [o for o in done if o['cls'] != 'rail' and o['line'].length > 2*line.length and o['line'].distance(line) < o['width']/2+2 and min(o['line'].distance(Point(q)) for q in (p[0], p[-1])) > 1.]
     for o in over:
-        q = shapely.points(p); h = np.interp(shapely.line_locate_point(o['line'], q), o['d'], o['z']); near = shapely.distance(q, o['line']) < o['width']/2+3
+        q = shapely.points(p); h = np.interp(shapely.line_locate_point(o['line'], q), o['d'], o['z']); away = shapely.distance(q, o['line']); near = away < o['width']/2+3
+        if sum(any(c[0] > v+2.5 and c[1] >= 15 for c in cs) for cs, v in zip(C, np.where(away < o['width']/2, h, np.inf))) >= 5: continue          # it crosses over that bridge, not under it (the ramp over Arthur Laing)
+        for k, way in ((0, 1), (len(p)-1, -1)):          # a ramp that leaves one of two decks side by side does not pass under the other (Highway 91A 503774,5449406)
+            q = Point(p[k]); i = k
+            if any(j is not o and j['cls'] != 'rail' and j['line'].distance(q) < 1. and abs(np.interp(j['line'].project(q), j['d'], j['z'])-h[k]) < 2 for j in done):
+                while 0 <= i < len(p) and near[i]: near[i] = False; i += way
         C = [[c for c in cs if not (k and abs(c[0]-v) < 1.6 and v-g > 5)] for cs, k, v, g in zip(C, near, h, gz)]
-    z, seen = track_height(C, d, p, gz) if cls == 'rail' else viterbi(C, d, gz)
-    z, seen, gone = steady(d, z, seen) if cls == 'rail' and marked else (z, seen, np.zeros(len(d), bool))
+    if met: C = comes_up(C, d, *met)
+    z, seen = track_height(C, d, p, gz) if cls == 'rail' else road_height(C, d, p, gz) if marked and cls not in FOOT else viterbi(C, d, gz)
+    z, seen, gone = (steady(d, z, seen) if marked else (z, seen, np.zeros(len(d), bool))) if cls == 'rail' else hidden(d, z, seen, gz)
     # ends: join a deck already fitted, else the ground if the scan says the deck comes down to it
     pins, ends = {}, []
     for k, inner in ((0, min(2, len(d)-1)), (len(d)-1, max(len(d)-3, 0))):
-        q = Point(p[k]); joint = [o for o in done if o['line'].distance(q) < 1. and not (cls == 'rail' and marked and seen[k] and abs(np.interp(o['line'].project(q), o['d'], o['z'])-z[k]) > 5 and d[-1] > 30)]          # what only crosses there on another level is no joint
+        q = Point(p[k]); joint = [o for o in done if o['line'].distance(q) < 1. and not (cls == 'rail' and marked and seen[k] and abs(np.interp(o['line'].project(q), o['d'], o['z'])-z[k]) > 5 and d[-1] > 30) and (marked or not seen[k] or abs(np.interp(o['line'].project(q), o['d'], o['z'])-z[k]) < 2)]          # what only crosses there on another level is no joint
         near = z[min(k, inner):max(k, inner)+1][seen[min(k, inner):max(k, inner)+1]]
         if joint: o = joint[0]; pins[k] = float(np.interp(o['line'].project(q), o['d'], o['z'])); ends.append('joint')
         elif covered[k] and cls != 'rail': ends.append('building')
@@ -201,11 +264,15 @@ def fit(S, cls, line, marked, done):
         else: ends.append('open')
     if cls == 'rail' and marked and ends == ['joint', 'joint'] and d[-1] < 130:                          # a crossover between two tracks: no roof or train over it counts
         bar = np.interp(d, [0, d[-1]], [pins[0], pins[len(d)-1]]); off_ = np.abs(z-bar) > 1.2; z, seen, gone = np.where(off_, bar, z), seen & ~off_, gone | off_
-    target, weight = z.copy(), np.zeros(len(d))
+    target, weight = z.copy(), np.zeros(len(d)); metro = cls == 'rail' and line.within(S.metro)
     for k, (off, zz) in enumerate(W):
-        a = np.abs(zz-z[k]) < .3
+        a = np.abs(zz-z[k]) < .3; low = zz[(zz > z[k]-.8) & (zz < z[k]-.3)]
         if seen[k] and a.sum() >= 3: target[k] = np.median(zz[a]); weight[k] = min(a.sum(), 20)/10
+        if weight[k] and metro and len(low) > max(.4*a.sum(), 5) and np.ptp(np.percentile(low, (20, 80))) < .2: target[k] = np.median(low)          # the mapped line often lies nearer to the walk, half a metre over the track: where both are seen, the track is the lower one
     weight[gone] = .05
+    for b in BEDS if metro and marked else ():
+        h = np.array(b)-[S.e0, S.n0, 0]; q = shapely.points(h[:, :2])
+        if shapely.distance(q, line).max() < 2: at = shapely.line_locate_point(line, q); i = at.argsort(); k = (d >= at.min()) & (d <= at.max()); target[k], weight[k], seen[k] = np.interp(d[k], at[i], h[i, 2]), 4., True
     if (weight > 0).sum() < 2:                                  # nothing seen: straight between the ends
         a, b = pins.get(0, pins.get(len(d)-1, gz[0]+.03) if cls == 'rail' else gz[0]+.03), pins.get(len(d)-1, pins.get(0, gz[-1]+.03) if cls == 'rail' else gz[-1]+.03); target, weight = np.interp(d, [0, d[-1]], [a, b]), np.ones(len(d))
     f = smooth(target, weight, pins, 20. if cls in FOOT else 60.)
@@ -228,6 +295,16 @@ def fit(S, cls, line, marked, done):
         if .7*W0 <= m <= 1.7*W0: width, off = m, float(np.clip(np.median(offs), -2, 2))
     if enclosed: width = max(width, 5.)
     return dict(cls=cls, line=line, d=d, p=p+n*off, t=t, n=n, z=f, gz=gz, seen=seen & (weight > 0), width=width, ends=ends, marked=marked, enclosed=enclosed)
+
+def ashore(S, o, most=14):
+    """The mapped end of a bridge often lies some metres before its abutment: the deck stopped in the air and the road had a hole, 8 m deep at worst.
+    -> the deck's line, straight on at each such end to where the ground is as high as the deck; None if there is none."""
+    c = shapely.get_coordinates(o['line']); d = np.arange(1., most+1); more = False
+    for k in (0, -1):
+        if o['ends'][k] != 'open' or o['z'][k]-o['gz'][k] < .5: continue
+        t = o['t'][k]*(1 if k else -1); e = c[k]+t*d[:, None]; off = np.abs(S.terrain(e+o['n'][k]*((o['p'][k]-c[k])@o['n'][k]))-o['z'][k]); up = np.flatnonzero(off < max(.3, off.min()+.01))          # a road that falls away again never comes quite as high
+        if off.min() < .7 and (c[k] > 0).all() and (c[k] < SRC).all(): c = np.r_[c, [c[k]+t*(d[up[0]]+1)]] if k else np.r_[[c[k]+t*(d[up[0]]+1)], c]; more = True
+    return shapely.LineString(c) if more else None
 
 def side_by_side(S, D):
     """Tracks beside each other on one structure lie at one height. Where the scan gave one of them a roof, a train or the street below, it takes its neighbour's height, all along the stretch where they are apart:
@@ -258,12 +335,14 @@ def decks(S):
     for c in chains(S):
         o = fit(S, *c, done)
         if o is None: continue
+        if c[0] != 'rail' and c[0] not in FOOT and (line := ashore(S, o)) is not None: o = fit(S, c[0], line, c[2], done) or o
         if o['cls'] in FOOT and any(shapely.intersection(o['line'], m['line'].buffer(m['width']/2+3)).length > .7*o['line'].length for m in done if m['cls'] not in FOOT): continue   # it is that deck's sidewalk
         done.append(o)
     taken = shapely.union_all([o['line'].buffer(o['width']/2+2) for o in done]) if done else shapely.Polygon()
-    for c in unmapped(S, taken):
-        if any(shapely.intersection(c[1], m['line'].buffer(m['width'])).length > .5*c[1].length for m in done): continue
-        if o := fit(S, *c, done): done.append(o)
+    own = shapely.union_all([o['line'].buffer(o['width']/2+2, cap_style='flat') for o in done]) if done else taken
+    for *c, met in unmapped(S, taken, own, done):
+        if any(shapely.intersection(c[1], m['line'].buffer(m['width'], cap_style='flat')).length > .5*c[1].length for m in done if not (met and m['cls'] == 'rail')): continue
+        if o := fit(S, *c, done, met): done.append(o)
     own = [o['line'] for o in done if not o['marked']]
     if own:                                                     # the road a raised deck was found along is the deck, not a road under it
         g = S.ground[~S.ground['class'].isin(FOOT)]; rest = shapely.difference(g.geometry.values, shapely.union_all(own).buffer(4))

@@ -2,9 +2,10 @@
 import numpy as np, geopandas as gpd, pandas as pd, shapely
 from functools import lru_cache
 from pipeline.common.grid import WORK, SRC, parse
-from pipeline.life.lanes import REGION, STEP, all_chains, drive, ease, joints, parked_near, strips, tile_of
+from pipeline.life.lanes import REGION, STEP, all_chains, drive, ease, give, joints, parked_near, strips, tile_of
 from pipeline.life import bikes, buses
 from pipeline.life.painted import painted
+from pipeline.life.walks_cross import bands
 from pipeline.life.ways import net, STREET, BIG
 AROUND = 250
 class Lane:
@@ -72,11 +73,15 @@ def split(S, d):
         c = type(S)(); c.__dict__ = dict(S.__dict__); x = np.r_[S.d[m], d] if k == 0 else np.r_[d, S.d[m]]; x = np.unique(x); f = lambda a: np.interp(x, S.d, a); c.d = x; c.p, c.n = np.c_[f(S.p[:, 0]), f(S.p[:, 1])], np.c_[f(S.n[:, 0]), f(S.n[:, 1])]
         c.lo, c.hi, c.kl, c.kr, c.guide = f(S.lo), f(S.hi), f(S.kl), f(S.kr), f(S.guide); c.f, c.b = [f(a) for a in S.f], [f(a) for a in S.b]; c.bikes = [dict(b, off=f(b['off'])) for b in S.bikes]; c.sub = (*S.sub, round(d)) if k else S.sub; out.append(c)
     out[0].last, out[1].first = False, False; n = ('g', S.chain, round(d)); out[0].node1 = out[1].node0 = n; return out, n
+@lru_cache(1)
+def aloft():
+    """Service ways that the map ties to a motorway's bridge in the middle of its span: no car gets on there (Ironworkers, 34 m above Columbia Street; the only place in the region)."""
+    w = net()['way']; return {i for L in joints().values() if sum(w.bridge[j] and w.cls[j] == 'motorway' and not w.link[j] for j, _ in L) > 1 for i, _ in L if w.cls[i] == 'service'}
 def gather(src):
     """-> strips round the tile, cut in two at signals between junctions."""
     e, n = parse(src); A = AROUND; box = shapely.box(e-A, n-A, e+SRC+A, n+SRC+A); L = []; N = net(); w = N['way']
     for i in np.sort(all_chains().query(box, predicate='intersects')):
-        for S in strips(i):
+        for S in strips(i) if i not in aloft() else ():
             if not (np.abs(S.p-[e+SRC/2, n+SRC/2]).max(1) < SRC/2+A).any(): continue
             S.sub = (); S.node0 = int(w.a[i]) if S.first else ('t', i, S.no); S.node1 = int(w.b[i]) if S.last else ('t', i, S.no+1); L.append(S)
     street = [len([1 for k, _ in j if w.cls[k] != 'service']) for j in (joints().get(k, ()) for k in range(len(N['node'])))] if not hasattr(net, 'deg') else net.deg; net.deg = street
@@ -225,31 +230,75 @@ def follow(p, t, q, u, via):
     side = lambda S, f, x: float((x-S.p[(i := np.hypot(*(S.p-x).T).argmin())])@S.n[i])*(1 if f else -1)
     a, b = side(*via[0], p), side(*via[-1], q)
     for k, (S, f) in enumerate(via): o = S.f if f else S.b; want = a+(b-a)*(k+.5)/len(via); o = min(o, key=lambda o: abs(float(np.mean(o))*(1 if f else -1)-want)); c = S.p+S.n*o[:, None]; pts.append(c if f else c[::-1])
-    c = np.concatenate(pts); c = c[((c-p)@t > 3) & ((q-c)@u > 3) & (np.hypot(*(c-p).T) > 3) & (np.hypot(*(c-q).T) > 3)]; k = np.arange(8, 0, -1)[:, None]*1.; c = tidy(np.r_[p-t*k, p[None], c, q[None], q+u*k[::-1]]); s = along(c); x = np.arange(0, s[-1]+.5, .5).clip(max=s[-1]); c = np.c_[np.interp(x, s, c[:, 0]), np.interp(x, s, c[:, 1])]
+    c = np.concatenate(pts); s = along(c); move = 0
+    for x, w, back in ((p, t, 0), (q, u, 1)):                        # beside the line of the swallowed road, and going its way: over onto it bit by bit, 8 m for every metre
+        i = min(int(np.hypot(*(c-x).T).argmin()), len(c)-2); v = (c[i+1]-c[i])/max(np.hypot(*(c[i+1]-c[i])), 1e-6); d = np.array([-v[1], v[0]])*cross(v, x-c[i]); r = min(8*np.hypot(*d), s[-1]*.45)
+        if r > 6 and np.hypot(*d) < 6 and abs((x-c[i])@v) < 25 and abs(angle(w, v)) < 30: move = move+d*ease(np.clip(1-np.maximum((s[i]-s) if back else (s-s[i]), 0)/r, 0, 1))[:, None]
+    c = c+move; c = c[((c-p)@t > 3) & ((q-c)@u > 3) & (np.hypot(*(c-p).T) > 3) & (np.hypot(*(c-q).T) > 3)]; k = np.arange(8, 0, -1)[:, None]*1.; c = tidy(np.r_[p-t*k, p[None], c, q[None], q+u*k[::-1]]); s = along(c); x = np.arange(0, s[-1]+.5, .5).clip(max=s[-1]); c = np.c_[np.interp(x, s, c[:, 0]), np.interp(x, s, c[:, 1])]
     c = gaussian_filter1d(c, 6, axis=0, mode='nearest'); i, j = np.hypot(*(c-p).T).argmin(), np.hypot(*(c-q).T).argmin()
     if j <= i+2: return curve(p, t, q, u)
     c = c[i:j+1]; s = along(c)[:, None]; L = s[-1]; return tidy(c+(p-c[0])*ease(np.clip(1-s/6, 0, 1))+(q-c[-1])*ease(np.clip(1-(L-s)/6, 0, 1)))
+def stay(p, q, u, v, k):
+    """Straight on from p to q where a road only divides, or two run into one: along its own lane u as far as the node and from there along v, which lead over into each other as the lines on a bridge do (deck_lines.join; k: u's share of the step). A plain bend would cut across the lanes beside it. None if that gives no good way."""
+    def part(c, x, last):                                            # the lane from x on (last: as far as x), its cut end drawn onto x
+        g = shapely.LineString(c); d = g.project(shapely.Point(x)); L = g.length; a, b = (0, d) if last else (d, L)
+        if b-a < 2: return x[None]
+        s = np.r_[np.arange(a, b-.5, 1.), b]; w = shapely.get_coordinates(shapely.line_interpolate_point(g, s)); far = (b-s if last else s-a)[:, None]; return w+(x-w[-1 if last else 0])*ease(np.clip(1-far/min(12., b-a), 0, 1))
+    A, B = part(u, p, False), part(v, q, True); d = B[0]-A[-1]; la, lb = along(A)[-1], along(B)[-1]
+    if la+lb < 6: return None
+    r = max(20., 8*np.hypot(*d)); ra, rb = min(r, la), min(r, lb); k = k if (rb if k == 0 else ra if k == 1 else min(ra, rb)) > .7*r else ra/(ra+rb); A = A+d*k*ease(np.clip(1-(la-along(A))/max(ra, .1), 0, 1))[:, None]; B = B-d*(1-k)*ease(np.clip(1-along(B)/max(rb, .1), 0, 1))[:, None]
+    c = tidy(np.r_[A, B[1:]]); s = along(c); x = np.r_[np.arange(0, s[-1]-.5, 1.), s[-1]]; c = np.c_[np.interp(x, s, c[:, 0]), np.interp(x, s, c[:, 1])]
+    from scipy.ndimage import gaussian_filter1d
+    c[1:-1] = gaussian_filter1d(c, 2., axis=0, mode='nearest')[1:-1]; return c if len(c) > 5 and bend(c) > 15 else None
+def lane(l):
+    """The whole line of a lane, from node to node, as it is driven."""
+    S = l.strip; o = S.f if l.dir > 0 else S.b; k = l.key[4]; return None if l.kind == 5 or k >= len(o) else (S.p+S.n*np.asarray(o[k])[:, None])[::l.dir]
 @lru_cache(24)
-def pavement(t): from pipeline.streets.ways import of; g = shapely.get_parts(of(t).walk); return g, shapely.STRtree(g)
-def kerbs(box):
-    """The raised pavement inside a box, traffic islands with it."""
+def pavement(t, what='walk'): from pipeline.streets.ways import of; g = shapely.get_parts(getattr(of(t), what)); return g, shapely.STRtree(g)
+def kerbs(box, what='walk'):
+    """The raised pavement inside a box, traffic islands with it; or the carriageway (what='road')."""
     e0, n0, e1, n1 = box; out = []
-    for t in {tile_of(x, y) for x in (e0, e1) for y in (n0, n1)} & set(REGION): g, T = pavement(t); out += list(shapely.clip_by_rect(g[T.query(shapely.box(*box))], *box))
+    for t in {tile_of(x, y) for x in (e0, e1) for y in (n0, n1)} & set(REGION): g, T = pavement(t, what); out += list(shapely.clip_by_rect(g[T.query(shapely.box(*box))], *box))
     g = shapely.union_all([x for x in out if not x.is_empty]) if out else shapely.MultiPolygon(); shapely.prepare(g); return g
 def low(x, o): return not {x.kind, o.kind} & {3, 4} and not x.strip.w.bridge and not o.strip.w.bridge          # on a bridge the pavement lies below, and a drive leads over it
 def berth(path, K):
     """How near a way comes to the raised pavement, its two ends aside."""
     g = shapely.LineString(path); return 9. if g.length < 4 or K.is_empty else float(shapely.distance(shapely.line_interpolate_point(g, np.arange(1.5, g.length-1.4, .6)), K).min())
-def off_kerb(path, p, t, q, u, K):
-    """The same turn, but as wide as it takes to keep the wheels off the corner; never on less than 4 m."""
-    best = berth(path, K), path
-    if best[0] >= .95: return path
+KERB = 1.2          # so far inside the drawn carriageway runs the middle of a way through a junction
+def verge(box):
+    """What is no carriageway inside a box, and the carriageway."""
+    R = kerbs(box, 'road'); G = (shapely.box(*box)-R).buffer(-.05).buffer(.05, join_style='mitre'); shapely.prepare(G); return G, R
+def lack(path, G, R):
+    """How far a way comes nearer to the edge of the carriageway than that or leaves it, summed over its length; its two ends aside."""
+    g = shapely.LineString(path)
+    if g.length < 4 or G.is_empty or R.is_empty: return 0.
+    P = shapely.line_interpolate_point(g, np.arange(1.5, g.length-1.4, .5)); return float(np.clip(KERB-shapely.distance(P, G)+shapely.distance(P, R), 0, None).sum())
+def inward(path, G, R, more=(0, 0.)):
+    """The same way, moved bit by bit onto the carriageway until it is far enough from its edge; its ends stay, and a gentle way stays gentle. more: (1 to the left, -1 to the right; so much further where it moves that way)."""
+    from scipy.ndimage import gaussian_filter1d
+    s = along(path); r = bend(path); least = min(max(r-.3, min(r, 3.5)-.01), np.clip(.25*r, 3.7, 8)); best = lack(path, G, R), path; x = np.linspace(0, s[-1], int(s[-1]/.5)+2); c = np.c_[np.interp(x, s, path[:, 0]), np.interp(x, s, path[:, 1])]; hold = ease(np.clip(np.minimum(x, x[-1]-x)/3.5, 0, 1))[:, None]
+    near_ = lambda P, g: shapely.get_coordinates(shapely.shortest_line(P, g)).reshape(-1, 2, 2)[:, 1]
+    for _ in range(80):
+        P = shapely.points(c); v = c-near_(P, G); d = np.hypot(*v.T); out = d < .02
+        if out.any(): v[out] = near_(P[out], R)-c[out]; d[out] = -np.hypot(*v[out].T)
+        t = np.gradient(c, axis=0); n = np.c_[-t[:, 1], t[:, 0]]/np.maximum(np.hypot(*t.T), 1e-6)[:, None]; w = np.sign((v*n).sum(1)); w = w*np.clip(KERB+.08+np.where(w == more[0], more[1], 0)-d, 0, 1.5)
+        if np.abs(w).max() < .03: break
+        c = c+n*(gaussian_filter1d(w, np.clip(s[-1]/6, 3, 10))*.9)[:, None]*hold; c = np.where(hold > .02, gaussian_filter1d(c, 1.5, axis=0, mode='nearest'), c); z = tidy(c); l = lack(z, G, R)
+        if l < best[0]-.05 or more[1] and l < best[0]+.05:
+            if min(a@b for a, b in zip(ends(path, .5), ends(z, 1.))) > .955 and bend(z) > least: best = l, z          # no kink where it leaves the lane
+    return best[1]
+def off_kerb(path, p, t, q, u, G, R, bus=False):
+    """The same way, but as wide as it takes to keep the wheels off the corner; never on less than 4 m. bus: more room on the inner side, where the rear wheels cut in."""
+    if G.is_empty or R.is_empty: return path
+    turn = angle(t, u); inner = min(18/bend(path), 1.5) if bus and abs(turn) > 30 else 0.; W = [(lack(path, G, R), path)]
+    if along(path)[-1] < 4 or W[0][0] < .05 and not inner: return path
     for f in (.85, .72, .6, .5, .4, .32):
         c = curve(p, t, q, u, f)
-        if bend(c) < 4: break
-        if (b := berth(c, K)) > best[0]+.03: best = b, c
-        if b >= .95: return c
-    edge = shapely.boundary(K); c = push(best[1], K, 1.05, lambda c: shapely.get_coordinates(shapely.shortest_line(shapely.points(c), edge)).reshape(-1, 2, 2)[:, 1]-c); return c if berth(c, K) > best[0]+.03 else best[1]
+        if W[-1][0] < .05 or bend(c) < 4: break
+        W.append((lack(c, G, R), c))
+    if W[-1][0] < .05 and not inner: return W[-1][1]
+    for l, c in sorted(W[1:], key=lambda x: x[0])[:2]+W[:1]: c = inward(c, G, R, (-np.sign(turn), inner)); W.append((lack(c, G, R)-(.02 if inner else 0), c))
+    best = min(W, key=lambda x: x[0]); return best[1] if best[0] < W[0][0]-.3 or inner and best[0] < W[0][0]+.05 else path
 def dodge(path, t):
     """The same way, but round the cars that are parked at the corner."""
     B, T = parked_near(t); k = [] if T is None else T.query(shapely.LineString(path), predicate='dwithin', distance=1.0)
@@ -268,6 +317,19 @@ def push(path, G, need, out):
         if inside.any(): v[inside] = out(c[inside])
         t_ = np.gradient(c, axis=0); n = np.c_[-t_[:, 1], t_[:, 0]]/np.maximum(np.hypot(*t_.T), 1e-6)[:, None]; w = np.sign((v*n).sum(1))*np.where(m, need-d, 0); c = c+n*(gaussian_filter1d(w, 3)*1.3)[:, None]*hold
     c[1:-1] = gaussian_filter1d(c, 1.5, axis=0, mode='nearest')[1:-1]; c = tidy(c); turned = min(u@v for u, v in zip(ends(path), ends(c))); return c if turned > .97 and bend(c) > min(3.7, bend(path)-.3) else path
+def past(L, t):
+    """Lanes bend round what stands in their way: lamps at the edge of a back lane, benches and fences beside a path. Bicycles keep .5 m from it, cars .85. Their ends stay, and so do the lanes of streets, which lie where they are painted."""
+    from pipeline.furniture.read import records
+    from pipeline.life.heights import lay
+    F = [np.c_[x, y, z][~np.isin(k, ['phase', 'signal', 'panel', 'blade', 'beacon'])] for k, x, y, z, *_ in map(records, near(t))]; F = np.concatenate(F); T = shapely.STRtree(shapely.points(F[:, :2])); other = {l.key: l for l in L}
+    for l in L:
+        if l.kind in (0, 2, 6): continue
+        need = .5 if l.allow == 8 else .85; k = T.query(shapely.LineString(l.xy), predicate='dwithin', distance=need-.02)
+        if not len(k): continue
+        P = lay(l); k = k[np.abs(F[k, 2]-P[np.hypot(*(P[None, :, :2]-F[k, None, :2]).transpose(2, 0, 1)).argmin(1), 2]) < 1.2]; v = l.xy[-1]-l.xy[0]
+        if not len(k): continue
+        c = push(l.xy, shapely.multipoints(F[k, :2]), need, lambda c: np.tile([v[1], -v[0]], (len(c), 1))); o = other.get((*l.key[:2], -l.key[2], *l.key[3:])) if l.key[0] == 'b' else None
+        if o is None or shapely.distance(shapely.LineString(c), shapely.LineString(o.xy)) > 1.17: l.z = None; l.xy = np.r_[l.xy[:1], c[1:-1], l.xy[-1:]]          # who comes the other way needs room too
 def blocked(ways, t):
     B, T = parked_near(t); g = [shapely.LineString(w.xy) for w in ways]
     if T is None: return [False]*len(g)
@@ -281,9 +343,13 @@ def moves(c, a, to):
         if (id(a), id(b)) in c.get('bus', ()): out.append((b, d)); continue          # a bus goes there every day
         if b.node not in to[a.node] or abs(d) > 152 or abs(d) > 125 and a.w['name'] and a.w['name'] == b.w['name']: continue
         out.append((b, d))
+    out = [x for x in out if x[0].S is not a.S] or out               # not once more round the loop one has just left
     if not out: return []
     good = lambda b, d: abs(d)-25*(a.w['name'] != '' and a.w['name'] == b.w['name'])-8*(a.w.cls == b.w.cls)+12*(b.w.link and not a.w.link)+30*(b.w.cls == 'service' and a.w.cls != 'service'); s = min(out, key=lambda m: good(*m)); ahead = s if abs(s[1]) < (62 if a.w['name'] and a.w['name'] == s[0].w['name'] else 48) else None
-    return [(b, 0 if ahead and b is ahead[0] else 1 if d > (ahead[1] if ahead else 0) else 2, d) for b, d in out]
+    return [(b, 0 if ahead and b is ahead[0] else 1 if (beside(b, ahead[0]) if ahead and b.node == ahead[0].node and abs(d-ahead[1]) < 25 else d-(ahead[1] if ahead else 0)) > 0 else 2, d) for b, d in out]
+def beside(b, g):
+    """On which side of leg g leg b leaves (left: more than 0), by where the two lie 20 m on: at a slow fork the directions at the node don't tell."""
+    q = b.at([min(20., b.L)], 0)[0]; x = np.arange(0, min(40., g.L)+.1, 1.); p = g.at(x, 0); j = max(int(np.hypot(*(p-q).T).argmin()), 1); return cross(p[j]-p[j-1], q-p[j])
 def pair(ins, outs, h):
     """Lanes straight on: {(number of the lane in, number of the lane out)}, by how they lie abreast."""
     n, m = len(ins), len(outs); nr = np.array([-h[1], h[0]]); y, z = [l.xy[-1]@nr for l in ins], [l.xy[0]@nr for l in outs]
@@ -296,7 +362,9 @@ def connect(c):
     for a in c['legs']:
         ins = a.S.ins.get(a.e) or []
         if not ins: continue
-        M = moves(c, a, to); n = len(ins); L, G, R = ([m for m in M if m[1] == k] for k in (1, 0, 2)); go = {}
+        M = moves(c, a, to); n = len(ins); round_ = lambda b, k: (lambda x, o: (g := curve(x.xy[-1], ends(x.xy, 1.2)[1], o.xy[0], ends(o.xy, 1.2)[0])) is not None and bend(g) > 3.4 and ground(c).buffer(.6).contains(shapely.LineString(g)))(ins[0 if k == 1 else -1], b.S.outs[b.e][0 if k == 1 else -1])
+        if any(k == 0 for _, k, _ in M): M = [(b, k, d) for b, k, d in M if k == 0 or abs(d) < 100 or (id(a), id(b)) in c.get('bus', ()) or round_(b, k)]          # nearly back again round the tip of an island, or across it: no lane is kept for that
+        L, G, R = ([m for m in M if m[1] == k] for k in (1, 0, 2)); go = {}
         def put(i, l, m, w=1.): go.setdefault(i, []).append((l, m, w))
         for m in G:
             outs = m[0].S.outs[m[0].e]; h = ends(ins[0].xy, 4)[1]+ends(outs[0].xy, 4)[0]; h /= np.hypot(*h); main, extra = pair(ins, outs, h)
@@ -323,11 +391,14 @@ def connect(c):
             x = ins[i]; done = []
             for o, (b, k, d), _ in l:
                 p, q = x.xy[-1], o.xy[0]; t, u = ends(x.xy, 1.2)[1], ends(o.xy, 1.2)[0]; path = curve(p, t, q, u); via = to[a.node].get(b.node)
-                if via and (ring or not ground(c).contains(shapely.LineString(path)) or any(S.w.link for S, _ in via) and max(shapely.distance(shapely.LineString(path), shapely.points(S.p[len(S.p)//2])) for S, _ in via) > 3): path = follow(p, t, q, u, via)
-                elif low(x, o):
-                    if 'kerbs' not in c: h = np.array([a_.p[0] for a_ in c['legs']]+[l_.xy[-1] for a_ in c['legs'] for l_ in a_.S.ins.get(a_.e) or []]); c['kerbs'] = kerbs((*(h.min(0)-12), *(h.max(0)+12)))
-                    path = off_kerb(path, p, t, q, u, c['kerbs'])
-                path = dodge(path, own if own in REGION else x.owner); r = bend(path); done.append((r, o, k, path, b))
+                if via and (ring or not ground(c).contains(shapely.LineString(path)) or any(S.w.link for S, _ in via) and max(shapely.distance(shapely.LineString(path), shapely.points(S.p[len(S.p)//2])) for S, _ in via) > 3): y = follow(p, t, q, u, via); path = y if ring or bend(y) > min(2., bend(path)-.5) else path          # the swallowed road may run past the corner and back
+                tight = bend(path) if abs(angle(t, u)) > 120 else np.inf          # nobody turns round there only because off_kerb found a wider curve (490790,5456431: a way back past a red light)
+                if low(x, o):
+                    if 'kerbs' not in c: h = np.array([a_.p[0] for a_ in c['legs']]+[l_.xy[-1] for a_ in c['legs'] for l_ in a_.S.ins.get(a_.e) or []]); h = (*(h.min(0)-12), *(h.max(0)+12)); c['kerbs'], c['verge'] = kerbs(h), verge(h); c['paved'] = c['kerbs'], shapely.box(*h)-c['kerbs']
+                    path = off_kerb(path, p, t, q, u, *c['verge' if shapely.distance(shapely.points([p, q]), c['verge'][1]).max() < .5 else 'paved'], (id(a), id(b)) in c.get('bus', ()))          # not drawn as carriageway there (a bus loop, the region's border): off the raised pavement at least
+                keep = not (k or via or a.hard or b.hard) and a.w.link == b.w.link and np.hypot(*(q-p)) > 10 and (y := lane(x)) is not None and (z := lane(o)) is not None and (y := stay(p, q, y, z, give(x.strip, o.strip))) is not None          # not to or from a ramp: its line begins in the middle of the road
+                if keep: path = y
+                path = dodge(path, own if own in REGION else x.owner); r = 99. if keep else min(bend(path), tight); done.append((r, o, k, path, b))
             best = max(r for r, *_ in done); short = [m for m in done if along(m[3])[-1] < 34 or x.kind != 4 and m[4].street] or done          # nobody turns into a drive across half a big junction
             for r, o, k, path, b in done:
                 hard = r < 3.4 and best > r+.5 or all(b is not m[4] for m in short) or abs(d) > 152
@@ -338,6 +409,15 @@ def connect(c):
         i, o = W.way
         if (id(W.leg), id(W.strip)) in c.get('bus', ()): continue
         if any(w is not W and w.way[0] is i for w in ways) and any(w is not W and w.way[1] is o for w in ways): ways.remove(W); i.next = [n for n in i.next if n[0] != W.key]
+    fed = {id(w.way[1]) for w in ways}
+    for b in c['legs']:                                              # a short lane that nobody would ever drive into: from where the lane beside it is reached
+        outs = b.S.outs.get(b.e) or []
+        for j, o in enumerate(outs):
+            if id(o) in fed or o.kind != 0 or along(o.xy)[-1] > 60: continue
+            for w in [w for i in (j+1, j-1) if 0 <= i < len(outs) for w in ways if w.way[1] is outs[i]]:
+                x = w.way[0]; path = dodge(curve(x.xy[-1], ends(x.xy, 1.2)[1], o.xy[0], ends(o.xy, 1.2)[0]), own if own in REGION else x.owner)
+                if bend(path) < 4 or not x.allow & o.allow or not ground(c).contains(shapely.LineString(path)): continue
+                W = Lane(key=('w', x.key, o.key), owner=w.owner, xy=tidy(path), kind=1, allow=x.allow & o.allow, speed=w.speed, width=min(x.width, o.width, 3.5), turn=w.turn, leg=w.leg, way=(x, o), strip=b); x.next.append([W.key, next(f for k, f in x.next if k == w.key)]); W.next = [[o.key, 1.]]; ways.append(W); break
     for W in ways: W.flow = W.way[0].flow*next(f for k, f in W.way[0].next if k == W.key)/sum(f for _, f in W.way[0].next)
     c['ways'] = ways; return ways
 TOUCH = 2.1          # two paths closer than this: the cars on them would hit each other
@@ -387,7 +467,7 @@ def control(c, P):
     for a in legs: a.head = None; a.say = 0; a.prio = 2; a.to = ends(a.comes[0].xy, 5)[1]; a.pos = np.mean([l.xy[-1] for l in a.comes], 0)
     c['signal'] = False
     if not legs or joint(c): return
-    H = P[(np.abs(P[:, :2]-c['at']).max(1) < 90)]; H = H[shapely.distance(shapely.points(H[:, :2]), hull) < 13] if len(H) else H; k = np.flatnonzero(np.abs(xy-c['at']).max(1) < 90); k = k[shapely.distance(shapely.points(xy[k]), hull) < 16] if len(k) else k; people = len(k) > 0 and all(typ[i].startswith(('Pedestrian', 'Special')) for i in k); real = len(c['legs']) > 1 and len(H) and (any(a.street for a in legs))
+    H = P[(np.abs(P[:, :2]-c['at']).max(1) < 90)]; H = H[shapely.distance(shapely.points(H[:, :2]), hull) < 13] if len(H) else H; k = np.flatnonzero(np.abs(xy-c['at']).max(1) < 90); k = k[shapely.distance(shapely.points(xy[k]), hull) < 16] if len(k) else k; people = len(k) > 0 and all(typ[i].startswith(('Pedestrian', 'Special')) for i in k); real = len(H) and any(a.street for a in legs) and (c['mid'] or max(a.hard for a in c['legs']) > 0)          # where a road only divides nobody crosses anybody: the light near by is the next junction's
     if real:
         for a in legs:
             v = H[:, :2]-a.pos; x, y = v@a.to, v@np.array([-a.to[1], a.to[0]]); m = np.flatnonzero((H[:, 2:4]@a.to > .82) & (x > -4) & (x < 80) & (np.abs(y) < 32))
@@ -485,6 +565,7 @@ def network(src):
 def touch(lanes, src):
     """What meets what outside the junctions' own books: bicycle paths, a way that brushes another junction's, mouths of back lanes. A bicycle waits for cars, a way through a junction for the lane it touches."""
     from pipeline.life.heights import lay
+    if not any(l.owner == src for l in lanes.values()): return                      # open sea
     L = list(lanes.values()); g = np.array([shapely.linestrings(l.xy) for l in L]); T = shapely.STRtree(g); own = np.array([i for i, l in enumerate(L) if l.owner == src]); before = {}; order = {l.key: i for i, l in enumerate(sorted(L, key=lambda l: str(l.key)))}
     for l in L:
         for k, _ in l.next: before.setdefault(k, []).append(l.key)
@@ -508,9 +589,9 @@ def touch(lanes, src):
             for k in before.get(x.key, []):
                 if lanes[k].kind == 5 and lanes[k].end == 0: lanes[k].end = 3
 def taper(c):
-    """Where a road divides or two run into one, its lanes need a stretch to get from here to there: 5 m for every metre sideways. -> legs whose lanes now begin or end further out"""
-    if joint(c) or c['mid'] or c['slit'] or len(c['legs']) < 2: return []
-    more = {}
+    """Where a road divides or two run into one, its lanes need a stretch to get from here to there: 5 m for every metre sideways, 5 m for every 10 degrees. -> legs whose lanes now begin or end further out"""
+    if joint(c) or len(c['legs']) < 2: return []
+    more = {}; mid = c['mid'] or c['slit']
     for a in c['legs']:
         ins = a.S.ins.get(a.e) or []
         for b in c['legs']:
@@ -518,7 +599,12 @@ def taper(c):
             if a is b or not ins or not outs: continue
             t, u = ends(ins[0].xy, 4)[1], ends(outs[0].xy, 4)[0]
             if abs(angle(t, u)) > 45: continue
-            h = (t+u)/np.hypot(*(t+u))
+            h = (t+u)/np.hypot(*(t+u)); turn = abs(angle(a.p[0]-a.at([6.])[0], b.at([6.])[0]-b.p[0])) if a.node == b.node else 0
+            for x in (a, b):
+                if not mid and x.hard == 0 and 8 < turn < 45 and x.cut < turn/2: more[id(x)] = max(more.get(id(x), 0), turn/2-x.cut)          # the mapped line has a corner there: nobody turns on the spot
+            if mid:                                                  # behind a crosswalk one lane less: who has to move over gets the room beyond it. Not where a bicycle lane would begin further out with it
+                for i, j in pair(ins, outs, h)[1] if not b.S.bikes else (): v = outs[j].xy[0]-ins[i].xy[-1]; more[id(b)] = max(more.get(id(b), 0), min(5*abs(cross(h, v))+2, 34)-v@h)
+                continue
             for i, j in pair(ins, outs, h)[0]:
                 v = outs[j].xy[0]-ins[i].xy[-1]; need = min(5*abs(cross(h, v))+2, 34)-v@h; free_ = [x for x in (a, b) if x.hard == 0 or x is b]
                 if need > 1:
@@ -533,8 +619,28 @@ def smooth_joint(c):
         i, o = x.S.ins.get(x.e) or [], y.S.outs.get(y.e) or []
         if len(i) != len(o) or any(np.hypot(*(l.xy[-1]-m.xy[0])) > 1.3 or abs(angle(ends(l.xy, 1.)[1], ends(m.xy, 1.)[0])) > 10 for l, m in zip(i, o)): return False
     return True
+FREE, BODY = .8, 4.          # from a lane's end to the crossing in front of it: a car's front stands .5 to 1.3 m before its lane's end (traffic.ts). So much of the lane before its end is under a standing car
+@lru_cache(24)
+def crossings(tile): c = [*painted(tile)['cross'], *bands(tile)]; return np.array(c, object), shapely.STRtree(c) if len(c) else None
+def behind(a, x):
+    """Where the lanes into the junction end so that nobody waits on a crossing, painted or only walked on: x, or up to 8 m further out. Measured along each lane, as wide as a car."""
+    S = a.S; o = [-v[-1] for v in S.f] if a.e else [v[0] for v in S.b]; d = np.arange(max(a.hard-3, 0), min(x+16, a.L), .2); run = []
+    if len(d) < 2 or not o: return x
+    q = [a.at(d, v+s) for v in o for s in (-.8, 0, .8)]; l = [shapely.LineString(p) for p in q]
+    for tile in {tile_of(*p) for v in q for p in v[[0, -1]]} & set(REGION):          # at a tile's edge the crossing may be the neighbour's
+        c, T = crossings(tile)
+        for k in set(T.query(l, predicate='intersects')[1].tolist()) if T is not None else ():
+            on = d[np.any([shapely.contains_xy(c[k], *p.T) for p in q], 0)]
+            if len(on): run.append((on[0], on[-1]))
+    far, body = x+8-FREE, BODY
+    for lo, hi in sorted(run):
+        if lo < x+body and x-.3 < hi < far: x = hi+FREE; body = 1.5          # one more behind it only if the front would stand on that
+    return x
 def place(a, c):
-    """How far from the node the lanes of a leg end: at the painted stop bar, else before the painted crosswalk, else where a bar would be."""
+    """How far from the node the lanes of a leg end: at bar(), and behind the crossings where the street has to wait at a junction of streets."""
+    x = bar(a, c); return x if not (a.hard and a.into) or c['mid'] or c['slit'] and len(c['legs']) == 2 or len(c['legs']) == 1 or joint(c) else behind(a, x)
+def bar(a, c):
+    """At the painted stop bar, else before the painted crosswalk, else where a bar would be."""
     if len(c['legs']) == 1: return 0.
     if c['mid']: x = crosswalk(a, 0, 6); a.fixed = x is not None; return (x or 1.5)+.8
     if c['slit'] and len(c['legs']) == 2: return max((crosswalk(a, 0, 6) or 0)+.8, 2.9)

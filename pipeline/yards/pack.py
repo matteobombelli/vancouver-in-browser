@@ -90,7 +90,8 @@ def posts(src):
 
 def low_points(S):
     """Laser returns 0.35 to 4 m above the ground, outside buildings, on or beside a lot: x, y, height."""
-    p = scan_read(S.src, PAD); h = p.z-S.far(p.x, p.y); k = (p.classification != 2) & (p.classification != 9) & (h > .35) & (h < 30); x, y, h = p.x[k], p.y[k], h[k].astype('f4')
+    p = scan_read(S.src, PAD); k = (p.classification != 2) & (p.classification != 9); x, y, z = p.x[k], p.y[k], p.z[k]; del p
+    h = z-S.far(x, y); k = (h > .35) & (h < 30); x, y, h = x[k], y[k], h[k].astype('f4'); del z
     import rasterio.features as rf; from rasterio.transform import from_origin
     N = SRC+2*PAD; R = 4; T = from_origin(S.e0-PAD, S.n0+SRC+PAD, 1/R, 1/R); built = rf.rasterize(shapely.buffer(S.fp, .3, join_style='mitre'), out_shape=(N*R, N*R), transform=T, dtype='u1') if len(S.fp) else np.zeros((N*R, N*R), 'u1')
     i, j = ((S.n0+SRC+PAD-y)*R).astype(int).clip(0, N*R-1), ((x-S.e0+PAD)*R).astype(int).clip(0, N*R-1); free = built[i, j] == 0

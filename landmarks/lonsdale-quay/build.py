@@ -1,9 +1,10 @@
-"""Lonsdale Quay: the public market under its red Q, and the SeaBus terminal with a SeaBus at the berth.
-usage: python landmarks/lonsdale-quay/build.py      (roofs, sign tower, berths and vessel measured in the 2022 scan)"""
+"""Lonsdale Quay: the public market under its red Q, and the SeaBus terminal.
+usage: python landmarks/lonsdale-quay/build.py      (roofs, sign tower and berths measured in the 2022 scan; the terminal's parts in landmarks/seabus-terminal/berths.py; the boats come and go in pipeline/life/rides_water.py)"""
 import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'port-cranes'))
+sys.path[:0] = [str(pathlib.Path(__file__).resolve().parents[1]/k) for k in ('port-cranes', 'seabus-terminal')]
 from shapes import *
 from kit import smooth, called, ground, local, curtain, rail, mapped, card
+from berths import terminal
 m = Mesh(('panels', .7, 0, None), ('glass', .08, .4, None), ('metal', .45, .4, None), ('membrane', .9, 0, None), ('red', .5, 0, None), ('sign', .5, 0, (1.0, .06, .05)), ('warm', .6, 0, (1.0, .74, .42)), ('cast', .9, 0, None), ('hull', .4, .1, None), ('board', .9, 0, None))
 WHITE, CREAM, TRIM, GLASS, RED, ROOF, DARK, CONC, STEEL = (222, 221, 214), (206, 200, 186), (128, 138, 142), (78, 104, 114), (176, 38, 34), (160, 160, 154), (62, 66, 70), (168, 164, 156), (200, 204, 206)
 C, HEAD = (494048.12, 5461962.56), 33.7; F = Frame(m, *C, HEAD); to, back = local(C, HEAD); g0 = 3.9
@@ -67,35 +68,13 @@ for a, b in zip(T, T[1:]):
     m.quad(X(R1, a, -th), X(R1, b, -th), X(R1, b, th), X(R1, a, th), RED, 'red', w); m.quad(X(R0, a, -th), X(R0, b, -th), X(R0, b, th), X(R0, a, th), RED, 'red', tuple(-x for x in w))
 for s in (1, -1):                                                                             # the tail, to the lower right from either side
     e = -d*s if s > 0 else -d*s; A = lambda x, z, o: (*(Q+(-d*s)*0+np.array([n[1], -n[0]])*(-s)*x+n*s*o), zc+z); m.quad(A(.55, -.75, th+.03), A(1.15, -.35, th+.03), A(2.75, -2.35, th+.03), A(2.1, -2.75, th+.03), (208, 34, 30), 'sign', (*(n*s), 0))
-# ---- SeaBus terminal: low ribbed roof over both berths, folded down to a gutter in the middle
-g = max(mapped((493920, 5461890)).values(), key=lambda p: p.area); g = shapely.transform(g, to); gu = shapely.transform(shapely.geometry.polygon.orient(max(mapped((493920, 5461890)).values(), key=lambda p: p.area)), to)
-from pipeline.common.scan import read
-b = shapely.transform(gu, back).bounds; p = read(b); q_ = to(np.c_[p.x, p.y]); k = p.z > 4.6; q_, z_ = q_[k], p.z[k]
-roof = gu.buffer(-1.2).buffer(1.2); u0, u1 = gu.bounds[1], gu.bounds[3]; v0, v1 = gu.bounds[0], gu.bounds[2]; SV, SU = np.arange(v0-1, v1+4.5, 4.5), np.arange(u0-1, u1+6, 6)
-from scipy.spatial import cKDTree
-tree = cKDTree(q_); H = np.array([[np.median(z_[tree.query((v, u), 24)[1]]) for v in SV] for u in SU]); hz = lambda v, u: float(np.clip(H[min(len(SU)-1, max(0, round((u-SU[0])/6))), min(len(SV)-1, max(0, round((v-SV[0])/4.5)))], 5.2, 8.7))
-wet = lambda poly: shapely.intersection(poly, roof)
-def hat(v, u):
-    i = np.clip((u-SU[0])/6, 0, len(SU)-1.001); j = np.clip((v-SV[0])/4.5, 0, len(SV)-1.001); a, b_ = int(i), int(j); s, t = i-a, j-b_; return float(np.clip((H[a, b_]*(1-s)*(1-t)+H[a+1, b_]*s*(1-t)+H[a, b_+1]*(1-s)*t+H[a+1, b_+1]*s*t), 5.2, 8.7))
-low = [(v, u) for v, u in roof.exterior.coords]
-for v in SV[:-1]:
-    for u in SU[:-1]:
-        for tri in (((v, u), (v+4.5, u), (v+4.5, u+6)), ((v, u), (v+4.5, u+6), (v, u+6))):
-            c_ = shapely.intersection(shapely.Polygon(tri), roof)
-            for part in shapely.get_parts(c_):
-                if part.geom_type != 'Polygon' or part.area < .05: continue
-                r = list(part.exterior.coords)[:-1]
-                for i in range(1, len(r)-1): P3 = [(*back(np.array(x)), hat(*x)) for x in (r[0], r[i], r[i+1])]; m.tri(*P3, (112, 116, 120), 'metal', UP); m.tri(*[(x, y, z-.35) for x, y, z in P3], (216, 216, 210), 'panels', (0, 0, -1))
-ring = np.array(shapely.geometry.polygon.orient(roof).exterior.segmentize(4).coords); sea = [ground(*back(x)) for x in ring]
-for a, b_ in zip(ring, ring[1:]):
-    A, B = back(a), back(b_); e = B-A; L = np.hypot(*e)
-    if L < .2: continue
-    n_ = (e[1]/L, -e[0]/L, 0); m.quad((*A, hat(*a)-.4), (*B, hat(*b_)-.4), (*B, hat(*b_)+.12), (*A, hat(*a)+.12), (30, 74, 140), 'red', n_)
-    m.quad((*(A-np.array(n_[:2])*1.2), 3.1), (*(B-np.array(n_[:2])*1.2), 3.1), (*(B-np.array(n_[:2])*1.2), hat(*b_)-.4), (*(A-np.array(n_[:2])*1.2), hat(*a)-.4), GLASS, 'glass', n_); m.tube((*(A-np.array(n_[:2])*1.05), 1.0), (*(A-np.array(n_[:2])*1.05), hat(*a)-.2), .1, .1, WHITE, 'metal', 6)
-floor = shapely.transform(roof.buffer(-.4), back); [prism(m, x, 1.9, 3.1, CONC, 'cast') for x in shapely.get_parts(floor) if x.area > 5]
-for v in np.arange(v0+4, v1, 9):                                                             # piles under the deck
-    for u in np.arange(u0+4, u1, 9):
-        if roof.contains(shapely.Point(v, u)): e, n1 = back((v, u)); m.tube((e, n1, -3), (e, n1, 1.9), .4, .4, (120, 114, 104), 'cast', 8)
+# ---- SeaBus terminal: the roof ends before the outline does; beyond it lies an open deck with bollards
+O, OUT = (493899.5, 5461897.5), 213.7; plan = max(mapped((493920, 5461890)).values(), key=lambda q: q.area); there, _ = local(O, OUT); T = Frame(m, *O, OUT); part = lambda u0, u1: shapely.intersection(plan, shapely.Polygon([T.xy(u, v) for u, v in ((u0, -99), (u1, -99), (u1, 99), (u0, 99))])); biggest = lambda g: max(shapely.get_parts(g), key=lambda q: q.area)
+notes, *_ = terminal(m, O, OUT, biggest(part(-99, 26.5)), [((0, .5), -1), ((0, -35.05), 1)], -32.8, [(-24., 'out'), (-18.5, 'in'), (-13., 'out')], (30, 74, 140), land=3.1, slope=(-33, -21), paint='red', deep=.85)
+deck = biggest(part(26.2, 99)); prism(m, ccw(deck), 1.6, 2.6, CONC, 'cast'); [m.tube((*c, 2.6), (*c, 3.3), .22, .28, DARK, 'metal', 8, True) for c in shapely.get_coordinates(shapely.line_interpolate_point(deck.buffer(-1.4).exterior, np.arange(0, deck.buffer(-1.4).exterior.length-3, 7.)))]
+for u in np.arange(-28, 47, 9.):                                                              # piles under it all
+    for v in np.arange(-50, 18, 9.):
+        if plan.buffer(-1).contains(shapely.Point(T.xy(u, v))) and min(abs(v-.5), abs(v+35)) > 8: m.tube(T.at(u, v, -3), T.at(u, v, 1.9), .4, .4, (120, 114, 104), 'cast', 8)
 # the concourse between terminal, bus loop and market, and the round-ended waiting hall
 for x, z in ((mapped((493925, 5461946)), 9.9), (mapped((493955, 5461948)), 9.8), (mapped((493938, 5461925)), 6.2)):
     for q in x.values(): 
@@ -103,20 +82,6 @@ for x, z in ((mapped((493925, 5461946)), 9.9), (mapped((493955, 5461948)), 9.8),
         prism(m, q, z-.9, z, WHITE, 'panels', topcol=ROOF, topmat='membrane', bottom=True) if 'bottom' in prism.__code__.co_varnames else prism(m, q, z-.9, z, WHITE, 'panels', topcol=ROOF, topmat='membrane')
         for a, d, n, L in edges(q, 2):
             if L > 3: curtain(m, a-n*1.0, d, n, 1, L-1, 3.0, z-.9, GLASS, RED, 2.6, [5.8], bmat='red')
-# ---- the SeaBus: twin hulls, blue below a yellow line, glass all round, wheelhouse amidships under a mast; alike at both ends
-B = Frame(m, 493899.3, 5461835.4, 31.6); BLUE, YELL, BLACK = (28, 78, 158), (236, 188, 40), (30, 34, 40); hl, hw = 17.2, 6.2
-def tier(z0, z1, c0, c1, col, mat, w=hw, l=hl, cut=2.6):
-    P = [(-l, -w+cut), (-l+cut, -w), (l-cut, -w), (l, -w+cut), (l, w-cut), (l-cut, w), (-l+cut, w), (-l, w-cut)]
-    for (u, v), (u2, v2) in zip(P, P[1:]+P[:1]): e = (F.u*0, 0); A, B1, C1, D1 = B.at(u*c0, v*c0, z0), B.at(u2*c0, v2*c0, z0), B.at(u2*c1, v2*c1, z1), B.at(u*c1, v*c1, z1); o = np.array([B.u*(u+u2)/2/l+B.v*(v+v2)/2/w])[0]; m.quad(A, B1, C1, D1, col, mat, (*o, 0))
-    m.cap(shapely.Polygon([B.xy(u*c1, v*c1) for u, v in P]), z1, (224, 226, 226), 'panels')
-for s in (-1, 1): B.box(-hl+.6, hl-.6, s*4.3-1.7, s*4.3+1.7, -1, .9, (120, 30, 28), 'hull')
-tier(.9, 2.5, .985, 1, BLUE, 'hull'); tier(2.5, 2.75, 1, 1, YELL, 'hull'); tier(2.75, 3.2, 1, 1, (236, 238, 238), 'hull'); tier(3.2, 4.9, 1, .97, BLACK, 'glass'); tier(4.9, 5.3, .985, .985, (236, 238, 238), 'hull')
-for u in np.arange(-14, 14.1, 3.5): [m.tube(B.at(u, s*(hw+.02), 3.2), B.at(u, s*(hw*.97+.05), 4.9), .07, .07, (236, 238, 238), 'hull', 4) for s in (-1, 1)]
-for s in (-1, 1): [B.box(u-1.1, u+1.1, s*hw-.06, s*hw+.06, 1.6, 4.7, (190, 194, 196), 'metal') for u in (-8.5, -3, 3, 8.5)]
-tier(5.3, 6.4, .52, .5, (236, 238, 238), 'hull', cut=2); tier(6.4, 7.9, .32, .34, BLACK, 'glass', cut=1.5); tier(7.9, 8.2, .37, .37, (236, 238, 238), 'hull', cut=1.5)
-for u, v in ((-.8, -.8), (.8, -.8), (.8, .8), (-.8, .8)): m.tube(B.at(u, v, 8.2), B.at(u*.25, v*.25, 13.6), .07, .05, (232, 234, 234), 'metal', 4)
-for z in (9.4, 10.6, 11.8): B.box(-.7*(14-z)/5.8-.1, .7*(14-z)/5.8+.1, -.7*(14-z)/5.8-.1, .7*(14-z)/5.8+.1, z, z+.07, (232, 234, 234), 'metal')
-B.box(-.15, .15, -1.4, 1.4, 12.4, 12.7, (232, 234, 234), 'metal'); m.tube(B.at(0, 0, 13.6), B.at(0, 0, 15.8), .05, .04, (232, 234, 234), 'metal', 4)
 # the public deck on piles round the Q tower, where the ground as drawn is already water: outline and height from the scan
 from pipeline.common.scan import read as scan
 from scipy import ndimage as nd
@@ -131,4 +96,4 @@ for e in np.arange(493990, 494056, 9.):                                         
     for n in np.arange(5461866, 5461930, 9.):
         if lamps < 6 and deck.contains(shapely.Point(e, n)): lamps += 1; zf = max(zd, ground(e, n)); m.tube((e, n, zf), (e, n, zf+4.6), .07, .05, DARK, 'metal', 6); m.tube((e, n, zf+4.6), (e, n, zf+4.95), .2, .16, (255, 236, 200), 'warm', 8, True)
 rep = mapped(F.xy(0, 5), F.xy(23, -6.5), F.xy(40, -7), (493920, 5461890), (493925, 5461946), (493955, 5461948), (493938, 5461925), (493965, 5461950))
-card('lonsdale-quay', 'Lonsdale Quay Market and SeaBus terminal', 493990, 5461930, 210, {k: v for k, v in rep.items() if v.area < 9000}); smooth(m); called(m, red='paint'); m.write('lonsdale-quay', '493500_5461500')
+card('lonsdale-quay', 'Lonsdale Quay Market and SeaBus terminal', 493990, 5461930, 210, {k: v for k, v in rep.items() if v.area < 9000}, **notes); smooth(m); called(m, red='paint'); m.write('lonsdale-quay', '493500_5461500')

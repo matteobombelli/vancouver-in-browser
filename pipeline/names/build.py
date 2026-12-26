@@ -577,14 +577,14 @@ def build(src):
     q = np.flatnonzero(A.mine[A.wrow]); mid = A.wa+A.wu*(A.wl/2)[:, None]; tight = np.zeros(len(A.wl), bool); tight[q[np.unique(A.tree.query(shapely.linestrings(np.stack([mid[q]+A.wn[q]*.6, mid[q]+A.wn[q]*9], 1)), predicate='intersects')[0])]] = True
     sold = {A.wrow[w] for w in shopwalls}
     side = [1 if w in shopwalls else 1 if w in A.anyface and A.wl[w] < 16 and any(v in shopwalls and abs(A.wn[v]@A.wn[w]) < .6 for v in A.of[A.wrow[w]]) else 3 if w in A.anyface else 2 if w in A.onlane or tight[w] or A.wrow[w] in sold else 0 for w in q]
-    pd.DataFrame(dict(bid=A.bid[A.wrow[q]], x=A.wa[q, 0], y=A.wa[q, 1], ux=A.wu[q, 0], uy=A.wu[q, 1], long=A.wl[q], side=side)).query('side > 0').to_parquet(OUT/f'{src}_walls.parquet')
+    OUT.mkdir(parents=True, exist_ok=True); pd.DataFrame(dict(bid=A.bid[A.wrow[q]], x=A.wa[q, 0], y=A.wa[q, 1], ux=A.wu[q, 0], uy=A.wu[q, 1], long=A.wl[q], side=side)).query('side > 0').to_parquet(OUT/f'{src}_walls.parquet')
 
     names = [{'form': '', 'board': '', 'ink': '', **r} for r in names]
     n, d = pd.DataFrame(names, columns=NAMES), pd.DataFrame(doors, columns=DOORS)
     at = dict(zip(A.bid, range(len(A.bid)))); d = d[shapely.intersects(A.geom[d.bid.map(at).to_numpy(int)], shapely.points(d[['x', 'y']].to_numpy(float)-.4*d[['nx', 'ny']].to_numpy(float)))].reset_index(drop=True) if len(d) else d      # not on a sliver
     for t in (n, d):
         t['number'] = t.number.fillna(0).astype('int32'); t['width'] = t.width.astype(float).round(2)
-    OUT.mkdir(parents=True, exist_ok=True); n.to_parquet(OUT/f'{src}_names.parquet'); d.to_parquet(OUT/f'{src}_doors.parquet')
+    n.to_parquet(OUT/f'{src}_names.parquet'); d.to_parquet(OUT/f'{src}_doors.parquet')
     stat = {s: (sum(r['src'] == s and r['row'] >= 0 for r in rec), matched[s]) for s in order}
     return n, d, stat
 
