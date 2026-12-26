@@ -1,35 +1,39 @@
-import { MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three'
+import { MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3, Vector4 } from 'three'
 import type { LayerFactory } from '../core/types'
-import { DAY, day } from '../core/day'
+import { air, DAY, day } from '../core/day'
 import { weather } from '../core/weather'
 import { streamTiles } from '../core/tileset'
 import { look, sunAt } from '../layers-lib/sky/light'
+import { still as shared } from '../layers-lib/ground/still'
 const SEA = [-25000, -25000, 45000, 35000], CELL = 2500 // west, north, east, south edge in the world: out to Surrey and the strait south of it
 // uDayTop + uDayLow under the high sun of 15.2 h (linear): daylight is measured against it
 const NOON = new Vector3(.588, .854, 1.253)
 const smooth = MathUtils.smoothstep
+// The ways the two sets of ripples run in a west wind (world x, z), 28 degrees to either side of it: fair weather and rain blow along nearly the same line here, so only the sign changes. Their speeds are those of real waves as long (1 m and .42 m), m/s
+const RUN = ['.990, -.139', '.669, .743'], WAY = RUN.map(s => s.split(',').map(Number)), PACE = [1.25, .81]
 const make: LayerFactory = async ctx => {
   const index: { level: number } = await (await fetch('/tiles/water/index.json')).json()
   const u = {
-    ...day.u, uRain: weather.u.uRain, uGrey: { value: 0 }, uTime: { value: 0 },
+    ...day.u, ...shared, uRain: weather.u.uRain, uTime: day.u.uDayTime,
+    uRipple: { value: new Vector4(0, 0, 0, 1) }, // how far the ripples of 50 and of 21 cm have run (m), how steep they are, and how much rougher than in fair weather all larger waves are
     uSun: { value: new Vector3() },   // towards the true sun, never quite below the horizon
     uGlint: { value: new Vector3() }, // colour of its sparkle; black once set
-    uLit: { value: new Vector3() },   // daylight on the water, 1 = mid-afternoon
-    uEvening: { value: 0 },           // 0 = the plain daytime sky, 1 = mirror the sky as it is now
-    uMoon: { value: 0 },
   }
   // Unlit: the sea is mostly reflection, and real water barely shows the shadows of buildings.
   const water = (pond: boolean) => { const mat = new MeshBasicMaterial({ vertexColors: pond }); if (pond) mat.defines = { POND: '' }; mat.customProgramCacheKey = () => pond ? 'pond' : 'sea'; mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, u)
     s.vertexShader = 'varying vec2 vSea; varying float vLevel;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec3 p = (modelMatrix * vec4(position, 1.)).xyz; vSea = p.xz; vLevel = p.y; }')
-    s.fragmentShader = `varying vec2 vSea; varying float vLevel; uniform float uTime, uEvening, uMoon, uRain, uGrey; uniform vec3 uSun, uGlint, uLit;
+    s.fragmentShader = `varying vec2 vSea; varying float vLevel; uniform float uTime, uEvening, uMoon, uRain, uGrey; uniform vec3 uSun, uGlint, uLit; uniform vec4 uRipple;
 #define DAY_AT vec3(vSea.x, vLevel, vSea.y)
+#define DAY_AFLOAT
 ${DAY}
 float hash(ivec2 p) { uvec2 q = uvec2(p) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * (1. / 4294967295.); }
 // slope (d/dx, d/dz) of smooth value noise
 vec2 slope(vec2 p) { ivec2 i = ivec2(floor(p)); vec2 f = fract(p), t = f * f * (3. - 2. * f), dt = 6. * f * (1. - f);
   float a = hash(i), b = hash(i + ivec2(1, 0)), c = hash(i + ivec2(0, 1)), d = hash(i + ivec2(1, 1));
   return dt * (vec2(b - a, c - a) + (a - b - c + d) * t.yx); }
+// the same for ripples of one size, with long crests: how they run, how far they have come, all in metres
+vec2 ripple(vec2 way, float size, float gone) { mat2 A = mat2(way.x, -way.y * .55, way.y, way.x * .55); return slope(A * vSea / size - vec2(gone / size, 0.)) * A; }
 // one twinkling point per cell, in a fraction of the cells
 float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime * 1.3 + hash(i), n = floor(t);
   ivec2 j = i + ivec2(int(n) * 37, int(n) * 91);
@@ -41,10 +45,10 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       mat2 R = mat2(.8, .6, -.6, .8), M = mat2(1.), M0 = mat2(.6, -.8, .8, .6);
       // wind patches: slicks (0) and ruffled water (1), on two scales
       float ruffle = clamp(.5 + 1.3 * slope(R * vSea / 190. + uTime * .004).x + 1.1 * slope(vSea / 670.).y, 0., 1.);
-      float len = 23., amp = .045;
+      float len = 23., amp = .045 * uRipple.w, steep = uRipple.z * (.45 + .8 * ruffle);
 #ifdef POND
       float rapid = vColor.a > .75 ? clamp((1. - vColor.a) * 4.25, 0., 1.) : 0.; // a river, the steeper the wilder
-      len = 7.; amp = vColor.a > .75 ? .016 + .05 * rapid : .009; // sheltered
+      len = 7.; amp = vColor.a > .75 ? .016 + .05 * rapid : .009; steep *= vColor.a > .75 ? .35 + .65 * rapid : .3; // sheltered
 #endif
       for (int k = 0; k < 5; k++) {
         float keep = 1. - smoothstep(.12, .45, px / len);
@@ -52,6 +56,8 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
         lost += (1. - keep) * amp * amp;
         M = R * M; len *= .47; amp *= .93;
       }
+      // near the eye small ripples as well, or it looks like oil: two sizes that cross and pass each other, gone before they get finer than the pixels
+      if (px < .18) g += steep * ((1. - smoothstep(.1, .36, px / .5)) * ripple(vec2(${RUN[0]}), .5, uRipple.x) + (1. - smoothstep(.1, .36, px / .21)) * ripple(vec2(${RUN[1]}), .21, uRipple.y));
       if (uRain > .002 && px < .04) for (int k = 0; k < 3; k++) { // rings where drops fall
         float size = .42 - .1 * float(k); vec2 q = vSea / size + float(k) * 13.7; ivec2 i = ivec2(floor(q)); float t = uTime * (1.2 + .3 * float(k)) + hash(i + k * 7) * 9., n = floor(t); ivec2 j = i + ivec2(int(n) * 37, int(n) * 91); if (hash(j) > .15 + 1.4 * sqrt(uRain)) continue;
         t -= n; vec2 o = fract(q) - .5 - .36 * (vec2(hash(j + 11), hash(j + 23)) - .5); float r = length(o), a = clamp((r - .33 * t) * size / .015, -3.14, 3.14);
@@ -67,9 +73,9 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
       vec3 grey = vec3(dot(m, vec3(.3, .6, .1))); m = max(mix(grey, m, 1.65), 0.);
       vec3 sky = mix(m * vec3(.62, .72, .84), m * mix(vec3(.68, .78, .92), vec3(.92), smoothstep(.6, 1., uEvening)) + vec3(.0022, .0058, .015) * uMoon, uEvening);
       if (uGrey > 0.) sky = mix(sky, mix(grey, m, .15) * vec3(.72, .765, .775), uGrey); // under cloud the sea is as grey as the sky
-      // near the eye: the shore and its buildings as well, drawn out downwards by the waves
-      float d = distance(cameraPosition, vec3(vSea.x, vLevel, vSea.y)), shore = (1. - smoothstep(150., 600., d)) * (1. - smoothstep(30., 90., cameraPosition.y - vLevel));
-      if (shore > 0.) sky = mix(sky, mirror(normalize(vec3(r.x, abs(r.y) * .75 + .01, r.z)), .22) * vec3(.82, .88, .94), shore * (1. - .35 * ruffle));
+      // near the eye: the shore and its buildings as well, drawn out downwards by the waves. By day as blue as the open water: the sky behind them is paler than the real one. Close by no wave mirrors the foot of the shore: it would be there twice, as a bright rim
+      float d = distance(cameraPosition, vec3(vSea.x, vLevel, vSea.y)), shore = clamp((550. - d) / 350., 0., 1.) * clamp((80. - cameraPosition.y + vLevel) / 40., 0., 1.) * exp(-(uAir.x + uAir.y) * uAir.w * 220.); // what fog hides is not mirrored either
+      if (shore > 0.) sky = mix(sky, mirror(normalize(vec3(r.x, sqrt(r.y * r.y + .4 * V.y * V.y) * .7 + .02, r.z)), .22 + .4 * dull) * mix(mix(vec3(.62, .77, .91), vec3(.77, .85, .86), uGrey), vec3(.82, .88, .94) * (1. - .3 * uDayNight), smoothstep(.6, 1., uEvening)), shore * (1. - .35 * ruffle));
       vec3 body = vec3(.009, .026, .034) * uLit * (1. + .25 * ruffle);
 #ifdef POND
       body = vColor.rgb * (vColor.a > .75 ? .16 : .75) * uLit;
@@ -84,25 +90,19 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
 #ifdef POND
       if (vColor.a < .25) { outgoingLight = vColor.rgb * .8 * uLit + vColor.rgb * lampLight(vec3(vSea.x, vLevel, vSea.y)); } else {
 #endif
-      float area = sqrt(length(dx) * length(dz)), l = log2(max(area * 2., .35)), s0 = exp2(floor(l));
-      // sun: the slope a facet needs to mirror it into the eye, less the slope of the waves we can see
-      if (uGlint.r > 0.) {
-        vec3 h = normalize(V + uSun); vec2 need = -h.xz / h.y - g, a = normalize(uSun.xz);
-        float low = 1. - smoothstep(.05, .4, uSun.y);
-        vec2 e = vec2(dot(need, a) / sqrt(.022 + .06 * low + lost), dot(need, vec2(-a.y, a.x)) / sqrt(.0035 + .5 * lost));
-        float D = exp(-.5 * dot(e, e)) * (.45 + .55 * ruffle);
+      float area = sqrt(length(dx) * length(dz)), l = log2(max(area * 2., .1)), s0 = exp2(floor(l));
+      // sun or moon (one is gone long before the other comes): the slope a facet needs to mirror it into the eye, less the slope of the waves we can see. The moon's path is narrower and broken
+      bool moon = uMoon > 0.;
+      if (moon || uGlint.r > 0.) {
+        vec3 to = moon ? uDaySun : uSun, h = normalize(V + to); vec2 need = -h.xz / h.y - g, a = normalize(to.xz);
+        float low = moon ? 0. : 1. - smoothstep(.05, .4, uSun.y); vec4 wide = moon ? vec4(.012, .5, .0008, .08) : vec4(.022 + .06 * low, 1., .0035, .5);
+        vec2 e = vec2(dot(need, a) / sqrt(wide.x + wide.y * lost), dot(need, vec2(-a.y, a.x)) / sqrt(wide.z + wide.w * lost));
+        float D = exp(-.5 * dot(e, e)); if (!moon) D *= .45 + .55 * ruffle;
         if (D > .002) {
           // glints sized to about two pixels, cross-faded between powers of two so they never swim or repeat
-          float spark = mix(glint(vSea / s0, .75 * D), glint(R * vSea / (2. * s0), .75 * D), fract(l));
-          col += uGlint * (2.8 * spark + .22 * D * D + .35 * low * D);
+          float chance = (moon ? .6 : .75) * D, spark = mix(glint(vSea / s0, chance), glint(R * vSea / (2. * s0), chance), fract(l));
+          col += moon ? vec3(.3, .45, .75) * uMoon * (.7 * spark + .045 * D * (.4 + .6 * ruffle)) : uGlint * (2.8 * spark + .22 * D * D + .35 * low * D);
         }
-      }
-      // the moon: a narrow broken path
-      if (uMoon > 0.) {
-        vec3 h = normalize(V + uDaySun); vec2 need = -h.xz / h.y - g, a = normalize(uDaySun.xz);
-        vec2 e = vec2(dot(need, a) / sqrt(.012 + .5 * lost), dot(need, vec2(-a.y, a.x)) / sqrt(.0008 + .08 * lost));
-        float D = exp(-.5 * dot(e, e));
-        if (D > .002) col += vec3(.3, .45, .75) * uMoon * (.7 * mix(glint(vSea / s0, .6 * D), glint(R * vSea / (2. * s0), .6 * D), fract(l)) + .045 * D * (.4 + .6 * ruffle));
       }
       outgoingLight = col;
 #ifdef POND
@@ -127,8 +127,9 @@ float glint(vec2 q, float chance) { ivec2 i = ivec2(floor(q)); float t = uTime *
     name: 'water', busy: ponds.busy,
     update(dt) {
       ponds.update()
-      u.uTime.value = (u.uTime.value + dt) % 3600
-      if (day.hour !== hour || look.lost !== lost) relight(); u.uGrey.value = look.over
+      const w = weather.u.uWind.value, blows = w.length(), r = u.uRipple.value, on = (i: number) => dt * PACE[i] * (w.x * WAY[i][0] + w.y * WAY[i][1]) / (blows + .3)
+      r.set(r.x + on(0), r.y + on(1), .045 + .036 * Math.min(blows, 8), .6 + .4 * Math.min(blows / 3, 2.5))
+      if (day.hour !== hour || look.lost !== lost) relight(); u.uGrey.value = Math.max(look.over, Math.min(air.low.y * 60, 1)) /* in fog too */
       u.uLit.value.addVectors(day.u.uDayTop.value, day.u.uDayLow.value).divide(NOON) // the sky layer has set these by now
     },
   }

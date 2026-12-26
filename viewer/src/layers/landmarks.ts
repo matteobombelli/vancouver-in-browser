@@ -5,7 +5,8 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
 import { SURFACES } from '../core/surfaces'
-import { hidden } from '../core/hidden'
+import { hidden, watch } from '../core/hidden'
+import { still } from '../core/bundle'
 import { quality } from '../core/quality'
 /** A part whose material is named after a kind in core/surfaces.ts ('cast', 'granite', 'cedar') has that surface close up. These names of older models mean something else there. 'metal' is ribbed sheet only if its metalness is under .3. */
 const KINDS = Object.keys(SURFACES), OLD: Record<string, string> = { masonry: 'stone', terracotta: 'stone', wall: 'stucco', plaster: 'stucco', tile: '', red: 'metal', blue: 'metal' }
@@ -24,11 +25,9 @@ function material() {
       bool rock = vKind == SURF_ROCK + 1 || vKind == SURF_ROCK_MOSSY + 1;
       if (abs(N.y) < .7 && rock) { bool e = abs(N.x) > abs(N.z); U = e ? vec3(0., 0., 1.) : vec3(1., 0., 0.); V = vec3(0., 1., 0.); m = vec2(e ? vDay.z : vDay.x, vDay.y); dx = vec2(e ? kx.y : kx.x, hx); dy = vec2(e ? ky.y : ky.x, hy); } // the same for neighbouring facets
       else if (abs(N.y) < .7) { U = normalize(vec3(-N.z, 0., N.x)); V = vec3(0., 1., 0.); m = vec2(dot(m, U.xz), vDay.y); dx = vec2(dot(kx, U.xz), hx); dy = vec2(dot(ky, U.xz), hy); }
-      vec4 s = rock ? surfFree(vKind - 1, m, dx, dy, t) : surfGrad(vKind - 1, m, dx, dy, t);
-      if (vKind == SURF_ROCK + 1) { // moss where rain stays
-        vec2 q = vDay.xz * .8 + vDay.y * vec2(.35, .5), a = kx * .8 + hx * vec2(.35, .5), b = ky * .8 + hy * vec2(.35, .5); float moss = smoothstep(.5, .85, wear(q, a, b).x + .5 * N.y);
-        if (moss > 0.) { vec3 g; vec4 o = surfFree(SURF_ROCK_MOSSY, m, dx, dy, g); s = mix(s, o, moss); t = mix(t, g * vec3(.8, 1.05, .45), moss); }
-      }
+      float moss = 0., turn = rock ? surfTurned(m) : 0.; vec4 s; // moss where rain stays
+      if (vKind == SURF_ROCK + 1) { vec2 e = vec2(.35, .5); moss = smoothstep(.5, .85, wear(vDay.xz * .8 + vDay.y * e, kx * .8 + hx * e, ky * .8 + hy * e).x + .5 * N.y); }
+      for (int i = 0; i < 2; i++) { float a = i == 0 ? 1. : moss; if (a > 0.) { vec3 g; vec4 o = surfFree(i == 0 ? vKind - 1 : SURF_ROCK_MOSSY, m, dx, dy, turn, g); s = mix(s, o, a); t = mix(t, i == 0 ? g : g * vec3(.8, 1.05, .45), a); } } // a loop: each call written out is built again
       diffuseColor.rgb *= mix(vec3(1.), t, near); lBump = -(U * s.y + V * s.z) * .7 * near; lRough = mix(lRough, s.w, near * .7);
     } }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + mat3(viewMatrix) * lBump);')
@@ -74,7 +73,7 @@ const make: LayerFactory = async ctx => {
   const list: Entry[] = await fetch('/tiles/landmarks/index.json').then(r => r.ok && r.headers.get('content-type')?.includes('json') ? r.json() : [])
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); let wait = 0, pending = 1
   let room = { v: 300_000, i: 700_000 }, used = { v: 0, i: 0 }
-  const all = new BatchedMesh(list.length * 3, room.v, room.i, material()); all.sortObjects = false; all.castShadow = all.receiveShadow = true; all.frustumCulled = false; all.name = 'landmarks'
+  const all = new BatchedMesh(list.length * 3, room.v, room.i, material()); all.sortObjects = false; all.castShadow = all.receiveShadow = true; all.frustumCulled = false; all.name = 'landmarks'; still(all)
   /** For walkers: the full shape of every landmark loaded so far, in world space, float positions and an index. */
   const shapes = all.userData.near = new Map<string, BufferGeometry>()
   const put = (g: BufferGeometry) => {
@@ -83,13 +82,14 @@ const make: LayerFactory = async ctx => {
     const id = all.addInstance(all.addGeometry(g)); all.setVisibleAt(id, false); if (!all.parent) ctx.scene.add(all) // empty it has no normals, and its shader would not build
     return id
   }
-  const items = list.map(l => ({ ...l, box: new Box3(new Vector3(l.x - l.size / 2, 0, l.z - l.size / 2), new Vector3(l.x + l.size / 2, l.size / 2, l.z + l.size / 2)), level: 2, shown: -1, behind: false, far: false, ids: [undefined, undefined, undefined] as (number | 'loading' | 'none' | undefined)[] }))
+  const items = list.map(l => ({ ...l, box: new Box3(new Vector3(l.x - l.size / 2, 0, l.z - l.size / 2), new Vector3(l.x + l.size / 2, l.size / 2, l.z + l.size / 2)), key: 'landmarks/' + l.slug, level: 2, shown: -1, behind: false, far: false, ids: [undefined, undefined, undefined] as (number | 'loading' | 'none' | undefined)[] }))
   const meshes = (o: Object3D) => { const parts: Mesh[] = []; o.updateWorldMatrix(true, true); o.traverse(m => { if ((m as Mesh).isMesh) parts.push(m as Mesh) }); return parts }
   shared(loader, '/tiles/landmarks/far.glb').then(({ scene }) => { for (const o of [...scene.children]) { const l = items.find(l => l.slug === o.name); if (!l) continue; const g = join(meshes(o)); g.computeBoundingBox(); l.box.copy(g.boundingBox!); l.ids[2] = put(g) } })
     .catch(() => {}).finally(() => { pending--; for (const l of items) l.ids[2] ??= 'none' }) // without it the full shapes are used at any distance
+  const moved = watch(ctx, 4, 1); let turned = false
   return { name: 'landmarks', busy: () => pending > 0, update(dt) {
     const p = ctx.camera.position
-    for (const l of items) if (l.shown >= 0) { const b = l.box, behind = l.far && hidden(ctx, 'landmarks/' + l.slug, [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]); if (behind !== l.behind) { l.behind = behind; all.setVisibleAt(l.ids[l.shown] as number, !behind) } } // near ones may cast a shadow into view
+    if (moved(turned)) { turned = false; for (const l of items) if (l.shown >= 0) { const b = l.box, behind = l.far && hidden(ctx, l.key, [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]); if (behind !== l.behind) { l.behind = behind; all.setVisibleAt(l.ids[l.shown] as number, !behind) } } } // near ones may cast a shadow into view
     if ((wait -= dt) > 0) return; wait = .1
     const todo: [number, typeof items[0], number][] = []
     for (const l of items) {
@@ -104,7 +104,7 @@ const make: LayerFactory = async ctx => {
       if (show === l.shown) continue
       if (l.shown >= 0) all.setVisibleAt(l.ids[l.shown] as number, false)
       if (show >= 0) all.setVisibleAt(l.ids[show] as number, !l.behind)
-      l.shown = show; if (d < 1500) day.shadows++
+      l.shown = show; turned = true; if (d < 1500) day.shadows++
     }
     for (const [, l, k] of todo.sort((a, b) => a[0] - b[0])) {
       if (pending > 5) break

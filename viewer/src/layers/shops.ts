@@ -1,11 +1,11 @@
-import { DoubleSide, ExternalTexture, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshDepthMaterial, MeshStandardMaterial, PlaneGeometry, BufferGeometry,
-  RGBADepthPacking, Vector2, Vector3, Quaternion, Color, SRGBColorSpace, type Material, type WebGLProgramParametersWithUniforms } from 'three'
+import { DoubleSide, ExternalTexture, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshDepthMaterial, PlaneGeometry, BufferGeometry,
+  RGBADepthPacking, Vector2, Vector3, Quaternion, Color, SRGBColorSpace, type Material } from 'three'
 import type { LayerFactory } from '../core/types'
-import { day, share } from '../core/day'
+import { day } from '../core/day'
 import { quality } from '../core/quality'
 import { parts, offsets, type Tile } from '../core/parts'
 import { models } from '../layers-lib/shops/models'
-import { openDoors, ROOMS, SPECKLE } from '../layers-lib/interiors/state'
+import { fittingMaterial, PARS, RANGE as range, STRETCH, WHAT } from '../layers-lib/fittings'
 // Shop signs, doors and entrances from pipeline/shops/pack.py. One instanced mesh per shape for all tiles, refilled by 125 m cell;
 // lettering is one mesh per nearby tile, because each tile has its own atlas (loaded within 600 m, freed beyond 900 m).
 const CELL = 125, ATLAS = 600, STRIP = 256
@@ -20,79 +20,16 @@ interface Bin { n: number; m: number[]; size: number[]; extra: number[]; col: nu
 const bin = (): Bin => ({ n: 0, m: [], size: [], extra: [], col: [], rect: [], num: [] })
 const ATTR = [['iSize', 'size', 3], ['iExtra', 'extra', 2], ['iCol', 'col', 3], ['iRect', 'rect', 4], ['iNum', 'num', 2]] as const
 
-const range = { value: 1 }                             // core/quality.ts: a slow machine sees shops from less far
 const px = { value: .001 }                              // metres per screen pixel, one metre away
-/** The vertex code every shape shares: stretch to the instance's size, hide the parts not asked for, shrink away in the distance. */
-const stretch = (reach: number, kind: number) => `
-{ int part = int(aInfo.z);
-  transformed += aFrac * iSize;
-  if (part >= 0 && (int(iExtra.x) >> part & 1) == 0) transformed = vec3(0.);
-  float far = distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz);
-  float reach = uRange * ${kind === BOX ? `clamp(max(iSize.x, iSize.y) * 220., 110., ${reach}.)` : `${reach}.`};
-  transformed *= 1. - smoothstep(reach * .8, reach, far); }`
-const PARS = 'uniform float uRange; attribute vec3 aFrac, iSize; attribute vec4 aInfo; attribute vec2 iExtra;\n'
-
-function shapeMaterial(kind: number, reach: number) {
-  const door = kind === SHOPDOOR || kind === MAIN || kind === DOOR // gives way to the real one where layers/interiors.ts has a room open
-  const m = new MeshStandardMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
-  if (kind === AWNING) m.side = DoubleSide
-  m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    s.uniforms.uRange = range; if (door) s.uniforms.uOpen = openDoors
-    s.vertexShader = PARS + (door ? `uniform vec4 uOpen[${ROOMS}]; varying float vGone;\n` : '') + 'attribute vec3 iCol; varying float vGlow, vLit, vRough, vStripe;\n' + s.vertexShader
-      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = normalize(vec3(objectNormal.x, objectNormal.y * max(iSize.z, .01), objectNormal.z * max(iSize.y, .01)));')
-      .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb = mix(color.rgb, color.rgb * iCol, aInfo.x);')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-${stretch(reach, kind)}
-${door ? `vGone = 0.; for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (e.x < .35 && e.z < .35 && e.y < .7) vGone = mod(uOpen[i].w, 2.); } if (vGone > .999) transformed = vec3(0.);` : ''}
-vGlow = aInfo.y; vRough = aInfo.w;
-vLit = ${kind === AWNING ? '0.' : 'iExtra.y'} * aInfo.x;
-vStripe = ${kind === AWNING ? 'iExtra.y > 0. ? (position.x + aFrac.x * iSize.x) / .5 : -1.' : '-1.'};`)
-    s.fragmentShader = (door ? `varying float vGone; ${SPECKLE}\n` : '') + 'varying float vGlow, vLit, vRough, vStripe;\n' + s.fragmentShader
-      .replace('#include <color_fragment>', `#include <color_fragment>
-${door ? 'if (speckle(gl_FragCoord.xy) < vGone) discard;' : ''}
-${kind === AWNING ? 'if (vStripe > -.9) { float w = fwidth(vStripe); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.72, .68, .58), mix(smoothstep(.5 - w, .5 + w, abs(fract(vStripe) - .5) * 2.), .5, smoothstep(.3, .7, w))); }' : ''}`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRough;')
-      // by night: lobbies and door lights give off warm light, box signs their own colour
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += (vec3(.85, .55, .28) * vGlow * .5 + diffuseColor.rgb * vLit) * uDayNight;')
-  }
-  m.customProgramCacheKey = () => 'shops' + kind
-  return share(m)
-}
+const what = (kind: number) => kind === BOX ? WHAT.sign : kind === AWNING ? WHAT.awning : kind === SHOPDOOR || kind === MAIN || kind === DOOR ? WHAT.door : WHAT.other
 function depthMaterial(kind: number, reach: number) {
   const m = new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide })
-  m.onBeforeCompile = s => { s.uniforms.uRange = range; s.vertexShader = PARS + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${stretch(reach, kind)}`) }
-  m.customProgramCacheKey = () => 'shopsdepth' + kind
+  m.onBeforeCompile = s => { Object.assign(s.uniforms, { uRange: range, uReach: { value: reach }, uWhat: { value: what(kind) } }); s.vertexShader = PARS + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + STRETCH) }
+  m.customProgramCacheKey = () => 'shopsdepth'
   return m
 }
 
-function textMaterial(atlas: ExternalTexture | null, head: any, row: number) {
-  const m = new MeshStandardMaterial({ roughness: .55, alphaToCoverage: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })
-  m.onBeforeCompile = (s: WebGLProgramParametersWithUniforms) => {
-    s.uniforms.uPx = px; s.uniforms.uRange = range; s.uniforms.uText = { value: atlas }; s.uniforms.uRow = { value: row }; s.uniforms.uOpen = openDoors
-    s.vertexShader = `attribute vec3 iSize, iCol; attribute vec2 iExtra, iNum; attribute vec4 iRect; uniform float uPx, uRange; uniform vec4 uOpen[${ROOMS}]; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
-` + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-{ float far = distance(cameraPosition, (modelMatrix * instanceMatrix[3]).xyz);
-  float reach = uRange * (iSize.y > .5 ? 600. : 350.);
-  transformed.xy *= iSize.xy; vQ = vec2(uv.x, 1. - uv.y); vRect = iRect; vNum = iNum; vInk = iCol; vLit = iExtra.y;
-  vShow = smoothstep(1.3, 2.4, iSize.y * ${head.cap.toFixed(3)} / (far * uPx)) * (1. - smoothstep(reach * .85, reach, far));
-  if (iNum.y > 0.) for (int i = 0; i < ${ROOMS}; i++) { vec3 e = abs(uOpen[i].xyz - instanceMatrix[3].xyz); if (uOpen[i].w > 2.5 && e.x < .35 && e.z < .35 && e.y < 3.2) vShow = 0.; }
-  transformed *= step(.001, vShow); }`)
-    s.fragmentShader = `uniform sampler2D uText; uniform float uRow; varying vec2 vQ, vNum; varying vec4 vRect; varying vec3 vInk; varying float vShow, vLit;
-` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-{ vec2 size = vec2(textureSize(uText, 0)), at = vRect.xy + vQ * vRect.zw;
-  vec2 dx = dFdx(vQ) * vRect.zw / size, dy = dFdy(vQ) * vRect.zw / size;
-  if (vNum.y > 0.) { // a house number, digit by digit from the strip in row 0
-    float k = floor(min(vQ.x, .999) * vNum.y), digit = mod(floor(vNum.x / pow(10., vNum.y - 1. - k) + .001), 10.), cell = floor(${head.digit.toFixed(3)} * uRow + .5);
-    at = vec2((digit + fract(vQ.x * vNum.y)) * cell, vQ.y * uRow);
-    dx = dFdx(vQ) * vec2(vNum.y * cell, uRow) / size; dy = dFdy(vQ) * vec2(vNum.y * cell, uRow) / size;
-  }
-  float d = textureGrad(uText, at / size, dx, dy).r, w = clamp(length(vec2(dFdx(d), dFdy(d))) * .75, .02, .45);
-  diffuseColor.rgb = vInk; diffuseColor.a = smoothstep(.47 - w, .47 + w, d) * vShow; if (diffuseColor.a < .03) discard; }`)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vLit * uDayNight;')
-  }
-  m.customProgramCacheKey = () => 'shopstext'
-  return share(m)
-}
+const textMaterial = (atlas: ExternalTexture | null, head: any, row: number) => fittingMaterial(WHAT.text, 0, { uText: { value: atlas }, uPx: px, uAtlas: { value: [row, head.cap, head.digit] } })
 
 function instanced(shape: BufferGeometry, material: Material, most: number, attrs: number) {
   const g = shape.clone()
@@ -170,7 +107,7 @@ const make: LayerFactory = async ctx => {
   })
 
   const shapes = Object.entries(SHAPES).map(([k, [name, reach, most, shadow]]) => {
-    const kind = +k, mesh = instanced(models[name](), shapeMaterial(kind, reach), most, 3)
+    const kind = +k, mesh = instanced(models[name](), fittingMaterial(what(kind), reach), most, 3)
     if (shadow) { mesh.castShadow = true; mesh.customDepthMaterial = depthMaterial(kind, reach) }
     mesh.name = 'shops ' + name; ctx.scene.add(mesh); return { kind, mesh, reach }
   })

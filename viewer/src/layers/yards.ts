@@ -1,10 +1,11 @@
 // Fences, hedges, front walks, flower beds and what else stands round a house, from pipeline/yards/pack.py. Records become instances cell by cell when the
 // camera comes near (layers-lib/yards/data.ts); when the view changes, what reaches the camera from the visible cells is copied into the buffers of six meshes.
-import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, MathUtils, Matrix4, Mesh, Vector3, Vector4, type OrthographicCamera, type PerspectiveCamera } from 'three'
+import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, MathUtils, Mesh, Vector3, Vector4, type OrthographicCamera, type PerspectiveCamera } from 'three'
 import type { LayerFactory } from '../core/types'
+import { shadowOnly } from '../core/bundle'
 import { day } from '../core/day'
 import { parts } from '../core/parts'
-import { hidden, sees } from '../core/hidden'
+import { around, hidden, sees, watch } from '../core/hidden'
 import { quality } from '../core/quality'
 import { CELL, PARTS, REACH, SIZE, reader, type Cell, type List, type Part } from '../layers-lib/yards/data'
 import { empty, leaves } from '../layers-lib/yards/leaves'
@@ -19,8 +20,8 @@ const make: LayerFactory = async ctx => {
   function draw(part: Part, most: number, few = false, caster = false) {
     const g = shapes[part](most, few), w = SIZE[part], at = Array.from({ length: w / 4 }, (_, i) => g.getAttribute('a' + i) as InstancedBufferAttribute); for (const a of at) a.setUsage(DynamicDrawUsage)
     const mesh = new Mesh(g, material(part, u)); mesh.name = 'yards ' + part; mesh.frustumCulled = false; mesh.receiveShadow = !caster; let n = 0
-    if (caster) { mesh.customDepthMaterial = shade(part, u); mesh.castShadow = true; mesh.onBeforeShadow = (_r, _o, _c, sun) => { g.instanceCount = u.uYardAir.value > 1.5 && (sun as OrthographicCamera).right > 200 ? 0 : n }; mesh.onAfterShadow = () => { g.instanceCount = 0 } }
-    ctx.scene.add(mesh)
+    if (caster) { mesh.customDepthMaterial = shade(part, u); mesh.castShadow = true; mesh.onBeforeShadow = (_r, _o, _c, sun) => { g.instanceCount = u.uYardAir.value > 1.5 && (sun as OrthographicCamera).right > 200 ? 0 : n }; mesh.onAfterShadow = () => { g.instanceCount = 0 }; shadowOnly(ctx, mesh) }
+    mesh.matrixAutoUpdate = false; ctx.scene.add(mesh)
     return {
       clear() { n = 0 },
       push(l: List, k: number) {
@@ -43,12 +44,14 @@ const make: LayerFactory = async ctx => {
   /** How many of a list are still seen from d metres. */
   const upto = (l: List, d: number) => { let a = 0, b = l.n; while (a < b) { const m = a + b >> 1; if (l.reach[m] > d) a = m + 1; else b = m } return a }
   const away = ({ box: b }: Cell, p: Vector3) => Math.hypot(Math.max(b[0] - p.x, p.x - b[3], 0), Math.max(b[1] - p.y, p.y - b[4], 0), Math.max(b[2] - p.z, p.z - b[5], 0)) / quality.range
-  const frustum = new Frustum(), matrix = new Matrix4(), from = new Vector3(1e9, 0, 0), STEP = 5, HIDE = 600; let near: [number, Cell][] = [], shown: number[] = [], next: number[] = [], waiting = 0, stale = false
+  const look = watch(ctx, 1, 1); let made = -1, range = 0, again = 0
+  const frustum = new Frustum(), from = new Vector3(1e9, 0, 0), STEP = 5, HIDE = 600; let near: [number, Cell][] = [], shown: number[] = [], next: number[] = [], waiting = 0, stale = false
   return {
     name: 'yards', busy: () => stream.busy() || waiting > 0 || pictures === 'coming',
     update(_dt, camera) {
-      stream.update(camera); const p = camera.position, cam = camera as PerspectiveCamera, now = performance.now(); frustum.setFromProjectionMatrix(matrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth)
-      u.uYardEye.value.set(p.x, p.y, p.z, 1 / quality.range); u.uYardPx.value = 2 / (cam.projectionMatrix.elements[5] * ctx.renderer.domElement.height)
+      stream.update(camera); const p = camera.position, cam = camera as PerspectiveCamera, now = performance.now()
+      u.uYardEye.value.set(p.x, p.y, p.z, 1 / quality.range); u.uYardPx.value = 2 / (cam.projectionMatrix.elements[5] * ctx.renderer.domElement.height); if (!look(version !== made || range !== quality.range || waiting > 0 || stale || now > again)) return
+      made = version; range = quality.range; again = Infinity; around(ctx, frustum, 1)
       const reach = REACH * quality.range + CELL / 4, i0 = Math.floor((p.x - reach) / CELL), i1 = Math.floor((p.x + reach) / CELL), j0 = Math.floor((p.z - reach) / CELL), j1 = Math.floor((p.z + reach) / CELL)
       near = []; for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const c = cells.get(`${i},${j}`), d = c ? away(c, p) : REACH; if (d < REACH) near.push([d, c!]) }
       near.sort((a, b) => a[0] - b[0]); waiting = 0; 
@@ -56,7 +59,7 @@ const make: LayerFactory = async ctx => {
       for (const e of near) { // which cells, and how much of each: only a change of that costs anything
         const c = e[1]; if (!c.lists) { if (performance.now() - now > 2) { waiting++; continue } read.open(c); stale = true }
         if (!sees(frustum, c.box)) continue
-        if (e[0] < 8 || !hidden(ctx, 'yards/' + c.id, c.box)) c.behind = 0; else if (!c.behind) c.behind = now; else if (now - c.behind > HIDE) continue
+        if (e[0] < 8 || !hidden(ctx, 'yards/' + c.id, c.box)) c.behind = 0; else if (!c.behind) { c.behind = now; again = now + 100 } else if (now - c.behind > HIDE) continue; else again = now + 100
         next.push(c.id, e[0] / STEP | 0, e[0] > NEAR ? 1 : 0)
       }
       if (next.length !== shown.length || next.some((v, i) => v !== shown[i])) {

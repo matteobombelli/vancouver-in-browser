@@ -4,12 +4,13 @@
 // High up, or once core/quality.ts has had to step down, there is no contact shade. ?shade=off and ?shade=on decide for it.
 import { DepthTexture, FloatType, HalfFloatType, MathUtils, Matrix3, Mesh, NearestFilter, LinearFilter, OrthographicCamera, PlaneGeometry, RGFormat, Scene, ShaderMaterial, SRGBColorSpace, Vector2, Vector3, Vector4, WebGLRenderTarget } from 'three'
 import type { Ctx } from '../../core/types'
-import { AIR, DAY, air, day } from '../../core/day'
+import { AIR, DAY, airUniforms, day } from '../../core/day'
+import { looks } from '../../core/hidden'
 import { quality } from '../../core/quality'
 import { weather } from '../../core/weather'
 import { classUniforms } from '../ground/classes'
 import { streetUniforms } from '../ground/detail'
-import { STRIPS, strips, WET } from '../weather/wet'
+import { STRIPS, strips, WET, wetUniforms } from '../weather/wet'
 
 /** Metres around a point that shade it, but never less than this share of the distance: far off, whole streets are shaded. How dark it gets. */
 const REACH = 1.4, SPREAD = .022, DARK = 1.4
@@ -28,7 +29,7 @@ uniform highp sampler2D uDepth; uniform sampler2D uPicture, uShade; uniform vec4
 float raw(ivec2 p) { return texelFetch(uDepth, clamp(p, ivec2(0), ivec2(uSize) - 1), 0).r; }
 float far(ivec2 p) { return uLens.w / (raw(p) ${reversed ? '' : '* 2. - 1.'} + uLens.z); } // metres in front of the eye`
   const pass = (fragmentShader: string, more = {}) => new ShaderMaterial({ uniforms: { ...u, ...more }, depthTest: false, depthWrite: false, vertexShader: 'void main() { gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: PARS + fragmentShader })
-  const eye = { uTurn: { value: new Matrix3() }, uEye: { value: new Vector3() } }, through = { ...eye, uAir: { value: air.low }, uAirUp: { value: air.up } }
+  const eye = { uTurn: { value: new Matrix3() }, uEye: { value: new Vector3() } }, through = { ...eye, ...airUniforms }
   const look = pass(/* glsl */`
 #define cameraPosition uEye
 uniform mat3 uTurn; uniform vec3 uEye;
@@ -77,7 +78,7 @@ void main() {
 }`
   const copy = pass(ending(false)), low = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter }), rows = { uStrips: { value: low.texture }, uFirst: { value: new Vector4() }, uDayNight: day.u.uDayNight }
   const strip = pass(STRIPS, rows)
-  const wet = pass(`\nvec3 wetAt;\n#define DAY_AT wetAt\n${DAY}${AIR.replace(/float[^]*/, '')}${WET}${ending(true)}`, { ...day.u, ...weather.u, ...classUniforms, ...streetUniforms, ...rows, ...through })
+  const wet = pass(`\nvec3 wetAt;\n#define DAY_AT wetAt\n${DAY}${AIR.replace(/float[^]*/, '')}${WET}${ending(true)}`, { ...day.u, ...weather.u, ...classUniforms, ...streetUniforms, ...wetUniforms, ...rows, ...through })
   // both are built, and drawn once, while the page loads: no change of weather has to wait for them
   let ready = 0; { const o = [strip, wet].map(m => new Mesh(new PlaneGeometry(2, 2), m)), s = new Scene(); s.add(...o); Promise.all([low, null].map((to, i) => { renderer.setRenderTarget(to); const p = renderer.compileAsync(o[i], new OrthographicCamera()); renderer.setRenderTarget(null); return p })).then(() => { ready = 1 }, () => {}) }
   const quad = new Mesh(new PlaneGeometry(2, 2)), stage = new Scene(), flat = new OrthographicCamera(); quad.frustumCulled = false; stage.add(quad)
@@ -88,7 +89,7 @@ void main() {
     strong = MathUtils.clamp(strong + ((asked ? asked === 'on' : quality.range === 1) ? part : -part), 0, 1); const at = camera.position, ground = ctx.groundAt(at.x, at.z) ?? 0, high = at.y - ground; u.uDark.value = strong * MathUtils.clamp((400 + Math.max(ground - 150, 0) - at.y) / 100, 0, 1)
     renderer.getDrawingBufferSize(size); const fine = u.uStep.value = Math.max(2, Math.round(2 * renderer.getPixelRatio())) // as coarse on a sharper screen
     if (picture.width !== size.x || picture.height !== size.y) { picture.setSize(size.x, size.y); shade.setSize(Math.ceil(size.x / fine), Math.ceil(size.y / fine)) }
-    const rainy = ready > 0 && (ready === 1 || weather.wet + weather.lying > .02 && high < 260); picture.resolveDepthBuffer = u.uDark.value > 0 || rainy; renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
+    const rainy = ready > 0 && (ready === 1 || weather.wet + weather.lying > .02 && high < 260); picture.resolveDepthBuffer = u.uDark.value > 0 || rainy || looks(); renderer.info.reset(); renderer.setRenderTarget(picture); renderer.render(scene, camera)
     const e = camera.projectionMatrix.elements; u.uLens.value.set(1 / e[0], 1 / e[5], e[10], e[14])
     eye.uTurn.value.setFromMatrix4(camera.matrixWorld); eye.uEye.value.setFromMatrixPosition(camera.matrixWorld); if (u.uDark.value > 0) step(look, shade)
     if (rainy) {

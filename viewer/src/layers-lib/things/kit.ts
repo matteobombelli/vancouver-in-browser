@@ -1,7 +1,8 @@
 import { type BufferGeometry, type Camera, Color, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial, type PerspectiveCamera, Quaternion, Vector3 } from 'three'
 import type { Ctx } from '../../core/types'
+import { bundle, shadowOnly } from '../../core/bundle'
 import { day, share } from '../../core/day'
-import { hidden, news, sees } from '../../core/hidden'
+import { hidden, news, sees, watch } from '../../core/hidden'
 import { quality } from '../../core/quality'
 import { build, GLOW, LENS, type Part, TINT, WATER } from './shape'
 /** Many copies of small things, each drawn from the lightest shape that looks the same (shape.ts), only where the camera looks and nothing hides them. */
@@ -68,7 +69,7 @@ export function kit<N extends string>(ctx: Ctx, name: string, models: Record<N, 
   const names = Object.keys(models) as N[], most = Math.max(...names.map(k => models[k].range)), sets = {} as Record<N, { levels: Level[]; cast?: InstancedMesh; range: number }>, mats = new Map<number, [MeshStandardMaterial, { value: number }]>()
   const mesh = (g: BufferGeometry, mat: MeshStandardMaterial, label: string) => {
     const m = new InstancedMesh(g, mat, 16); m.name = `${name} ${label}`; m.setColorAt(0, new Color()); m.instanceMatrix.setUsage(DynamicDrawUsage); m.instanceColor!.setUsage(DynamicDrawUsage)
-    m.count = 0; m.visible = false; m.frustumCulled = false; m.receiveShadow = true; m.raycast = () => {}; ctx.scene.add(m); return m
+    m.count = 0; m.visible = false; m.frustumCulled = false; m.receiveShadow = true; m.raycast = () => {}; m.matrixAutoUpdate = false; ctx.scene.add(m); if (label.endsWith(' shadow')) shadowOnly(ctx, m); else bundle(ctx, m, m, 'things'); return m
   }
   /** Twice the room when it is full. */
   const room = (m: InstancedMesh, n: number) => {
@@ -77,7 +78,7 @@ export function kit<N extends string>(ctx: Ctx, name: string, models: Record<N, 
     m.instanceMatrix = new InstancedBufferAttribute(new Float32Array(size * 16), 16); m.instanceColor = new InstancedBufferAttribute(new Float32Array(size * 3), 3); for (const a of [m.instanceMatrix, m.instanceColor]) a.setUsage(DynamicDrawUsage)
   }
   for (const k of names) {
-    const { parts, range, close = CLOSE, flat } = models[k]; let mat = mats.get(range); if (!mat) { const v = { value: range }; mats.set(range, mat = [material(v), v]) }
+    const { parts, range, close = CLOSE, flat } = models[k]; let mat = mats.get(range); if (!mat) { const v = { value: range }; mats.set(range, mat = [material(v), v]); mat[0].userData.own = { uReach: v } /* core/bundle.ts */ }
     const levels: Level[] = [{ from: 0, to: close, mesh: mesh(build(parts, 'close'), mat[0], k), sig: '' }]
     for (const [from, to, how] of [[close, FAR, 'light'], [FAR, 1e9, 'far']] as const) if (from < range) { const g = build(parts, how, from); if (g.index!.count) levels.push({ from, to: Math.min(to, range), mesh: mesh(g, mat[0], `${k} ${how}`), sig: '' }) }
     let cast: InstancedMesh | undefined
@@ -111,7 +112,7 @@ export function kit<N extends string>(ctx: Ctx, name: string, models: Record<N, 
   const drop = (tile: string) => { if (blocks.delete(tile)) version++ }
 
   // ---- who is drawn how
-  const view = new Frustum(), vp = new Matrix4(), at = new Vector3(1e9, 0, 0), turn = new Quaternion(), p = new Vector3(), shade = new Vector3(1e9, 0, 0), wide = [0, 0, 0, 0, 0, 0]; let seen = -1, heard = -1, range = 0, lens = 0, shaded = -1, casting = false
+  const view = new Frustum(), vp = new Matrix4(), at = new Vector3(1e9, 0, 0), turn = new Quaternion(), p = new Vector3(), shade = new Vector3(1e9, 0, 0), wide = [0, 0, 0, 0, 0, 0], look = watch(ctx, 1, .7); let seen = -1, heard = -1, range = 0, lens = 0, shaded = -1, casting = false
   const flat = (b: number[]) => Math.hypot(Math.max(b[0] - p.x, 0, p.x - b[3]), Math.max(b[1] - p.y, 0, p.y - b[4]), Math.max(b[2] - p.z, 0, p.z - b[5]))
   const end = (b: number[]) => Math.hypot(Math.max(p.x - b[0], b[3] - p.x), Math.max(p.y - b[1], b[4] - p.y), Math.max(p.z - b[2], b[5] - p.z))
   /** The copies of a model between two distances, into a mesh; nothing is sent if they are the same ones as before (`old`). */
@@ -132,7 +133,7 @@ export function kit<N extends string>(ctx: Ctx, name: string, models: Record<N, 
   return {
     put, done, drop,
     update(camera: Camera) {
-      const cam = camera as PerspectiveCamera, zoom = cam.fov * cam.aspect; cam.getWorldPosition(p)
+      const cam = camera as PerspectiveCamera, zoom = cam.fov * cam.aspect; cam.getWorldPosition(p); if (!look(seen !== version || range !== quality.range)) return // the edge of the picture is taken wide enough below
       const near: Block[] = []; for (const l of blocks.values()) for (const b of l) if ((b.d = flat(b.box)) < most) near.push(b)
       vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); view.setFromProjectionMatrix(vp, cam.coordinateSystem, cam.reversedDepth)
       // the edge of the picture is taken a little wide, so that a small turn needs no new filling; asked every frame, so that hidden() stays up to date

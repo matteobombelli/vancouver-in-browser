@@ -34,18 +34,28 @@ float sunPath(vec3 p, vec3 R, vec3 s, out float end) {
   h = sqrt(h); end = max((h - b) / a, 0.); return end - max((-b - h) / a, 0.);
 }
 `
+/** The near levels share one program and tell each other apart by a number: they differ in a few lines, but each took a third of a second to build. */
+const WHICH = /* glsl */`
+#if LEVEL == 0
+uniform int uLevel;
+#else
+const int uLevel = LEVEL;
+#endif
+#define NEARBY (uLevel == 0 || uLevel >= 6) // near enough for wind and bark
+`, TWIGGY = 7 // the full tree of a kind that has twigs
 const PARS = /* glsl */`
 attribute ivec4 aTree; // x and z / 0.05 m, y / 0.05 m << 16 | height / 0.5 m << 8 | radius / 0.1 m, kind << 24 | stem << 16 | rank << 11 (data.ts)
 uniform vec3 uEye; uniform float uRange; // share of the usual distances (core/quality.ts)
  uniform highp sampler2D uKinds;
 #if LEVEL != 2
+${WHICH}
 attribute vec3 aOff; attribute vec2 aUv; attribute vec4 aTag;
 varying vec3 vLeafUv; // z = tile
 #endif
 varying vec3 vTint, vTurned; varying vec4 vLit; // vLit: light that reaches the leaf, the sun's share of it, 1 = leaf, metres above the ground
 flat varying vec4 vTree; // random, dots below this are left out, and dots above this, conifer
 #if LEVEL == 2
-varying vec4 vCard; flat varying vec3 vRight, vUp, vToEye, vHalf; flat varying vec4 vCells, vMix; flat varying vec3 vWood;
+varying vec4 vCard; flat varying vec3 vRight, vUp, vToEye, vHalf; flat varying vec4 vCells, vMix; flat varying vec3 vWood; uniform int uLevel; // 1 = groves
 #endif
 #if LEVEL == 5
 uniform float uRow; uniform vec4 uBox; // half width, height of what is photographed; 1 = depth runs backwards
@@ -77,16 +87,17 @@ void treeVertex(out vec3 P, out vec3 N) {
   float far_ = fract(ra * 13.7 + rb * 5.3), turning = fract(ra * 7.3 + rb * 3.1) < k2.w ? .2 + .7 * far_ * far_ : 0.;
 #if LEVEL == 2
   vTree = vec4(rc, f3, min(f2 * 2., 1.), conifer); float wider = 1.;
-#ifdef CLUMP
+float keep;
+  if (uLevel == 1) {
   if ((stem & 1) > 0) f3 = 1.; // nothing else stands there
-  float shrink = 1. - smoothstep(${f(CLUMP_END[0])}, ${f(CLUMP_END[1])}, d), keep = clamp(pow(${f(CLUMP_THIN)} / d, 1.5), ${f(CLUMP_KEEP)}, 1.);
+  float shrink = 1. - smoothstep(${f(CLUMP_END[0])}, ${f(CLUMP_END[1])}, d); keep = clamp(pow(${f(CLUMP_THIN)} / d, 1.5), ${f(CLUMP_KEEP)}, 1.);
   vTree.yz = vec2(0., f3); wider = min(inversesqrt(keep), 1.35); // wider still, and groves on the shore would stand in the water
   h *= shrink; r *= shrink; cb = .06; form = conifer > .5 ? 15. : 14.;
   gone = gone || f3 <= 0. || shrink <= 0. || rank >= keep * ${f(RANKS)};
-#else
-  float keep = clamp(pow(${f(THIN)} / d, 1.5), ${f(KEEP)}, 1.); wider = inversesqrt(keep);
+  } else {
+  keep = clamp(pow(${f(THIN)} / d, 1.5), ${f(KEEP)}, 1.); wider = inversesqrt(keep);
   gone = gone || f2 <= 0. || f3 >= 1. || rank >= keep * ${f(RANKS)};
-#endif
+  }
   vec3 c = base + vec3(0., h * .5, 0.), e = normalize(uEye - c), right = normalize(vec3(e.z, 0., -e.x) + vec3(1e-5, 0., 0.)), up = cross(e, right);
   // which pictures: between two heights above the horizon, and at each between two directions
   float el = degrees(asin(clamp(e.y, -1., 1.))), az = fract((atan(e.z, e.x) - rc * 6.2832) / 6.2832 + 1.);
@@ -101,25 +112,14 @@ void treeVertex(out vec3 P, out vec3 N) {
 #else
   vTree = vec4(rc, 0., 1., conifer);
   // from one level to the next spray by spray: they shrink away in one model and grow in the other. The card is there before the simple tree goes.
-  float there = 1.;
-#if LEVEL == 0
-  there = 1. - f1; gone = gone || f1 >= 1.;
-#ifdef TWIGGY
-  if (aTag.z > .5) { there = min(there, 2. * f0); gone = gone || f0 <= 0.; } // the one is there before the other goes
-#endif
-#elif LEVEL == 6
-  // as many twigs as cover the crown; if there are not enough, longer ones
-  float twig = texelFetch(uKinds, ivec2(4, kind), 0).x, high = (1. - cb) * h * .5, need = 2.6 * 12.57 * r * (r + 2. * high) / 3. / (twig * twig * .45) / ${f(TWIGS)};
+  float there = 1., twig = 0.;
+  if (uLevel == 0 || uLevel == ${TWIGGY}) { there = 1. - f1; gone = gone || f1 >= 1.; if (uLevel != 0 && aTag.z > .5) { there = min(there, 2. * f0); gone = gone || f0 <= 0.; } } // the one is there before the other goes
+  else if (uLevel == 6) { // as many twigs as cover the crown; if there are not enough, longer ones
+  twig = texelFetch(uKinds, ivec2(4, kind), 0).x; float high = (1. - cb) * h * .5, need = 2.6 * 12.57 * r * (r + 2. * high) / 3. / (twig * twig * .45) / ${f(TWIGS)};
   twig *= clamp(sqrt(need * .65), 1., 1.5);
   there = min(need, 1.) * min(1., 2. - 2. * f0); gone = gone || f0 >= 1.;
-#elif LEVEL == 1
-  there = min(f1, 2. - 2. * f2); gone = gone || there <= 0. || (aTag.z < .5 && f1 < .5);
-#endif
-#if LEVEL == 6
-  there = smoothstep(0., .1, there * 1.1 - aTag.w);
-#else
-  there = aTag.z > .5 ? smoothstep(0., .25, there * 1.25 - aTag.w) : 1.;
-#endif
+  } else if (uLevel == 1) { there = min(f1, 2. - 2. * f2); gone = gone || there <= 0. || (aTag.z < .5 && f1 < .5); }
+  float soft_ = uLevel == 6 ? .1 : .25; there = aTag.z > .5 || uLevel == 6 ? smoothstep(0., soft_, there * (1. + soft_) - aTag.w) : 1.;
   float an = rc * 6.2832, co = cos(an), si = sin(an), squash = .88 + .24 * rb;
 #if LEVEL == 5
   co = 1.; si = 0.; squash = 1.;
@@ -127,17 +127,11 @@ void treeVertex(out vec3 P, out vec3 N) {
   mat2 turn = mat2(co, si, -si, co);
   bool leaf = aTag.z > .5; float y = position.y, thin = leaf ? r : trunk;
   vec3 wide = vec3(squash, 1., 1. / squash), q = vec3(position.x * r, y < 0. ? (1. + y) * cb * h : (cb + (1. - cb) * y) * h, position.z * r) * wide, o = aOff * thin * there * (leaf ? wide : vec3(1.));
-#if LEVEL == 6
-  if (leaf) o = aOff * twig * there;
-#endif
-#if LEVEL == 0 || LEVEL == 6
-  if (leaf) o *= smoothstep(.7, 1.6, distance(uEye, base + vec3(turn * q.xz, q.y).xzy)); // nothing right before one's eyes
-#endif
+  if (leaf && uLevel == 6) o = aOff * twig * there;
+  if (leaf && NEARBY) o *= smoothstep(.7, 1.6, distance(uEye, base + vec3(turn * q.xz, q.y).xzy)); // nothing right before one's eyes
  
   if (leaf && conifer > .5) o.y *= clamp((1. - cb) * h / r / 5., 1., 1.8); // a narrow crown has steeper boughs, or one would see through it
-#if LEVEL != 4
-  if (!leaf && y < -.98) o.y -= .25; // roots go into the ground, also on a slope
-#endif
+  if (!leaf && y < -.98 && uLevel != 4) o.y -= .25; // roots go into the ground, also on a slope
   float up = max(q.y, 0.);
   // no two alike: the crown bulges and leans its own way
   if (leaf || y > .05) q.xz *= 1. + .15 * sin(2. * atan(q.z, q.x + 1e-4) + rb * 40.) * sin(y * 5. + ra * 20.);
@@ -153,15 +147,10 @@ void treeVertex(out vec3 P, out vec3 N) {
   // bark in metres, a whole number of tiles round the stick so that no seam shows
   float around = max(aTag.w * 2. * trunk * 6.2832, .05), style = floor(k3.w), tile = SIZE[int(style)], turns = max(1., floor(around / tile + .5));
   if (leaf) {
-    vLeafUv = vec3(id > .5 ? 1. - aUv.x : aUv.x, 1. - aUv.y,
-#if LEVEL == 6
-      k0.w);
-#else
-      k1.w);
-#endif
-#if LEVEL == 0 || LEVEL == 6
-    // a light wind: the tips move a centimetre or three
-    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15) * uSway.y + vec3(uSway.x, 0., uSway.z) * min(1., h * h * .012) * (.55 + .45 * sin(uDayTime * 1.3 + base.x * .06) + .3 * aUv.y * sin(uDayTime * 5.1 + id * 6.28));
+    vLeafUv = vec3(id > .5 ? 1. - aUv.x : aUv.x, 1. - aUv.y, uLevel == 6 ? k0.w : k1.w);
+#if LEVEL == 0
+    if (NEARBY) { // a light wind: the tips move a centimetre or three
+    float ph = uDayTime * 1.7 + id * 6.28 + base.x * .3; P += vec3(sin(ph), .4 * sin(ph * 1.31 + 1.), cos(ph * .83)) * aUv.y * .022 * min(1., h * .15) * uSway.y + vec3(uSway.x, 0., uSway.z) * min(1., h * h * .012) * (.55 + .45 * sin(uDayTime * 1.3 + base.x * .06) + .3 * aUv.y * sin(uDayTime * 5.1 + id * 6.28)); }
 #endif
   } else vLeafUv = vec3(vec2(aUv.x, length(q) / around) * turns * tile, style);
 #if LEVEL == 5
@@ -192,6 +181,7 @@ const float BASE[${FORMS.length}] = float[${FORMS.length}](${FORMS.map(q => f(BA
 uniform sampler2D uShots; varying vec4 vCard; flat varying vec3 vRight, vUp, vToEye, vHalf; flat varying vec4 vCells, vMix; flat varying vec3 vWood;
 #else
 uniform mediump sampler2DArray uLeaf; varying vec3 vLeafUv;
+${WHICH}
 #endif
 ${COMMON}
 const int BARKS[${BARK.length}] = int[${BARK.length}](${BARK.map(b => 'SURF_' + BARKS[b].toUpperCase()).join(', ')});
@@ -237,26 +227,20 @@ vec3 treeN;
   gSun = mix(.6, exp(-sunPath(p * .97, R, uSunDir, end) * vLit.x), gLeaf); gPush = vToEye * toEye * R.x * .7 + uSunDir * (end + .6); gAo = mix(.55, 1., up) * mix(.7, 1., gLeaf);
   diffuseColor.a = edge;
 #else
-  gLeaf = step(.5, vLit.z); gAo = mix(.3, 1.05, vLit.x); treeN = vNormal;
+  gLeaf = step(.5, vLit.z); gAo = mix(.3, 1.05, vLit.x); treeN = vNormal; vec2 mx = dFdx(vLeafUv.xy), my = dFdy(vLeafUv.xy);
   if (gLeaf > .5) {
     vec4 t = texture(uLeaf, vLeafUv); // a spray seen from its edge would be a dark spike: let it go
     vec3 fx = dFdx(vViewPosition), fy = dFdy(vViewPosition); float facing = abs(dot(normalize(cross(fx, fy) + 1e-12), normalize(vViewPosition)));
-    float edge = leafEdge(t.a * smoothstep(.03, .3, facing)
-#if LEVEL == 0 || LEVEL == 6
-      * smoothstep(.6, 2.2, length(vViewPosition)) // nor a curtain when one looks out from among the boughs
-#endif
-      , vLeafUv.xy, 512.); if (edge < .05) discard;
+    float edge = leafEdge(t.a * smoothstep(.03, .3, facing) * (NEARBY ? smoothstep(.6, 2.2, length(vViewPosition)) : 1.) /* nor a curtain when one looks out from among the boughs */, vLeafUv.xy, 512.); if (edge < .05) discard;
     diffuseColor.rgb = vTint * t.rgb * 2.; diffuseColor.a = edge; gSun = vLit.y;
   } else {
     vec3 t = vec3(1.); float low = 1. - smoothstep(0., 3., vLit.w); int style = int(vLeafUv.z + .5);
-#if LEVEL == 0 || LEVEL == 6
-    { vec2 m = vLeafUv.xy; vec4 q = surfGrad(BARKS[style], m, dFdx(m), dFdy(m), t);
+    if (NEARBY) { vec2 m = vLeafUv.xy; vec4 q = surfGrad(BARKS[style], m, mx, my, t);
       if (style == 1 || style == 6) { // cherry and birch: short dark lines round the stem
         vec2 g = m * vec2(9., 34.); g.x += fract(sin(floor(g.y) * 12.9898) * 43758.5) * 9.; float r = fract(sin(dot(floor(g), vec2(78.233, 12.9898))) * 43758.5);
         t *= 1. - (style == 6 ? .75 : .45) * step(.72, r) * smoothstep(.5, .3, abs(fract(g.y) - .5)) * smoothstep(.5, .4, abs(fract(g.x) - .5));
-      } else if (style == 4) { float w = wear(m * vec2(2.2, 1.5)).x; t *= mix(vec3(.62, .66, .5), vec3(1.35, 1.32, 1.1), smoothstep(.42, .5, w)); } // plane: plates that fall off
+      } else if (style == 4) { float w = wear(m * vec2(2.2, 1.5), mx * vec2(2.2, 1.5), my * vec2(2.2, 1.5)).x; t *= mix(vec3(.62, .66, .5), vec3(1.35, 1.32, 1.1), smoothstep(.42, .5, w)); } // plane: plates that fall off
       vec3 up = normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), side = normalize(cross(up, treeN) + 1e-5); treeN = normalize(treeN - side * q.y - up * q.z); }
-#endif
     diffuseColor.rgb = mix(vTint * t, vec3(.045, .06, .018) * t, .45 * low * smoothstep(.6, 1.3, t.g)) * mix(.55, 1., smoothstep(0., .5, vLit.w)) * vLit.x; // moss and dirt low down
   }
 #endif
@@ -299,7 +283,7 @@ const SHADOW = /* glsl */`
 // leaves take less of a street lamp than the ground does, and greyer (share() has added the full amount)
 const LAMP = /* glsl */`
 #include <emissivemap_fragment>
-totalEmissiveRadiance += (mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .55) * .4 - diffuseColor.rgb) * lampLight(vDay) * gLeaf;
+totalEmissiveRadiance += (mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .55) * .4 - diffuseColor.rgb) * lampHere * gLeaf;
 `
 
 export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy = false): Material {
@@ -307,9 +291,9 @@ export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy =
   const m = depth ? new MeshDepthMaterial() : new MeshStandardMaterial({ roughness: 1, envMapIntensity: .8 })
   m.side = m.shadowSide = level === FAR ? FrontSide : DoubleSide
   m.alphaToCoverage = !depth // soft leaf edges, also in the canvas's own alpha: layers/trees.ts puts black behind the canvas. (Blending that kept it opaque cost 5 ms.)
-  m.defines = { ...m.defines, LEVEL: level, ...(clump && { CLUMP: 1 }), ...(twiggy && { TWIGGY: 1 }) }
+  const near = level === NEAR || level === MID || level === CLOSE; m.defines = { ...m.defines, LEVEL: near ? NEAR : level }
   m.onBeforeCompile = s => {
-    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime, uSway })
+    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime, uSway, uLevel: { value: near ? twiggy ? TWIGGY : level : +clump } })
     s.vertexShader = 'uniform vec3 uSunDir, uSway; uniform float uDayTime;\n' + PARS + s.vertexShader
       .replace('void main() {', 'void main() {\n vec3 treeP, treeN; treeVertex(treeP, treeN);')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = treeN;')
@@ -330,7 +314,7 @@ export function treeMaterial(level: number, u: Uniforms, clump = false, twiggy =
       .replace('#include <lights_fragment_begin>', SHADOW)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectDiffuse *= gAo;')
   }
-  m.customProgramCacheKey = () => `trees ${level} ${clump} ${twiggy}`
+  m.customProgramCacheKey = () => `trees ${near ? NEAR : level}`
   return share(m)
 }
 

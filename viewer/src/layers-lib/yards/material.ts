@@ -2,6 +2,8 @@
 // and how much of the pixel they cover, so ten triangles hold every picket at any distance. Hedges and bushes are a solid leafy lump with cards of leaves on it.
 import { BoxGeometry, BufferAttribute, CylinderGeometry, DoubleSide, FrontSide, InstancedBufferAttribute, InstancedBufferGeometry, MeshDepthMaterial, MeshStandardMaterial, type BufferGeometry, type IUniform, type Material } from 'three'
 import { day, share } from '../../core/day'
+import { SURFACES } from '../../core/surfaces'
+import { GRID, streetUniforms } from '../ground/detail'
 import { PANEL_REACH, SIZE, type Part } from './data'
 import { SPRAY as S } from './leaves'
 
@@ -40,6 +42,8 @@ const HASH = /* glsl */`
 float yHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float yNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(yHash(i), yHash(i + vec2(1, 0)), f.x), mix(yHash(i + vec2(0, 1)), yHash(i + 1.), f.x), f.y); }
 `
+/** For the pixels the same noise is read from the ground's picture of it: four hashes a call are a tenth of the time these shaders take to build */
+const PIXEL = HASH.replace(/float yNoise.*/, `uniform sampler2D uStreet; float yNoise(vec2 p) { return textureLod(uStreet, p * ${1 / GRID}, 0.).g; }`)
 const VERT = HASH + /* glsl */`
 uniform float uDayTime, uYardAir; uniform vec4 uYardEye;                             // w = 1 / quality.range: on a weak machine everything counts as farther away
 /** things sink away before they are too small to see; the shadow pass has another camera, so the eye is a uniform */
@@ -52,90 +56,84 @@ vec2 yWind(vec2 at, float ph) { float gust = yNoise(at * .12 - uDayTime * vec2(.
 const PANEL_V = VERT + /* glsl */`
 const float yFar[7] = float[7](${PANEL_REACH.map(v => v.toFixed(1)).join()});
 attribute vec4 a0, a1, a2;                                             // start, height | run, kind + 16 x (gate 1, free start 2, free end 4) | colour, seed
-varying vec3 vL, vEyeL; flat varying vec4 vF, vC; flat varying vec3 vDir;
+varying vec3 vL, vEyeL; flat varying vec4 vF, vC, vRail, vThick; flat varying vec3 vDir;
+/** where the level bars of each kind run (middle, half the height; -9 = none): rails, the frame of a lattice, the boards of a ranch fence */
+void yRails(int kind, float H, bool gate) {
+  vThick = vec4(kind == 6 ? .06 : kind > 3 ? .02 : .044); if (kind == 1) vThick.zw = vec2(.0225);
+  vRail = kind == 0 ? vec4(.2, H - .24, H > 1.5 ? H * .55 : -9., -9.) : kind == 1 ? vec4(.2, H - .55, H - .3775, H + .0025) : kind == 2 ? vec4(-9.) : kind == 3 ? vec4(.2, H - .24, -9., -9.) : kind == 4 ? vec4(.2, H - .11, H - .0025, -9.)
+    : kind == 5 ? vec4(H, gate ? .06 : -9., -9., -9.) : vec4(H - .1, .18, H > 1.02 ? H * .5 + .04 : -9., -9.);
+}
 void yard(out vec3 P, out vec3 N) {
   float L = max(length(a1.xz), .01), flags = floor(a1.w / 16.), kind = a1.w - flags * 16., s = yShown(a0.xyz, yFar[int(kind)]), sink = (1. - s) * (a0.w + .3); vec2 d = a1.xz / L;
   float ea = mod(floor(flags / 2.), 2.), eb = floor(flags / 4.);
   vL = vec3(position.x < .5 ? -.055 * ea : L + .055 * eb, mix(-.15, a0.w + .1, position.y), position.z * .13);
   vec3 e = uYardEye.xyz - a0.xyz; float du = dot(e.xz, d); vEyeL = vec3(du, e.y - a1.y / L * du + sink, dot(e.xz, vec2(-d.y, d.x)));
   P = a0.xyz + vec3(d.x, 0., d.y) * vL.x + vec3(0., vL.y - sink + a1.y / L * vL.x, 0.) + vec3(-d.y, 0., d.x) * vL.z;
-  vF = vec4(L, a0.w, kind, mod(flags, 2.)); vC = a2; vDir = vec3(d, a1.y / L);
+  vF = vec4(L, a0.w, kind, mod(flags, 2.)); vC = a2; yRails(int(kind + .5), a0.w, vF.w > .5); vDir = vec3(d, a1.y / L);
   N = vec3(d.x * normal.x - d.y * normal.z, normal.y, d.y * normal.x + d.x * normal.z); if (s <= 0.) P = vec3(0);
 }
 `
-const PANEL_F = HASH + /* glsl */`
+const PANEL_F = PIXEL + /* glsl */`
 uniform float uYardPx;                                                 // metres a pixel covers at 1 m
-varying vec3 vL, vEyeL; flat varying vec4 vF, vC; flat varying vec3 vDir;
+varying vec3 vL, vEyeL; flat varying vec4 vF, vC, vRail, vThick; flat varying vec3 vDir;
 vec3 yN = vec3(0), yCol = vec3(0); float yA = 0., yPxU, yPxV, yFacing, yT = .065; vec2 yK, yP;   // normal, colour and cover so far; pixel size; side of the eye; half the thickness; slope of the view; where it enters
 /** share of a pixel f wide round x that lies in a..b */
 float yIn(float x, float a, float b, float f) { return clamp((min(x + f * .5, b) - max(x - f * .5, a)) / f, 0., 1.); }
 /** the same for bars from a to b, repeated every p */
 float yBars(float x, float a, float b, float p, float f) { float w = b - a; if (w >= p) return 1.; float lo = (x - a - f * .5) / p, hi = lo + f / p; vec2 k = vec2(floor(lo), floor(hi)) * (w / p) + min(vec2(fract(lo), fract(hi)), w / p); return clamp((k.y - k.x) * p / f, 0., 1.); }
-/** lay something in front of what is left to be seen */
-void yPut(float cover, vec3 c, vec3 n) { cover = clamp(cover, 0., 1.) * (1. - yA); yCol += c * cover; yN += n * cover; yA += cover; }
+vec4 yIn(vec4 x, vec4 a, vec4 b, float f) { return clamp((min(x + f * .5, b) - max(x - f * .5, a)) / f, 0., 1.); }
 /** how deep the plane at w lies along the way in */
 float yDeep(float w) { return yT - w * yFacing; }
 /** where a line of sight may enter to meet a..b between two depths */
 vec2 yReach(vec2 s, float k, float a, float b) { return vec2(a - max(k * s.x, k * s.y), b - min(k * s.x, k * s.y)); }
 vec2 ySpan(float w0, float w1) { float a = yDeep(w0), b = yDeep(w1); return vec2(min(a, b), max(a, b)); }
-/** a bar: u from a to b, v from c to d, w from w0 to w1 */
-void yBox(float a, float b, float c, float d, float w0, float w1, vec3 col) {
-  vec2 s = ySpan(w0, w1), U = yReach(s, yK.x, a, b), V = yReach(s, yK.y, c, d); float cover = yIn(yP.x, U.x, U.y, yPxU) * yIn(yP.y, V.x, V.y, yPxV); if (cover <= 0.) return;
-  vec2 q = yP + yK * s.x; bool lid = q.y > d; yPut(cover, col, lid ? vec3(0, 1, 0) : q.x < a ? vec3(-1, 0, 0) : q.x > b ? vec3(1, 0, 0) : vec3(0, 0, yFacing));
-}
 /** Where the boards of the two pictures lie, so that each board here shows one whole board there. */
 const float yUp[8] = float[8](.295, .404, .508, .61, .719, .829, .942, .06);
-vec2 yBump = vec2(0);
-/** the colour of a board: along its grain, across from its middle; upright or lying */
-vec3 yWood(vec3 c, float along, float across, float id, float age, bool upright) {
-  float h = yHash(vec2(id, vC.a * 57.)), q = floor(h * 87.99); vec3 t; vec2 px = vec2(yPxU, yPxV) * .7, m = upright ? vec2((yUp[int(mod(q, 8.))] + across * .72) * 1.25, along + q * .37) : vec2(along + q * .37, (.13 + .0914 * mod(q, 11.)) * 1.1 + across * .9);
-  vec4 s = surfGrad(upright ? SURF_BOARD : SURF_CEDAR, m, vec2(px.x, 0.), vec2(0., px.y), t); yBump = s.yz; c *= t * (.88 + .24 * h); return mix(c, vec3(dot(c, vec3(.33))) * vec3(1.02, 1., .95), age * (.35 + .4 * h));   // silver with the years
-}
-/** woven or crossed strips: both diagonals */
-float yCross(vec2 q, float wide, float p, float f) { return 1. - (1. - yBars(q.x + q.y, 0., wide, p, f)) * (1. - yBars(q.x - q.y, 0., wide, p, f)); }
 bool wood0(int kind) { return kind <= 2 || kind == 6; }
+/** What is in the way of a line of sight: boards or bars on the +w side; level rails and posts behind them. How much of the pixel each covers is worked out for all alike, then the nearer laid over the farther.
+ *  Direct3D's compiler writes every call out again and takes more than twice as long for twice the code: so boards and slats are one piece of code with the axes swapped, four rails and four uprights are done at once, and the photo is read in one place, for what shows most here. */
 void yFence() {
   float L = vF.x, H = vF.y; int kind = int(vF.z + .5); bool gate = vF.w > .5; vec3 e = vL - vEyeL; float dist = length(e), px = dist * uYardPx; yFacing = e.z > 0. ? -1. : 1.;
   yK = e.xy / max(abs(e.z), dist * .035); yP = vL.xy - yK * abs(vL.z - yT * yFacing);
   yPxU = clamp(abs(dFdx(vL.x)) + abs(dFdy(vL.x)), px, px * 14.); yPxV = clamp(abs(dFdx(vL.y)) + abs(dFdy(vL.y)), px, px * 14.);
+  vec3 base = vC.rgb, face = vec3(0, 0, yFacing);
   if (px > .075) {                                                      // a picket is smaller than a pixel: what the bars below come to on average
-    float H1 = H + .03, c = kind == 0 ? .97 : kind == 1 ? .93 : kind == 2 ? .86 : kind == 3 ? .7 : kind == 4 ? .24 : kind == 5 ? .16 : .3;
-    yPut((1. - pow(1. - c, clamp(length(e) / max(abs(e.z), .05), 1., 4.))) * yIn(yP.x, 0., L, yPxU) * yIn(yP.y, .03, H1, yPxV), vC.rgb * (wood0(kind) ? .84 : .95), vec3(0, .15, yFacing)); return;
-  }
-  vec3 base = vC.rgb, face = vec3(0, 0, yFacing); float seed = vC.a, age = fract(seed * 7.31), lift = gate ? .07 : .04, a0 = gate ? .012 : 0., a1 = gate ? L - .012 : L; bool wood = kind <= 3 || kind == 6;
-  // boards on the +w side, rails and posts behind them: whichever is nearer the eye comes first
-  for (int pass = 0; pass < 2; pass++) {
-    if ((pass == 0) == (yFacing > 0.)) {
-      if (kind == 6) continue;
-      if (kind == 5) { vec2 q = yP + yK * yDeep(0.); yPut(yCross(q, .0064, .07, (yPxU + yPxV) * .7) * yIn(q.x, 0., L, yPxU) * yIn(q.y, .03, H, yPxV), base * .9, normalize(vec3(0, .5, yFacing))); continue; }
-      float p = kind < 2 ? .142 : kind == 2 ? .105 : kind == 3 ? .115 : .11, wide = kind == 2 ? .09 : kind == 3 ? .072 : .016, top = kind == 1 ? H - .38 : H; if (kind != 2) p = (a1 - a0) / max(1., floor((a1 - a0) / p + .5)); if (kind < 2) wide = p - .0035;
-      vec2 s = kind == 4 ? ySpan(-.008, .008) : ySpan(0., .02), q = yP + yK * s.x;
-      if (kind == 2) {                                                 // level slats
-        vec2 V = yReach(s, yK.y, lift, lift + wide), U = yReach(s, yK.x, a0, a1); float id = floor((q.y - lift) / p), f = q.y - lift - id * p; bool edge = f > wide;
-        yPut(yBars(yP.y, V.x, V.y, p, yPxV) * yIn(yP.x, U.x, U.y, yPxU) * yIn(yP.y, V.x, lift + floor((H - lift) / p) * p - .015, yPxV), yWood(base, q.x, f - wide * .5, id + floor(seed * 70.), age * .8, false) * (edge ? .7 : 1.), edge ? vec3(0, yK.y < 0. ? 1. : -1., 0) : face);
-      } else {
-        float id = floor((q.x - a0) / p), f = q.x - a0 - id * p, mid = (p - wide) * .5, x = abs(f - p * .5), tip = 0.; bool edge = f < mid || f > mid + wide;
-        if (kind == 3) { tip = seed < .55 ? max(0., x - .004) * 1.15 : seed < .8 ? x * x * 14. : 0.; if (gate) top += .05; } else if (kind == 0) { if (seed > .82) tip = max(0., x - .045); else if (seed < .5) top -= .012 * yHash(vec2(id, 3.)); }
-        vec2 U = yReach(s, yK.x, a0 + mid, a0 + mid + wide), V = yReach(s, yK.y, kind == 4 ? .1 : lift, top - tip); vec3 n = q.y > top - tip && yK.y < 0. ? vec3(0, 1, 0) : edge ? vec3(yK.x > 0. ? -1. : 1., 0, 0) : face, c = base;
-        if (kind != 4) {
-          c = yWood(base, q.y, f - p * .5, id + floor(seed * 90.), kind == 3 ? age * .25 : age, true); if (kind == 3) { c = mix(base, c, .35 + .3 * age); yBump *= .4; }   // paint hides most of the grain
-          c *= mix(.62, 1., smoothstep(-.05, .35, q.y + .08 * yNoise(vec2(q.x * 9., 1.)))); if (!edge) n.xy -= yBump * vec2(.6, .6);   // splashed with earth at the foot
-        }
-        if (kind < 2) { float r = min(f - mid, mid + wide - f); c *= 1. - .6 * (1. - smoothstep(0., .004 + yPxU, r)) * min(1., .012 / (yPxU + .004)); if (!edge) n.x += sign(f - p * .5) * .3 * (1. - smoothstep(0., .008, r)); }   // eased edges, dark joints
-        yPut(yBars(yP.x, U.x, U.y, p, yPxU) * yIn(yP.y, V.x, V.y, yPxV) * yIn(yP.x, a0 - .05 * abs(yK.x), a1 + .05 * abs(yK.x), yPxU), c, n);
-      }
-      if (kind == 1) { vec2 g = yP + yK * yDeep(.008); float f = (yPxU + yPxV) * .7; yPut(yCross(g, .045, .118, f) * yIn(g.x, 0., L, yPxU) * yIn(g.y, H - .38, H, yPxV), yWood(base, g.x, 0., 5., age, false) * (yBars(g.x + g.y, 0., .045, .118, f) > .5 ? 1. : .78), face); }
-    } else {
-      vec3 c = wood ? yWood(base * .95, vL.x, 0., 41., age, false) : base, pc = wood ? yWood(base * .95, vL.y, 0., 43., age, true) : base; if (kind == 3) { c = mix(base, c, .5); pc = mix(base, pc, .5); } float r = kind == 4 ? .02 : .044, w0 = kind == 4 ? -.02 : -.042, w1 = kind == 4 ? .02 : 0.;
-      // half a post at either end; the next panel has the other half
-      float ph = H + (kind == 0 ? .02 : kind == 1 ? .05 : kind == 2 ? -.02 : kind == 3 ? 0. : kind == 4 ? .06 : kind == 5 ? .04 : .08), pr = kind == 4 || kind == 5 ? .026 : .046; vec2 pw = kind == 4 || kind == 5 ? vec2(-.026, .026) : kind == 6 ? vec2(-.05, .05) : vec2(-.063, kind == 1 ? .03 : -.002);
-      yBox(-pr, pr, -.2, ph, pw.x, pw.y, pc); yBox(L - pr, L + pr, -.2, ph, pw.x, pw.y, pc);
-      if (kind == 1) { yBox(0., L, H - .4, H - .355, -.03, .03, c); yBox(0., L, H - .02, H + .025, -.035, .035, c); }
-      if (kind == 5) { yBox(0., L, H - .02, H + .02, -.02, .02, c); if (gate) yBox(0., L, .04, .08, -.02, .02, c); }
-      else if (kind == 6) { float n = H > 1.02 ? 2. : 1.; for (float i = 0.; i <= n; i++) { float y = H - .1 - i * (H - .28) / n; yBox(0., L, y - .06, y + .06, -.02, .025, yWood(base, vL.x, vL.y - y, i + 11., age, false)); } }
-      else if (kind != 2) { float y = kind == 1 ? H - .55 : H - (kind == 4 ? .11 : .24); yBox(a0, a1, .2 - r, .2 + r, w0, w1, c); yBox(a0, a1, y - r, y + r, w0, w1, c); if (kind == 4) yBox(a0, a1, H - .02, H + .015, w0, w1, c); if (kind == 0 && H > 1.5) yBox(a0, a1, H * .55 - r, H * .55 + r, w0, w1, c); }
-      if (gate && kind != 5) { yBox(a0, a0 + .07, .06, H - .04, w0, w1, c); yBox(a1 - .07, a1, .06, H - .04, w0, w1, c); }
+    float c = kind == 0 ? .97 : kind == 1 ? .93 : kind == 2 ? .86 : kind == 3 ? .7 : kind == 4 ? .24 : kind == 5 ? .16 : .3;
+    yA = (1. - pow(1. - c, clamp(dist / max(abs(e.z), .05), 1., 4.))) * yIn(yP.x, 0., L, yPxU) * yIn(yP.y, .03, H + .03, yPxV); yCol = base * (wood0(kind) ? .84 : .95) * yA; yN = vec3(0, .15, yFacing) * yA;
+  } else {
+    float seed = vC.a, age = fract(seed * 7.31) * (kind == 2 ? .8 : kind == 3 ? .25 : 1.), lift = gate ? .07 : .04, a0 = gate ? .012 : 0., a1 = gate ? L - .012 : L, top = kind == 1 ? H - .38 : H, both = (yPxU + yPxV) * .7;
+    // boards. x: across them, y: along
+    bool level = kind == 2, weave; vec2 s = kind == 4 ? ySpan(-.008, .008) : ySpan(0., .02), K = level ? yK.yx : yK, P = level ? yP.yx : yP, F = level ? vec2(yPxV, yPxU) : vec2(yPxU, yPxV), q = P + K * s.x, along, U, V; float B = 0., shade = 1., id = 5.; vec3 n = face;
+    weave = kind == 5 || kind == 1 && q.y > top; along = vec2(q.x, 0.);
+    if (weave) {                                                        // chain link, or a lattice on top
+      vec4 w = kind == 5 ? vec4(.0064, .07, .03, H) : vec4(.045, .118, top, H); q = yP + yK * yDeep(kind == 5 ? 0. : .008); float one = yBars(q.x + q.y, 0., w.x, w.y, both), two = yBars(q.x - q.y, 0., w.x, w.y, both);
+      B = (1. - (1. - one) * (1. - two)) * yIn(q.x, 0., L, yPxU) * yIn(q.y, w.z, w.w, yPxV); shade = kind == 5 ? .9 : one > .5 ? 1. : .78; if (kind == 5) n = vec3(0, .447, yFacing * .894);
+    } else if (kind != 6) {
+      float p = kind < 2 ? .142 : level ? .105 : kind == 3 ? .115 : .11, wide = level ? .09 : kind == 3 ? .072 : .016, o = level ? lift : a0; if (!level) p = (a1 - a0) / max(1., floor((a1 - a0) / p + .5)); if (kind < 2) wide = p - .0035;
+      float mid = level ? 0. : (p - wide) * .5; id = floor((q.x - o) / p); float f = q.x - o - id * p, x = f - mid - wide * .5, r = wide * .5 - abs(x), tip = 0.; bool edge = r < 0.;
+      if (kind == 3) { tip = seed < .55 ? max(0., abs(x) - .004) * 1.15 : seed < .8 ? x * x * 14. : 0.; if (gate) top += .05; } else if (kind == 0) { if (seed > .82) tip = max(0., abs(x) - .045); else if (seed < .5) top -= .012 * yHash(vec2(id, 3.)); }
+      U = yReach(s, K.x, o + mid, o + mid + wide); V = yReach(s, K.y, level ? a0 : kind == 4 ? .1 : lift, level ? a1 : top - tip); vec2 ends = level ? vec2(U.x, lift + floor((H - lift) / p) * p - .015) : vec2(a0, a1) + vec2(-.05, .05) * abs(K.x);
+      B = yBars(P.x, U.x, U.y, p, F.x) * yIn(P.y, V.x, V.y, F.y) * yIn(P.x, ends.x, ends.y, F.x);
+      if (!level && q.y > top - tip && K.y < 0.) n = vec3(0, 1, 0); else if (edge) { float to = K.x > 0. ? -1. : 1.; n = level ? vec3(0., to, 0.) : vec3(to, 0., 0.); if (level) shade = .7; }
+      if (!level && kind != 4) shade = mix(.62, 1., smoothstep(-.05, .35, q.y + .08 * yNoise(vec2(q.x * 9., 1.))));                                                                               // splashed with earth at the foot
+      if (kind < 2) { shade *= 1. - .6 * (1. - smoothstep(0., .004 + yPxU, r)) * min(1., .012 / (yPxU + .004)); if (!edge) n.x += sign(x) * .3 * (1. - smoothstep(0., .008, r)); }   // eased edges, dark joints
+      along = vec2(q.y, x); id += floor(seed * 90.);
     }
+    // rails; half a post at either end (the next panel has the other half) and the uprights of a gate
+    bool iron = kind == 4 || kind == 5; vec4 mids = vec4(0., L, gate && kind != 5 ? vec2(a0 + .035, a1 - .035) : vec2(-9.)); float ph = H + (kind == 0 ? .02 : kind == 1 ? .05 : kind == 2 ? -.02 : kind == 3 ? 0. : kind == 4 ? .06 : kind == 5 ? .04 : .08), pr = iron ? .026 : .046;
+    vec2 sr = iron ? ySpan(-.02, .02) : kind == 6 ? ySpan(-.02, .025) : ySpan(-.042, kind == 1 ? .03 : 0.), sp = iron ? ySpan(-.026, .026) : kind == 6 ? ySpan(-.05, .05) : ySpan(-.063, kind == 1 ? .03 : -.002), X = yReach(sr, yK.x, a0, a1), Y = yReach(sp, yK.x, 0., 0.), Z = yReach(sp, yK.y, 0., 0.), at = yP + yK * sr.x, on = yP + yK * sp.x;
+    V = yReach(sr, yK.y, 0., 0.); vec4 rails = yIn(vec4(yP.y), vRail - vThick + V.x, vRail + vThick + V.y, yPxV) * yIn(yP.x, X.x, X.y, yPxU), half_ = vec4(pr, pr, .035, .035);
+    vec4 posts = yIn(vec4(yP.x), mids - half_ + Y.x, mids + half_ + Y.y, yPxU) * yIn(vec4(yP.y), vec4(-.2, -.2, .06, .06) + Z.x, vec4(ph, ph, H - .04, H - .04) + Z.y, yPxV);
+    float R = min(dot(rails, vec4(1)), 1.), Q = min(dot(posts, vec4(1)), 1.), off = dot(posts, yP.x + yK.x * sp.x - mids) / max(Q, 1e-4), lid = dot(rails, step(vRail + vThick, at.yyyy)) / max(R, 1e-4);
+    R *= 1. - Q; if (yFacing > 0.) { Q *= 1. - B; R *= 1. - B; } else B *= 1. - Q - R;
+    yA = min(B + R + Q, 1.); yCol = base * (B * shade + (R + Q) * (kind == 6 ? 1. : .95)); vec2 bump = vec2(0);
+    if (kind < 4 || kind == 6) {                                        // the grain of what shows most here, silver with the years
+      bool upright = !level && !weave; if (Q > max(B, R)) { along = vec2(vL.y, off); id = 43.; upright = true; } else if (R > B) { along = vec2(vL.x, dot(rails, vL.y - vRail) / max(dot(rails, vec4(1)), 1e-4)); id = 11. + floor(dot(rails, vec4(0, 1, 2, 3)) + .5); upright = false; } else if (upright && n.z != 0.) bump = vec2(.6);
+      float h = yHash(vec2(id, seed * 57.)), k = floor(h * 87.99); vec3 t; vec2 f = vec2(yPxU, yPxV) * .7, m = upright ? vec2((yUp[int(mod(k, 8.))] + along.y * .72) * 1.25, along.x + k * .37) : vec2(along.x + k * .37, (.13 + .0914 * mod(k, 11.)) * 1.1 + along.y * .9);
+      vec4 g = surfGrad(upright ? SURF_BOARD : SURF_CEDAR, m, vec2(f.x, 0.), vec2(0., f.y), t); vec3 c = yCol * t * (.88 + .24 * h); c = mix(c, vec3(dot(c, vec3(.33))) * vec3(1.02, 1., .95), age * (.35 + .4 * h)); yCol = kind == 3 ? mix(yCol, c, .35 + .3 * age) : c;   // paint hides most of the grain
+      n.xy -= g.yz * bump * (kind == 3 ? .4 : 1.);
+    }
+    yN = n * B + mix(face, vec3(0, 1, 0), lid) * R + (on.y > ph ? vec3(0, 1, 0) : abs(off) > pr ? vec3(sign(off), 0., 0.) : face) * Q;
   }
   if (gate) { float y = min(H * .72, 1.05), c = yIn(yP.x, L - .15, L - .07, yPxU) * yIn(yP.y, y - .05, y + .05, yPxV); yCol = mix(yCol, vec3(.02) * yA, c); }
 }
@@ -154,40 +152,37 @@ void yard(out vec3 P, out vec3 N) {
   if (abs(n.y) > .5) n = normalize(vec3(n.x - a3.x * n.y, n.y, n.z - a1.w / max(a1.z, .01) * n.y)); N = normalize(vec3(c * n.x + k * n.z, n.y, -k * n.x + c * n.z)); if (s <= 0.) P = vec3(0);
 }
 `
-const BLOCK_F = HASH + /* glsl */`
+const BLOCK_F = PIXEL + /* glsl */`
 varying vec3 vP, vNl; flat varying vec3 vS; flat varying vec4 vC; flat varying float vLies;
 float yRough = .9, yMetal = 0.; vec2 ySlope = vec2(0);
-/** irregular flat stones: distance to the joint, and which stone */
-vec2 yCells(vec2 p) {
-  vec2 i = floor(p), f = fract(p); float d1 = 9., d2 = 9., id = 0.;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 g = vec2(x, y), o = g + .5 + .38 * sin(6.283 * vec2(yHash(i + g), yHash(i + g + 31.))) - f; float d = max(abs(o.x), abs(o.y)) * .6 + length(o) * .4; if (d < d1) { d2 = d1; d1 = d; id = yHash(i + g + 7.); } else d2 = min(d2, d); }
-  return vec2(d2 - d1, id);
-}
+/** What each surface is made of: photo (+ .5: in two copies turned against each other), its scale, how much of its slopes, 1 = its roughness too; then blots a metre and how strong, roughness, metal. Uniforms: Direct3D's compiler writes a constant array out for every pixel */
+uniform vec4 uMade[32];
 vec3 yBlock() {
   int mat = int(vC.w); float seed = fract(vC.w); vec3 c = vC.rgb, n = abs(vNl); bool top = n.y > .5, lies = vLies > .5;
-  vec2 m = top ? vP.xz : n.x > n.z ? vec2(vP.z, vP.y) : vec2(vP.x, vP.y), w = top ? vDay.xz : m + seed * 9.; float px = max(length(fwidth(m)) * .7, 1e-4), near = 1. - smoothstep(.012, .05, px);
-  vec2 dx = dFdx(w), dy = dFdy(w); vec3 k; vec4 t;
-  if (mat == 0 || mat == 1 || mat == 6 || mat == 15) {                 // concrete, exposed aggregate, asphalt, cast stone
-    t = surfFree(mat == 1 ? SURF_GRAVEL : mat == 6 ? SURF_ASPHALT_OLD : lies ? SURF_SIDEWALK : SURF_CONCRETE, w * (mat == 1 ? 1.8 : 1.), dx * (mat == 1 ? 1.8 : 1.), dy * (mat == 1 ? 1.8 : 1.), k); c *= mat == 1 ? mix(vec3(1), k, .75) : k; ySlope = t.yz * (mat == 1 ? .5 : .8); yRough = t.w; if (lies) c *= mix(1.04, .76, smoothstep(.5, .95, wear(w).x));
-    if (lies && mat != 6) {                                            // joints, and the smooth rim the trowel leaves
-      float gap = mat == 1 ? 1.8 : 1.25, d = .5 * gap - abs(fract((vP.z + seed * 3.) / gap) - .5) * gap; c *= 1. - .5 * (1. - smoothstep(.004, .008 + px, d)) * min(1., .012 / px);
-      if (mat == 0) c *= 1. + .07 * (1. - smoothstep(.05, .06, min(vS.x * .5 - abs(vP.x), d))) * near;
-    }
-  } else if (mat == 3 && !top) { t = surfGrad(SURF_BRICK, w, dx, dy, k); c *= k;
-  } else if (mat == 2 || mat == 3) {                                   // pavers, brick, in a running bond
-    vec2 z = mat == 3 ? vec2(.215, .072) : top ? vec2(.3, .2) : vec2(.3, .15), q = m / z; q.x += .5 * mod(floor(q.y), 2.); vec2 id = floor(q), f = (fract(q) - .5) * z, h = z * .5 - abs(f); float d = min(h.x, h.y), joint = (1. - smoothstep(.003, .006 + px, d)) * min(1., .01 / px); t = surfGrad(SURF_CONCRETE, w * 1.7, dx * 1.7, dy * 1.7, k);
-    c *= mix(1., .72 + .56 * yHash(id + seed * 77.), 1. - smoothstep(.1, .3, px)) * k * mix(1., .85 + .3 * yNoise(w * 60.), near) * mix(1.05, .8, smoothstep(.5, .95, wear(w).x)); c = mix(c, vec3(.16, .15, .13), joint * .85); ySlope = sign(f) * step(h.xy, h.yx) * (1. - smoothstep(.002, .012, d)) * .7 * near;
-  } else if (mat == 12) { t = surfGrad(SURF_RUBBLE, w * 1.25, dx * 1.25, dy * 1.25, k); c *= k; yRough = t.w;
-  } else if (mat == 4) {                                               // flagstone
-    vec2 v = yCells(m * 2.1); float joint = (1. - smoothstep(.04, .09 + px * 2., v.x)) * min(1., .12 / (px * 2. + .02)); t = surfGrad(SURF_GRANITE, w + v.y * 9., dx, dy, k);
-    c *= mix(1., .7 + .6 * v.y, 1. - smoothstep(.15, .4, px)) * mix(vec3(1.08, .98, .86), vec3(.9, 1., 1.08), fract(v.y * 9.)) * k; c = mix(c, vec3(.07, .075, .045), joint * .8); ySlope = t.yz * near;
-  } else if (mat == 5 || mat == 7 || mat == 8) {                       // gravel, soil, bark mulch
-    t = surfFree(mat == 5 ? SURF_GRAVEL : mat == 7 ? SURF_SOIL : SURF_MULCH, w, dx, dy, k); c *= k; ySlope = t.yz; yRough = t.w; if (mat != 5) c *= .8 + .4 * yNoise(w * 5.);
-  } else if (mat == 9) {                                               // planks along the longest side
-    bool big = min(vS.x, vS.z) > .5, turn = !top && vS.y > max(vS.x, vS.z) * .6 || top && vS.z > vS.x; vec2 q = (turn && !big ? m.yx : m) + seed * 7., ex = dFdx(q), ey = dFdy(q); t = surfGrad(big && !top ? SURF_BOARD : big ? SURF_CEDAR : SURF_OAK, q, ex, ey, k); c *= k; yRough = t.w;
-  } else if (mat == 10) { yRough = .42; yMetal = .3; c *= .92 + .16 * yNoise(w * 14.);
-  } else if (mat == 11) { yRough = .5; c *= .9 + .2 * yNoise(m * 6. + seed * 30.); if (!top) c = mix(c, vec3(.12, .105, .085), .4 * (1. - smoothstep(0., .5, vP.y)) * yNoise(m * vec2(9., 4.)));
-  } else if (mat == 13) { yRough = .85; c *= .85 + .3 * yNoise(w * 9.); c = mix(c, vec3(.5, .47, .42), .35 * smoothstep(.45, .8, yNoise(m * vec2(7., 14.) + seed * 20.))); if (vP.y > vS.y * .84) c *= 1.12;
+  vec2 m = top ? vP.xz : n.x > n.z ? vP.zy : vP.xy, w = top ? vDay.xz : m + seed * 9., mx = dFdx(m), my = dFdy(m), dx = dFdx(w), dy = dFdy(w), q = w; float px = max(length(abs(mx) + abs(my)) * .7, 1e-4), near = 1. - smoothstep(.012, .05, px);
+  // first what differs: which photo and where on it. Then it is read, in one place
+  int row = mat == 3 && top ? 2 : mat; bool slab = mat < 2 || mat == 6 || mat == 15; vec4 look = uMade[2 * row], more = uMade[2 * row + 1]; int photo = int(look.x); vec2 cell = vec2(9.); float far = 9.; yRough = more.z; yMetal = more.w;
+  if (lies && (mat == 0 || mat == 15)) photo = SURF_SIDEWALK;
+  if (mat == 9) {                                                      // planks along the longest side
+    bool big = min(vS.x, vS.z) > .5, turn = !big && (!top && vS.y > max(vS.x, vS.z) * .6 || top && vS.z > vS.x); q = (turn ? m.yx : m) + seed * 7.; dx = turn ? mx.yx : mx; dy = turn ? my.yx : my; photo = big && !top ? SURF_BOARD : big ? SURF_CEDAR : SURF_OAK;
+  }
+  // flagstone, irregular flat stones: x distance to the joint, y which stone. How often the loop runs is only known at run time, or it would be written out nine times
+  vec2 i = floor(m * 2.1), f = m * 2.1 - i; for (int j = 0; j < (mat == 4 ? 9 : 0); j++) { vec2 g = vec2(j % 3, j / 3) - 1., o = g + .5 + .38 * sin(6.283 * vec2(yHash(i + g), yHash(i + g + 31.))) - f; float d = max(abs(o.x), abs(o.y)) * .6 + length(o) * .4; if (d < cell.x) { far = cell.x; cell = vec2(d, yHash(i + g + 7.)); } else far = min(far, d); }
+  if (mat == 4) q += cell.y * 9.;
+  float z = look.y; vec3 k = vec3(1); vec4 t = vec4(0); if (look.x >= 0.) t = surfFree(photo, q * z, dx * z, dy * z, fract(look.x) > .25 ? surfTurned(q * z) : 0., k);
+  c *= mix(vec3(1), k, mat == 1 ? .75 : 1.); ySlope = t.yz * look.z; if (look.w > 0.) yRough = t.w;
+  c *= 1. + more.y * (yNoise(w * more.x) - .5) * (row == 2 ? near : 1.); if (row == 2 || lies && slab) c *= mix(1.04, .77, smoothstep(.5, .95, wear(w, dx, dy).x));
+  if (lies && slab && mat != 6) {                                      // joints, and the smooth rim the trowel leaves
+    float gap = mat == 1 ? 1.8 : 1.25, d = .5 * gap - abs(fract((vP.z + seed * 3.) / gap) - .5) * gap; c *= 1. - .5 * (1. - smoothstep(.004, .008 + px, d)) * min(1., .012 / px);
+    if (mat == 0) c *= 1. + .07 * (1. - smoothstep(.05, .06, min(vS.x * .5 - abs(vP.x), d))) * near;
+  } else if (row == 2) {                                               // pavers, brick, in a running bond
+    vec2 b = mat == 3 ? vec2(.215, .072) : top ? vec2(.3, .2) : vec2(.3, .15), p = m / b; p.x += .5 * mod(floor(p.y), 2.); vec2 id = floor(p), f = (fract(p) - .5) * b, h = b * .5 - abs(f); float d = min(h.x, h.y), joint = (1. - smoothstep(.003, .006 + px, d)) * min(1., .01 / px);
+    c *= mix(1., .72 + .56 * yHash(id + seed * 77.), 1. - smoothstep(.1, .3, px)); c = mix(c, vec3(.16, .15, .13), joint * .85); ySlope = sign(f) * step(h.xy, h.yx) * (1. - smoothstep(.002, .012, d)) * .7 * near;
+  } else if (mat == 4) {
+    float joint = (1. - smoothstep(.04, .09 + px * 2., far - cell.x)) * min(1., .12 / (px * 2. + .02)); c *= mix(1., .7 + .6 * cell.y, 1. - smoothstep(.15, .4, px)) * mix(vec3(1.08, .98, .86), vec3(.9, 1., 1.08), fract(cell.y * 9.)); c = mix(c, vec3(.07, .075, .045), joint * .8); ySlope *= near;
+  } else if (mat == 11 || mat == 13) {                                 // pots: earth at the foot; lime and moss in blots
+    float blot = yNoise(m * (mat == 11 ? vec2(9., 4.) : vec2(7., 14.)) + seed * 20.);
+    if (mat == 11) { if (!top) c = mix(c, vec3(.12, .105, .085), .4 * (1. - smoothstep(0., .5, vP.y)) * blot); } else { c = mix(c, vec3(.5, .47, .42), .35 * smoothstep(.45, .8, blot)); if (vP.y > vS.y * .84) c *= 1.12; }
   } else if (mat == 14) { vec2 q = vP.xz / vec2(.3, .14); q.x += .5 * mod(floor(q.y), 2.); c *= (.75 + .5 * yHash(floor(q))) * mix(1., .55 + .45 * smoothstep(0., .25, fract(q.y)), near); }
   if (!top) c *= lies ? .72 : mix(.72, 1., smoothstep(0., .25, vP.y)); // dirt at the foot
   return c;
@@ -235,7 +230,7 @@ void yard(out vec3 P, out vec3 N) {
   yGreen(int(bush ? kind - 8. : kind + 32.), a2.y, vYoung, vOld); vLeafy = kind < .5 || kind == 8. || kind == 9. ? 0. : kind == 1. || kind == 21. || kind == 19. ? 2. : 1.; if (s <= 0.) P = vec3(0);
 }
 `
-const LUMP_F = HASH + /* glsl */`
+const LUMP_F = PIXEL + /* glsl */`
 uniform highp sampler2DArray uWall;
 varying vec3 vNl; flat varying vec3 vYoung, vOld; flat varying float vLeafy; varying float vUp;
 vec3 yTilt = vec3(0);
@@ -310,6 +305,13 @@ void yAround(const in vec3 e, const in vec3 p, const in vec3 n, const in vec3 v,
 #define RE_Direct yDirect
 #define RE_IndirectDiffuse yAround
 `
+const photo = (k: keyof typeof SURFACES, turned = false) => Object.keys(SURFACES).indexOf(k) + (turned ? .5 : 0), NONE = [-1, 1, 0, 0]
+/** the surfaces 0 to 15 of pack.py, see uMade: concrete, exposed aggregate, pavers, brick, flagstone, gravel, asphalt, soil, bark mulch, planks, metal, glazed, rubble, terracotta, shingles, cast stone */
+const MADE = { value: new Float32Array([
+  [photo('concrete', true), 1, .8, 1], [0, 0, .9, 0], [photo('gravel', true), 1.8, .5, 1], [0, 0, .9, 0], [photo('concrete'), 1.7, 0, 0], [60, .3, .9, 0], [photo('brick'), 1, 0, 0], [0, 0, .9, 0], [photo('granite'), 1, 1, 0], [0, 0, .9, 0], [photo('gravel', true), 1, 1, 1], [0, 0, .9, 0],
+  [photo('asphalt_old', true), 1, .8, 1], [0, 0, .9, 0], [photo('soil', true), 1, 1, 1], [5, .4, .9, 0], [photo('mulch', true), 1, 1, 1], [5, .4, .9, 0], [photo('oak'), 1, 0, 1], [0, 0, .9, 0], NONE, [14, .16, .42, .3], NONE, [6, .2, .5, 0],
+  [photo('rubble'), 1.25, 0, 1], [0, 0, .9, 0], NONE, [9, .3, .85, 0], NONE, [0, 0, .9, 0], [photo('concrete', true), 1, .8, 1], [0, 0, .9, 0],
+].flat()) }
 export type Shared = Record<'uSpray' | 'uWall' | 'uYardPx' | 'uYardEye' | 'uYardAir', IUniform>
 const V: Record<Part, string> = { panel: PANEL_V, block: BLOCK_V, round: BLOCK_V, lump: LUMP_V, leaf: LEAF_V }, F: Record<Part, string> = { panel: PANEL_F, block: BLOCK_F, round: BLOCK_F, lump: LUMP_F, leaf: LEAF_F }
 const vertex = (s: { vertexShader: string }, part: Part) => { s.vertexShader = V[part] + s.vertexShader.replace('#include <shadowmap_vertex>', part === 'leaf' ? '#ifdef USE_SHADOWMAP\nworldPosition.xyz += yardN * .2;\n#endif\n#include <shadowmap_vertex>' : '#include <shadowmap_vertex>') /* or cards lie in the shadow of the hedge they sit on */.replace('void main() {', 'void main() {\n vec3 yardP, yardN; yard(yardP, yardN);').replace('#include <beginnormal_vertex>', 'vec3 objectNormal = yardN;').replace('#include <begin_vertex>', 'vec3 transformed = yardP;') }
@@ -323,14 +325,14 @@ const NORMAL: Partial<Record<Part, string>> = { panel: 'yN.z += 1e-3; ' + bent('
 export function material(part: Part, u: Shared): Material {
   const m = new MeshStandardMaterial({ roughness: 1, side: part === 'leaf' ? DoubleSide : FrontSide, alphaToCoverage: part === 'panel' || part === 'leaf' })
   m.onBeforeCompile = s => {
-    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime }); vertex(s, part)
+    Object.assign(s.uniforms, u, { uDayTime: day.u.uDayTime, uMade: MADE, uStreet: streetUniforms.uStreet }); vertex(s, part)
     s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_pars_fragment>', '#include <clipping_planes_pars_fragment>\n' + F[part]).replace('#include <color_fragment>', COLOUR[part])
     if (NORMAL[part]) s.fragmentShader = s.fragmentShader.replace('#include <normal_fragment_begin>', NORMAL[part]!)
     else s.fragmentShader = s.fragmentShader.replace('#include <roughnessmap_fragment>', 'float roughnessFactor = yRough;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = yMetal;').replace('#include <normal_fragment_maps>', 'if (vNl.y > .5) normal = normalize(normal - mat3(viewMatrix) * vec3(ySlope.x, 0., ySlope.y));')
     if (part === 'leaf' || part === 'lump') s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_end>', THROUGH)
     if (part === 'leaf' || part === 'lump' || part === 'panel') s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', MATT)
   }
-  m.customProgramCacheKey = () => 'yards ' + part
+  m.customProgramCacheKey = () => 'yards ' + (part === 'round' ? 'block' : part) // the same program
   return share(m)
 }
 /** For the shadow pass: solid things only, so no pickets, iron or chain link. */

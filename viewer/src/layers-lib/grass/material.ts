@@ -2,7 +2,7 @@
 import { BufferAttribute, DoubleSide, InstancedBufferGeometry, MeshStandardMaterial } from 'three'
 import { day, share } from '../../core/day'
 import { classUniforms } from '../ground/classes'
-import { KINDS } from '../ground/detail'
+import { GRID, KINDS, streetUniforms } from '../ground/detail'
 
 /** Tufts thin out past D0 metres (plants past P0) and the ones left widen; everything shrinks away by FAR. */
 export const D0 = 5, P0 = 18, FAR = 40
@@ -32,7 +32,7 @@ export function plantGeometry() {
 const GROWS: Record<string, number> = { yard: 2, grass: 2, boulevard: 2, lawn: 2, rough: 2, wood: 2, bed: 1, mulch: 1, dirt: 1 }
 const linear = (v: number) => (((v / 255 + .055) / 1.055) ** 2.4).toFixed(4)
 const PARS = /* glsl */`
-uniform mediump sampler2D uClass, uWeather; uniform vec2 uLeaf[4];
+uniform mediump sampler2D uClass, uWeather, uStreet; uniform vec2 uLeaf[4];
 const vec4 ground[${KINDS.length}] = vec4[${KINDS.length}](${KINDS.map(([k, r, g, b]) => `vec4(${linear(r)}, ${linear(g)}, ${linear(b)}, ${GROWS[k] ?? 0}.)`).join(', ')});
 /** colour of the ground at p, and what may grow there; c where its class is not loaded */
 vec4 groundAt(vec2 p, vec3 c) {
@@ -43,8 +43,8 @@ vec4 groundAt(vec2 p, vec3 c) {
 attribute vec4 aPos, aCol;          // x, y, z, thinning rank; ground colour (sRGB), level
 uniform float uDayTime, uRange;
 varying vec3 vBlade; varying vec4 vTint; // albedo; rgb unused, a = how much light can come through
-float gHash(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
-float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(gHash(i), gHash(i + vec2(1, 0)), f.x), mix(gHash(i + vec2(0, 1)), gHash(i + 1.), f.x), f.y) - .5; }
+/** the very noise of the ground shader (gNoise in ground/detail.ts), or the blades would have other patches than the lawn below them */
+float gNoise(vec2 p) { return textureLod(uStreet, p * ${1 / GRID}, 0.).g - .5; }
 vec4 rnd(vec2 p, float s) { return fract(sin(vec4(dot(p, vec2(12.9898, 78.233)), dot(p, vec2(39.346, 11.135)), dot(p, vec2(73.156, 52.235)), dot(p, vec2(27.17, 94.61))) + s * 17.31) * 43758.5453); }
 /** how much of its size a tuft has: shrinks to nothing as the thinning passes its rank and towards the end of the range */
 float grown(float d, float D, out float wider) {
@@ -56,7 +56,7 @@ vec2 wind(vec2 at, float ph) {
   float gust = .5 + gNoise(at * .12 - uDayTime * vec2(.35, .2));
   return vec2(1., .6) * gust * (.008 + .012 * sin(uDayTime * 2.3 + ph * 6.3 + at.x * .7));
 }
-/** the ground shader's own light and dark patches (gLawn in ground/detail.ts) */
+/** the ground shader's own light and dark patches (HOW_LAWN in ground/detail.ts) */
 vec3 patches(vec2 p) { float a = gNoise(p * .23), b = gNoise(p * 1.3); return (1. + .2 * b + .16 * a) * (1. + vec3(.28, .08, -.06) * (gNoise(p * .55) + .5 * a)); }
 `
 const TUFT = /* glsl */`
@@ -160,7 +160,7 @@ void leafSun(const in IncidentLight directLight, const in vec3 p, const in vec3 
 export function leafMaterial(plants: boolean) {
   const m = new MeshStandardMaterial({ roughness: 1, side: DoubleSide })
   m.onBeforeCompile = s => {
-    s.uniforms.uDayTime = day.u.uDayTime; s.uniforms.uRange = range; Object.assign(s.uniforms, classUniforms)
+    s.uniforms.uDayTime = day.u.uDayTime; s.uniforms.uRange = range; Object.assign(s.uniforms, classUniforms, { uStreet: streetUniforms.uStreet })
     s.vertexShader = PARS + (plants ? PLANT : TUFT) + s.vertexShader
       .replace('void main() {', 'void main() {\n vec3 leafP, leafN; leafVertex(leafP, leafN);')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = leafN;')

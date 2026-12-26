@@ -47,13 +47,13 @@ void main() {
 uniform highp sampler2D uRoofs, uCrowns; uniform float uWidth, uLift, uFrom; varying vec2 v;
 float height(highp sampler2D t, vec2 at) { float d = textureLod(t, at, 0.).r; return ${TOP}. + uLift - uFrom - ${DEPTH}. * ${reversed ? '(1. - d)' : 'd'}; }
 void main() {
-  float h = height(uRoofs, v), c = -200., kerb = 0., low = 0.;
+  float h = height(uRoofs, v), c = 0., kerb = 0., low = 0., edge = 0.;
   for (int i = 0; i < 8; i++) {
-    float a = float(i) * .785398; vec2 d = vec2(cos(a), sin(a)) / uWidth; c = max(c, height(uCrowns, v + d * .5));
-    for (float r = .32; r < 1.; r *= 2.) { float up = height(uRoofs, v + d * r) - h; kerb += step(.07, up) * step(up, .5); } // the gutter
+    float a = float(i) * .785398; vec2 d = vec2(cos(a), sin(a)) / uWidth; c += max(max(height(uCrowns, v + d * .3), height(uCrowns, v + d)), h - 1.) / 8.; // falls off softly at the edge of a crown
+    for (float r = .32; r < 1.; r *= 2.) { float up = height(uRoofs, v + d * r) - h; edge = min(edge, up + step(.5, r) * 99.); kerb += step(.07, up) * step(up, .5); } // the gutter; and roofs a texel smaller, so that the mixed step between two texels lies on the roof and not on the ground in front
     float up = height(uRoofs, v + d * 2.2) - h; low += abs(up) < .06 ? up : 0.;                                                                       // a dip
   }
-  gl_FragColor = vec4(h, c, clamp(min(kerb * .13, .6) + low * 5., -.5, 1.), 1.);
+  gl_FragColor = vec4(h + edge, c, clamp(min(kerb * .13, .6) + low * 5., -.5, 1.), 1.);
 }`,
   })
   const quad = new Mesh(new PlaneGeometry(2, 2), seek), stage = new Scene(), flat = ctx.camera.clone(); quad.frustumCulled = false; stage.add(quad)

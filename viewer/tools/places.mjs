@@ -1,10 +1,10 @@
 // One picture sheet of every "Go to" view, with console errors. usage: node viewer/tools/places.mjs OUT_DIR [hour] [only names matching this]   About 3 min for all.
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { readFileSync, mkdirSync } from 'node:fs'
 const [dir, hour = '15.2'] = process.argv.slice(2), src = readFileSync(new URL('../src/layers-lib/hud/destinations.ts', import.meta.url), 'utf8'); mkdirSync(dir, { recursive: true })
 const list = [...src.matchAll(/\[(['"])(.+?)\1, (\[.+?\]), (\[.+?\])\]/g)].map(m => [m[2], eval(m[3]), eval(m[4])]), errs = []
-const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), p = await b.newPage({ viewport: { width: 960, height: 540 } })
+const b = (await turn(), await launch()), p = await b.newPage({ viewport: { width: 960, height: 540 } })
 p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e))); await p.routeWebSocket(/./, () => {})
 await p.goto(`http://localhost:5199/?hour=${hour}`); await p.waitForFunction('window.van', null, { timeout: 20000 }); await p.addStyleTag({ content: '#ui { display: none }' })
 const idle = async () => { for (let n = 0, i = 0; i < 60 && n < 3; i++) { n = await p.evaluate('van.idle()') ? n + 1 : 0; await p.waitForTimeout(120) } }; await idle()

@@ -1,6 +1,6 @@
 import { BORN, FRESH, LOOK, MOVE, MORE, POSE, SEED, SLOTS, STEP, WHAT, WRAP } from '../state'
 import { busy, signal, type Rhythm } from '../../../core/pace'
-import { CAR, chance, FOLK, ROWS, Slots, type Part, type World } from './world'
+import { CAR, chance, FOLK, parts, ROWS, Slots, type Part, type World } from './world'
 import { Around, onLane, unbarred, meets, CROSSING, FIELDS, P, PATH, PIER, BEACH, SEAWALL, SQUARE, SIDEWALK, STAIRS, TRAIL, Ways, sharp, sortOf } from './walkers-net'
 import { begin, Crowd, other, OUT, SIDE, solve, wall } from './walkers-steer'
 import { act, body, CHILD, GEARS, HOUND, party, pastime, SKY, type Party } from './walkers-who'
@@ -13,7 +13,7 @@ import { act, body, CHILD, GEARS, HOUND, party, pastime, SKY, type Party } from 
  *  Everyone belongs to a party (most of one). Its first member, the lead, plans the way a few stretches ahead along the shortest path to one of some two dozen places people are going to (Around.far); the others follow the same list
  *  beside him. Having walked long enough, a party goes in at a door on its way, sits down, or waits for a bus: seen from outside, that was where it was going all along.
  *
- *  Rain and snow (Now): fewer people (`dryer`), benches and parks empty (`share`), umbrellas come out one after another (`brollies`), some wait at a shop front (`halt`). Vehicles on or before crossings (`w.cars`): nobody steps out before one that can't stop (`bold`), and one walks round those that stand (`round`). */
+ *  Rain and snow (Now): fewer people (`dryer`), benches and parks empty (`share`), umbrellas come out one after another (`brollies`), some wait at a shop front (`halt`). Vehicles on or before crossings (`w.cars`): nobody steps out before one that can't stop or while one stands right across (`bold`), one walks round those that stand from a few steps before the crossing until a few after it (`round`), who waits at the kerb steps back from their sides (`flank`), and nobody stays on a crossing without getting on (`getOn`): every wait of a person ends by the clock, never by something that somebody else must do first, or the two wait for each other for ever. */
 const N = SLOTS, FREE = 0, WALK = 1, /** straight to a point off the ways */ LEG = 2, STAY = 3, DOG = 4
 const /** what a leg ends with */ IN = 1, JOIN = 2, TAKE = 3, BOARD = 4, HALT = 5, /** why someone stays */ PLACE = 1, PAUSE = 2, VIEW = 3, /** goals */ DOOR = 1, SPOT = 2
 const /** crossing pieces shorter than this are bits of a longer one: their signal says nothing */ STUB = 2, REACH = 450, NEAR = 250, MOST = 1500, RING = 16, ROW_ = ROWS - 1, BLOCK = 64, BLOCKS = 17, RHYTHM: Rhythm[] = ['walk', 'leisure', 'evening']
@@ -24,6 +24,8 @@ interface Stop { tile: number; spots: number[]; x: number; z: number }
 export interface Walkers extends Part { /** for the checks: what each slot is doing */ see(i: number): { mode: number; why: number; way: number; dir: number; u: number; o: number; lead: number; hold: number; x: number; z: number; /** the stretches planned from here on */ plan: string }; ways: (Ways | undefined)[]; wanted(): number; crossings: { tile: number; row: number; slot: number; walk: boolean; guard: number }[] }
 const turnTo = (a: number, b: number) => { let d = (b - a) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; else if (d < -Math.PI) d += 2 * Math.PI; return d }
 const clamp = (v: number, a: number, b: number) => v < a ? a : v > b ? b : v
+/** ms a step may take for filling a place with people and for warming it up: the rest comes with the next step. The checks take them away (run.ts), or no two runs would be the same. */
+export const SPARE = { fill: 5, warm: 9 }
 export function walkers(w: World): Walkers {
   const look = new Float32Array(N * LOOK); for (let i = 0; i < N; i++) look[i * LOOK + WHAT] = -1
   const slots = new Slots(N), f = () => new Float32Array(N + 1), b = () => new Uint8Array(N + 1), n4 = () => new Int32Array(N + 1)
@@ -32,7 +34,7 @@ export function walkers(w: World): Walkers {
   const lead = n4(), rank = b(), size = b(), ringW = new Int32Array(N * RING), ringD = new Int8Array(N * RING), planned = n4(), field = b(), sort = b(), trip = f(), goal = b(), goalAt = n4(), dog = n4().fill(-1), blind = b(), /** no room to walk side by side */ file = b()
   // where on the way: number in the ring, metres along it in one's own direction, metres to the right of its line, point of the line (to search from), one's favourite line across the band 0 left .. 1 right
   const at = n4(), u = f(), o = f(), seg = n4(), line_ = f(), aim = n4(), aimU = f(), /** tile of the spot or door one is going to or at */ aimT = n4()
-  const tx = f(), ty = f(), tz = f(), y0 = f(), d0 = f(), timer = f(), face = f(), pose = b(), seat = f(), stuck = f(), hold = n4(), place = n4(), react = f(), /** where one wants to go, without jumps */ goX = f(), goZ = f(), /** how many come towards one */ facing = b(), /** 1 = waits on the crossing beside a vehicle, not before it: it may drive on */ aside = b(), /** for how many seconds one has kept to the very edge of a back lane because a vehicle comes */ yields = new Float32Array(N)
+  const tx = f(), ty = f(), tz = f(), y0 = f(), d0 = f(), timer = f(), face = f(), pose = b(), seat = f(), stuck = f(), hold = n4(), place = n4(), react = f(), /** where one wants to go, without jumps */ goX = f(), goZ = f(), /** how many come towards one */ facing = b(), /** 1 = waits on the crossing beside a vehicle, not before it: it may drive on */ aside = b(), /** for how many seconds one has kept to the very edge of a back lane because a vehicle comes */ yields = new Float32Array(N), /** 1 = at a crossing with a vehicle a few steps away: the dog keeps to heel */ nigh = b()
   const ways: (Ways | undefined)[] = [], around = new Around(ways, w.walks), crowd = new Crowd(N + 1), kerbs: (Kerb | undefined)[] = [], kerbOf = new Map<number, number>(), stops: Stop[] = [], buses = new Map<number, { stop: number; off: number; next: number; back: number; on: number }>()
   let want = new Float32Array(0), full: Uint8Array[] = [], dirty = true, step = 0, bx = 1e9, bz = 1e9, wantAll = 0, wantHour = -1, wantRange = 1, /** 0 dry .. 1 rain or snow; 0 .. 1 a downpour */ fall = 0, pour = 0, wantFall = 0, /** crossings whose places to wait are worked out, while starting */ sorted = 0, scale = 1, time = 0, hour = 12, dt = .1, userX = 0, userZ = 0, lastX = 1e9, lastZ = 1e9, /** a start or a jump, spread over some fifteen steps: 1 waits for tiles, 2 works out the ways to the goals, 3 puts people where one looks, 4 lets them live 24 s unseen; 0 = all is well */ stage = 1, warm = 0, /** there are stretches still to fill */ unfilled = true
   const wantB = new Float32Array(BLOCKS * BLOCKS), haveB = new Float32Array(BLOCKS * BLOCKS), excess = new Float32Array(BLOCKS * BLOCKS), blockOf: { list: Int32Array; from: Int32Array } = { list: new Int32Array(0), from: new Int32Array(BLOCKS * BLOCKS + 1) }
@@ -131,7 +133,7 @@ export function walkers(w: World): Walkers {
       let c = cost[j] * (.85 + .3 * chance(seed[l] * 7919 + around.tile[j] * 65537 + around.row[j])) + (j === root ? 0 : Math.min(D[q ^ 1], 1e6)); if (c >= 1e6) c = 1e6 + 1e4 * rand() / (around.dense[j] + .05)
       const id = around.tile[j] * ROWS + around.row[j]; for (let m = Math.max(planned[l] - 9, 0); m < planned[l]; m++) if (ringW[l * RING + (m & RING - 1)] === id) c += 150
       c += sharp(around.hx[e] * around.hx[q] + around.hz[e] * around.hz[q]) // nearly back where one came from
-      if (around.kind[j] === CROSSING) { const X = ways[around.tile[j]]!, r = around.row[j]; if (X.guard[r] === 1 && left(X, r) > 0) c -= 14; else { const K = kerbs[kerbOf.get((X.tile.no * ROWS + r) * 2 + (q & 1)) ?? -1]; if (K && K.n > 6 && K.n > K.who.length * .8) c += 60 /* no room left to wait there */ } }
+      if (around.kind[j] === CROSSING) { const X = ways[around.tile[j]]!, r = around.row[j]; if (closed(X, r) || w.nCars && bold(X, r) === 2) c += 80 /* closed or blocked just now */; else if (X.guard[r] === 1 && left(X, r) > 0) c -= 14; else { const K = kerbs[kerbOf.get((X.tile.no * ROWS + r) * 2 + (q & 1)) ?? -1]; if (K && K.n > 6 && K.n > K.who.length * .8) c += 60 /* no room left to wait there */ } }
       if (c < least) { least = c; best = q }
     }
     if (best < 0) return false
@@ -173,11 +175,11 @@ export function walkers(w: World): Walkers {
   function until(W: Ways, r: number) { const s = signal(time, W.sig[3 * r], W.sig[3 * r + 1], W.sig[3 * r + 2]); return s.light === 'green' ? s.left + 4 : s.light === 'amber' ? s.left + 1 : 0 }
   /** May i start over the crossing (number q in the plan) whose kerb is `dist` metres ahead? Crossings that follow one another without a stop between are one. */
   function may(i: number, q: number, dist: number) {
-    const l = lead[i], v = pace[l]
+    const l = lead[i], v = pace[l]; across = false
     for (let len = dist; q < planned[l]; q++) {
-      const c = ringW[l * RING + (q & RING - 1)], W = ways[c >>> 22]!, r = c & ROW_, g = W.guard[r]; if (W.kind[r] !== CROSSING) break; if (W.len[r] < STUB) continue; const from = len; len += W.len[r]; if (w.nCars && bold(W, r)) return false
+      const c = ringW[l * RING + (q & RING - 1)], W = ways[c >>> 22]!, r = c & ROW_, g = W.guard[r]; if (W.kind[r] !== CROSSING) break; if (W.len[r] < STUB) continue; const from = len; len += W.len[r]; if (clearing.size && closed(W, r)) { across = true; return false } if (w.nCars) { const no = bold(W, r); if (no === 1 || no && !(g === 2 && W.len[r] < 9 && react[i] > 5) /* at a lane mouth one goes the long way round after a while; elsewhere two crowds would meet in the gap between two vehicles and never get out */) { across = no === 2; return false } }
       if (g === 1) { if (left(W, r) <= len / (v * 1.25)) return false; continue }
-      const gap = w.gap.get(W.tile.no * ROWS + r); if (gap !== undefined && (g === 0 ? gap <= Math.max(6, len / v + 1) : gap <= 3.5 + from / v)) return false
+      const gap = w.gap.get(W.tile.no * ROWS + r); if (gap !== undefined && gap < 0) { across = true; return false } /* a vehicle that has waited long: it goes first */ if (gap !== undefined && (g === 0 ? gap <= Math.max(6, len / v + 1) : gap <= 3.5 + from / v)) return false
     }
     return true
   }
@@ -189,23 +191,35 @@ export function walkers(w: World): Walkers {
     for (; k > 0 && folkD[k - 1] > q; k--) { folkD[k] = folkD[k - 1]; for (let j = 0; j < FOLK; j++) F[k * FOLK + j] = F[(k - 1) * FOLK + j] } folkD[k] = q; k *= FOLK; F[k] = x[i]; F[k + 1] = z[i]; F[k + 2] = vx[i]; F[k + 3] = vz[i]; if (nFolk < MANY) nFolk++
   }
   const MANY = w.folk.length / FOLK, folkD = new Float32Array(MANY); let nFolk = 0
-  /** Is a vehicle driving over this crossing, or too close to it to stop? */
+  /** may() said no because a vehicle stands across the crossing. The traffic must not hear of those who wait for that, or the vehicle would wait for them and they for it */ let across = false
+  /** 1 = a vehicle drives over this crossing or is too close to it to stop, 2 = one stands across it, with more than 2 m to walk round either end, 0 = the way is free. */
   function bold(W: Ways, r: number) {
-    const C = w.cars, a = W.first[r], b = W.first[r + 1] - 1, ax = W.x[a], az = W.z[a], bx = W.x[b] - ax, bz = W.z[b] - az, L = Math.sqrt(bx * bx + bz * bz) || 1
+    let no = 0; const C = w.cars, a = W.first[r], b = W.first[r + 1] - 1, ax = W.x[a], az = W.z[a], bx = W.x[b] - ax, bz = W.z[b] - az, L = Math.sqrt(bx * bx + bz * bz) || 1
     for (let k = 0, n = w.nCars * CAR; k < n; k += CAR) {
-      const v = C[k + 5]; if (v < .4) continue; const dx = ax - C[k], dz = az - C[k + 1]; if (dx * dx + dz * dz > 2500) continue
+      const v = C[k + 5], dx = ax - C[k], dz = az - C[k + 1]; if (dx * dx + dz * dz > 2500) continue
       const fx = -Math.sin(C[k + 2]), fz = -Math.cos(C[k + 2]), den = fx * bz - fz * bx; if (Math.abs(den) < .3 * L) continue
       const s = (dx * bz - dz * bx) / den, t = (dx * fz - dz * fx) / den; if (t < -.08 || t > 1.08) continue // s: metres from its middle to the line of the crossing
-      const front = s - C[k + 3] - 1.3; if (front < Math.min(v * v / 6 + .3, 6) /* farther off `gap` knows better: it may stop or turn off */ && s + C[k + 3] + 1.3 > 0) return true
+      if (v < .4) { if (Math.abs(s) < C[k + 3] - 2) return 2; continue }
+      const front = s - C[k + 3] - 1.3; if (front < Math.min(v * v / 6 + .3, 6) /* farther off `gap` knows better: it may stop or turn off */ && s + C[k + 3] + 1.3 > 0) no = 1
     }
-    return false
+    return no
+  }
+  /** Crossings that are being cleared -> step in which that began */ const clearing = new Map<number, number>(), /** how many are stuck on a crossing */ jam = new Map<number, number>(), /** step in which one was sent off a crossing */ sent = new Int32Array(N).fill(-999), /** where one was when one had last got a metre on, */ markX = f(), markZ = f(), /** and for how many seconds one has not since */ idle = f(), /** s one has waited at the kerb because may() said `across` */ shut = f()
+  /** Nobody stays on a crossing without getting on, or people and vehicles wait for each other for ever: who has not got a metre on in 10 s turns round. Where more than 2 have not in 8 s (two crowds in the gap between two vehicles) the crossing is cleared: each goes to the nearer kerb, so that nobody comes towards anybody any more, and for 15 s nobody steps onto it (`may`): time for half a crossing and for the vehicles to set off. That ends by the clock, not when the crossing is empty: with the corner full of people who wait for it, the last ones never get off. */
+  const closed = (W: Ways, r: number) => step - (clearing.get(W.tile.no * ROWS + r) ?? -999) < 150
+  function getOn(i: number, W: Ways, r: number) {
+    const a = x[i] - markX[i], c = z[i] - markZ[i]; if (hold[i] || a * a + c * c > 1) { markX[i] = x[i]; markZ[i] = z[i]; idle[i] = 0 } else idle[i] += dt
+    const k = W.tile.no * ROWS + r, l = lead[i], half = W.len[r] / 2, open = !closed(W, r); if (idle[i] > 8) jam.set(k, (jam.get(k) ?? 0) + 1)
+    if (!open && step - sent[i] > 300) { sent[i] = step; idle[i] = stuck[i] = 0; if (u[i] > half || l !== i && at[l] === at[i] && u[l] <= half /* the lead turns them all */) return } else if (idle[i] > 10) idle[i] = stuck[i] = 0; else return
+    if (l !== i) apart(i); else if (size[i] > 1 && !open) for (let j = 0; j < slots.top; j++) if (j !== i && mode[j] && mode[j] !== DOG && lead[j] === i && at[j] === at[i] && u[j] > half) apart(j)
+    back(i)
   }
   const GO = { x: 0, z: 0 }, /** sides of vehicles close by: direction to them, how fast one may go there */ SIDES = new Float32Array(9); let sides = 0
-  /** On a crossing among vehicles: goes round one that stands in the way (changes GO), waits if that is too far. -> how far outside the crossing one may step */
+  /** On a crossing, and a few steps before and behind it, among vehicles: goes round one that stands in the way (changes GO), waits if that is too far. -> how far outside the crossing one may step */
   function round(i: number, v: number) {
-    const C = w.cars, X = x[i], Z = z[i], ux = GO.x / v, uz = GO.z / v, most = 3 + 1.5 * Math.min(stuck[i], 6) /* a car that waits for me while I wait for it: then the long way round */; let loose = 0, before = false; sides = 0
+    const C = w.cars, X = x[i], Z = z[i], ux = GO.x / v, uz = GO.z / v, most = 3 + 1.5 * Math.min(Math.max(stuck[i], idle[i]), 6) /* a car that waits for me while I wait for it: then the long way round */; let loose = 0, before = false; sides = 0
     for (let k = 0, n = w.nCars * CAR; k < n; k += CAR) {
-      const dx = X - C[k], dz = Z - C[k + 1], L = C[k + 3], B = C[k + 4]; if (dx * dx + dz * dz > (L + 4) * (L + 4)) continue
+      const dx = X - C[k], dz = Z - C[k + 1], L = C[k + 3], B = C[k + 4]; if (dx * dx + dz * dz > (L + 4) * (L + 4)) continue; nigh[i] = 1
       const fx = -Math.sin(C[k + 2]), fz = -Math.cos(C[k + 2]), a = dx * fx + dz * fz, b = -dx * fz + dz * fx, ua = ux * fx + uz * fz, ub = -ux * fz + uz * fx
       const ea = Math.max(Math.abs(a) - L, 0) * Math.sign(-a), eb = Math.max(Math.abs(b) - B, 0) * Math.sign(-b), e = Math.sqrt(ea * ea + eb * eb)
       if (e > .01 && e < 2 && sides < 3) { SIDES[3 * sides] = (ea * fx - eb * fz) / e; SIDES[3 * sides + 1] = (ea * fz + eb * fx) / e; SIDES[3 * sides++ + 2] = clamp((e - .3) * 2.5, -.6, 3) }
@@ -217,6 +231,13 @@ export function walkers(w: World): Walkers {
       loose = most; const pa = to + (to > 0 ? .1 : -.1), past = to > 0 ? a > to - .15 : a < to + .15, pb = past ? -side * (B + .6) /* along its end to the other side */ : Math.abs(b) < B + .4 ? b : side * (B + .42), ga = pa - a, gb = pb - b, g = Math.sqrt(ga * ga + gb * gb) || 1; GO.x = (ga * fx - gb * fz) / g * v; GO.z = (ga * fz + gb * fx) / g * v
     }
     aside[i] = loose && !before && stuck[i] > 4 ? 1 : 0; return loose
+  }
+  /** The sides of vehicles beside somebody who waits at the kerb (the back of a long one that turns sweeps over it) or beside a dog, into SIDES; `off` = metres to keep. */
+  function flank(X: number, Z: number, off: number) {
+    const C = w.cars; sides = 0; for (let k = 0, n = w.nCars * CAR; k < n && sides < 3; k += CAR) {
+      const dx = X - C[k], dz = Z - C[k + 1], L = C[k + 3], B = C[k + 4]; if (dx * dx + dz * dz > (L + 2) * (L + 2)) continue; const fx = -Math.sin(C[k + 2]), fz = -Math.cos(C[k + 2]), a = dx * fx + dz * fz, b = -dx * fz + dz * fx
+      const ea = Math.max(Math.abs(a) - L, 0) * Math.sign(-a), eb = Math.max(Math.abs(b) - B, 0) * Math.sign(-b), e = Math.sqrt(ea * ea + eb * eb); if (e > .01 && e < 1.5) { SIDES[3 * sides] = (ea * fx - eb * fz) / e; SIDES[3 * sides + 1] = (ea * fz + eb * fx) / e; SIDES[3 * sides++ + 2] = clamp((e - off) * 3, -.6, 4) }
+    }
   }
   /** In a back lane: sideways out of the way of a vehicle (changes GO), never to a halt, so that nobody waits for the other; (ex, ez) points to the edge one keeps to. -> how far outside the band one may step */
   function dodge(i: number, ex: number, ez: number) {
@@ -285,7 +306,7 @@ export function walkers(w: World): Walkers {
   function person(i: number) {
     const m = mode[i], l = lead[i], X = x[i], Z = z[i]; let px = 0, pz = 0, max = 0, free = false
     if (m === STAY) { stay(i); return }
-    let W: Ways | undefined, r = 0, d = 1
+    let W: Ways | undefined, r = 0, d = 1, /** on a crossing or a few steps from it, where vehicles may stand */ by = false
     if (m === WALK) {
       const R = l * RING; let v = ringW[R + (at[i] & RING - 1)]; W = ways[v >>> 22]; if (!W) { gone(i); return } r = v & ROW_; d = ringD[R + (at[i] & RING - 1)]
       if (planned[l] - at[i] > RING - 2) { apart(i); return }
@@ -306,15 +327,16 @@ export function walkers(w: World): Walkers {
       let cross = -1, dist = rest; for (let q = at[i] + 1; q < planned[l] && dist < 9; q++) { const c = ringW[R + (q & RING - 1)], V = ways[c >>> 22]!; if (V.kind[c & ROW_] === CROSSING) { cross = q; v = c; break } dist += V.len[c & ROW_] }
       let stops = false
       if (cross >= 0 && !(goal[l] && goalAt[l] < cross)) {
-        const V = ways[v >>> 22]!, c = v & ROW_, D = ringD[R + (cross & RING - 1)], go = dist > 5 && !hold[i] && l !== i || may(i, cross, Math.max(dist, 0) + (l === i ? Math.max(behind[l], 0) * .7 : 0))
+        const V = ways[v >>> 22]!, c = v & ROW_, D = ringD[R + (cross & RING - 1)]; across = false; const go = dist > 5 && !hold[i] && l !== i || may(i, cross, Math.max(dist, 0) + (l === i ? Math.max(behind[l], 0) * .7 : 0))
         const off = W.kind[r] !== CROSSING || W.len[r] < 1 || rest < .15 /* nobody waits for the next crossing on the roadway of this one */; stops = !go; if (!hold[i] && !go && off && (dist < 4.5 || kerbs[kerb(V, c, D > 0 ? 0 : 1)]!.n > 5)) hang(i, V, c, D, cross)
-        else if (hold[i]) { react[i] += dt; if (go) { if (timer[i] <= 0) timer[i] = .2 + chance(seed[i] + step) * 1.1 + Math.max(dist, 0) * .15; else if ((timer[i] -= dt) <= 0) { timer[i] = 0; unhold(i) } } else timer[i] = 0
+        else if (hold[i]) { react[i] += dt; shut[i] = across ? shut[i] + dt : 0; if (go) { if (timer[i] <= 0) timer[i] = .2 + chance(seed[i] + step) * 1.1 + Math.max(dist, 0) * .15; else if ((timer[i] -= dt) <= 0) { timer[i] = 0; unhold(i) } } else timer[i] = 0
           if (hold[i] && place[i] < 0 && (step + i) % 13 === 0) { const so = react[i]; unhold(i); hang(i, V, c, D, cross); react[i] = so }
-          if (hold[i] && l === i && react[i] > (V.guard[c] === 1 ? 80 : 45)) { unhold(i); planned[l] = cross; goal[l] = 0; if (!elsewhere(l)) { planned[l] = cross + 1; react[i] = 0 } } }
-        if (!hold[i] && dist < 1.6 || hold[i] && V.guard[c] > 1) people(V, c)
+          if (hold[i] && l === i && (react[i] > (V.guard[c] === 1 ? 80 : 45) || shut[i] > 15 /* else the corner fills up as far as the next crossing, and the vehicle may wait for just those people */)) { shut[i] = 0; unhold(i); planned[l] = cross; goal[l] = 0; if (!elsewhere(l)) { planned[l] = cross + 1; react[i] = 0 } } }
+        if (!across && (!hold[i] && dist < 1.6 || hold[i] && V.guard[c] > 1)) { const L = V.len[c], a = hold[i] ? L : ahead(i, V.guard[c]) - Math.max(dist, 0); people(V, c, D > 0 ? 0 : L - a, D > 0 ? a : L) }
       } else if (hold[i]) unhold(i)
+      if (w.nCars) by = W.kind[r] === CROSSING || !W.road[r] && (cross >= 0 && dist < 2.5 && !hold[i] || u[i] < 2 && at[i] > 0 && isCross(ringW[R + (at[i] - 1 & RING - 1)])) // who only looks up on the crossing is too fast by then to miss a car that stands a step from the kerb
       if (W.kind[r] !== CROSSING || !w.nCars) aside[i] = 0
-      if (W.kind[r] === CROSSING) { if (!aside[i]) people(W, r); if (W.guard[r] === 1) { let more = rest; for (let q = at[i] + 1; q < planned[l]; q++) { const c = ringW[R + (q & RING - 1)]; if (!isCross(c)) break; more += ways[c >>> 22]!.len[c & ROW_] } const t = until(W, r), need = W.len[r] < STUB ? 0 : more / Math.max(t, .5); if (need > v_ * .95) v_ = Math.min(need * 1.1, Math.max(2.3, v_)) } else v_ *= 1.08 }
+      if (W.kind[r] === CROSSING) { if (!aside[i] && !hold[i] /* who waits at its end for the next one is over it */) { const s = d > 0 ? u[i] : W.len[r] - u[i], a = ahead(i, W.guard[r]); people(W, r, s - (d > 0 ? .5 : a), s + (d > 0 ? a : .5)) } if (W.guard[r] === 1) { let more = rest; for (let q = at[i] + 1; q < planned[l]; q++) { const c = ringW[R + (q & RING - 1)]; if (!isCross(c)) break; more += ways[c >>> 22]!.len[c & ROW_] } const t = until(W, r), need = W.len[r] < STUB ? 0 : more / Math.max(t, .5); if (need > v_ * .95) v_ = Math.min(need * 1.1, Math.max(2.3, v_)) } else v_ *= 1.08 }
       if (hold[i]) { if (stuck[i] > 1.5 || react[i] > 5 && react[i] < 5.2) { tx[i] = X; tz[i] = Z; stuck[i] = 0 } /* somebody is in the way: here will do */ const a = tx[i] - X, c = tz[i] - Z, q = Math.sqrt(a * a + c * c); v_ = q < .12 ? 0 : Math.min(v_, q * 1.6 + .05); if (q > .02) { px = a / q * v_; pz = c / q * v_ } }
       else {
         // the goal beside the way
@@ -336,8 +358,8 @@ export function walkers(w: World): Walkers {
     let room = 9, shx = 0, shz = 0 // apart, if someone is far too close
     const kerbed = W !== undefined && hold[i] > 0 && at[i] < planned[l] - 1 && isCross(ringW[l * RING + (at[i] + 1 & RING - 1)])
     if (W) locate(i, W, r, d)
-    sides = 0; if (w.nCars && W) if (W.kind[r] === CROSSING) { if (wish > .05) { GO.x = px; GO.z = pz; loose = round(i, wish); wx = px = GO.x; wz = pz = GO.z } } else if (W.road[r] === 1) { GO.x = px; GO.z = pz; loose = dodge(i, -P.l > P.r ? P.hz : -P.hz, -P.l > P.r ? -P.hx : P.hx); px = GO.x; pz = GO.z }
-    if ((step + i & 1) && far2(X, Z) > 170 * 170 && !hold[i]) { px = vx0; pz = vz0 }
+    sides = nigh[i] = 0; if (w.nCars && W) if (by) { GO.x = px; GO.z = pz; loose = round(i, Math.max(wish, .05)); if (W.kind[r] !== CROSSING) loose = Math.min(loose, .3) /* not over the corner and the next crossing */; wx = px = GO.x; wz = pz = GO.z } else if (W.road[r] === 1) { GO.x = px; GO.z = pz; loose = dodge(i, -P.l > P.r ? P.hz : -P.hz, -P.l > P.r ? -P.hx : P.hx); px = GO.x; pz = GO.z } else if (hold[i]) { flank(X, Z, .4); if (sides) loose = .4 }
+    if ((step + i & 1) && far2(X, Z) > 170 * 170 && !hold[i] && !sides) { px = vx0; pz = vz0 }
     else {
       begin()
       const hx = P.hx, hz = P.hz; if (!free && W) { let L = P.l, T = P.r; const S = d > 0 ? u[i] : W.len[r] - u[i]; W.room(r, clamp(S, 0, W.len[r]), clamp(S + d * .9, 0, W.len[r]), seg[i]); if (d > 0) { L = Math.max(L, P.l); T = Math.min(T, P.r) } else { L = Math.max(L, -P.r); T = Math.min(T, -P.l) } if (L > T) L = T = (L + T) / 2; room = T - L; if (tight < 1) { L -= .06; T += .06 } L -= loose; T += loose; if (W.kind[r] === CROSSING) { L -= .4; T += .4 } if (facing[i] > (W.kind[r] === CROSSING ? 1 : 2) && T - L > 1.6) L = Math.min(L + (T - L) * .45, Math.max(o[i], L)) /* two streams: each to its right, nobody overtakes on the other's side */; wall(-hz, hx, clamp((T - o[i]) * 2.5, -.5, 3)); wall(hz, -hx, clamp((o[i] - L) * 2.5, -.5, 3)); if (hold[i] && kerbed) wall(hx, hz, clamp((W.len[r] - u[i]) * 2.5, -.4, 3)) }
@@ -367,6 +389,7 @@ export function walkers(w: World): Walkers {
     else if (v < .03) nx = nz = 0
     vx[i] = nx; vz[i] = nz; cx = X + nx * dt; cz = Z + nz * dt; const fx = -Math.sin(yaw[i]), fz = -Math.cos(yaw[i]); let fwd = nx * fx + nz * fz
     if (wish > .3 && nx * wx + nz * wz < .15 * wish) stuck[i] += dt; else if (stuck[i] > 0) stuck[i] = Math.max(stuck[i] - dt * .5, 0)
+    for (let k = 0; k < sides; k++) if (SIDES[3 * k + 2] < .25) { const s = Math.max(shx * SIDES[3 * k] + shz * SIDES[3 * k + 1], 0); shx -= s * SIDES[3 * k]; shz -= s * SIDES[3 * k + 1] } // nobody is pushed into a vehicle
     x[i] = cx + shx; z[i] = cz + shz
     if (free) { const a = tx[i] - cx, c = tz[i] - cz; y[i] = ty[i] + (y0[i] - ty[i]) * Math.min(Math.sqrt(a * a + c * c) / d0[i], 1); climb[i] = 0 }
     else if (W) {
@@ -376,15 +399,16 @@ export function walkers(w: World): Walkers {
         if ((cx - V.x[A0]) * gx + (cz - V.z[A0]) * gz > 0) { onward(i); W = V; r = c & ROW_; d = D; locate(i, W, r, d) }
       }
       // back inside the walkway, gently
-      const slack = loose || (W.kind[r] === CROSSING ? .4 : tight < 1 ? .06 : 0), over = o[i] - P.r - slack, under = P.l - slack - o[i]; if (over > 0 || under > 0) { const s = over > 0 ? -Math.min(over, .07) : Math.min(under, .07); x[i] += -P.hz * s; z[i] += P.hx * s; o[i] += s; fwd += (-P.hz * s * fx + P.hx * s * fz) / dt }
+      const slack = loose || (W.kind[r] === CROSSING ? .4 : tight < 1 ? .06 : 0), over = o[i] - P.r - slack, under = P.l - slack - o[i]; if (over > 0 || under > 0) { let s = over > 0 ? -Math.min(over, .07) : Math.min(under, .07); for (let k = 0; k < sides; k++) if (SIDES[3 * k + 2] < .25 && (SIDES[3 * k + 1] * P.hx - SIDES[3 * k] * P.hz) * s > 0) s = 0 /* but not into a vehicle */; x[i] += -P.hz * s; z[i] += P.hx * s; o[i] += s; fwd += (-P.hz * s * fx + P.hx * s * fz) / dt }
       y[i] = P.y; climb[i] = Math.atan(P.up * (P.hx * fx + P.hz * fz))
       if (stuck[i] > 9 && l === i && !hold[i] && W.kind[r] !== CROSSING) { if (size[l] === 1 || stuck[i] > 14) { stuck[i] = 0; back(i) } }
+      if (W.kind[r] === CROSSING) getOn(i, W, r); else idle[i] = 0
     }
     if (fwd < 0) fwd = 0; speed[i] = fwd; way[i] = (way[i] + fwd * dt) % WRAP
   }
   /** On to the next stretch of the plan. */
   function onward(i: number) {
-    const l = lead[i], was = ringW[l * RING + (at[i] & RING - 1)], c = ringW[l * RING + (++at[i] & RING - 1)], V = ways[c >>> 22]!, r = c & ROW_; if (l === i) trip[i] -= ways[was >>> 22]!.len[was & ROW_]; seg[i] = -1; if (hold[i] && V.kind[r] === CROSSING) unhold(i)
+    const l = lead[i], was = ringW[l * RING + (at[i] & RING - 1)], c = ringW[l * RING + (++at[i] & RING - 1)], V = ways[c >>> 22]!, r = c & ROW_; if (l === i) trip[i] -= ways[was >>> 22]!.len[was & ROW_]; seg[i] = -1; if (hold[i] && V.kind[r] === CROSSING) unhold(i); if (V.kind[r] === CROSSING) react[i] = 0
     if (V.kind[r] === CROSSING && V.len[r] > .5) crossings.push({ tile: c >>> 22, row: r, slot: i, walk: V.guard[r] !== 1 || left(V, r) > 0, guard: V.guard[r] })
   }
   /** Who already stands on a later stretch of the plan goes on from there: nobody walks to the tip of a corner that the map drew and back. */
@@ -464,10 +488,11 @@ export function walkers(w: World): Walkers {
   function hound(g: number) {
     const i = lead[g], X = x[g], Z = z[g], ox = x[i], oz = z[i]; const ax = ox - X, az = oz - Z, q = Math.sqrt(ax * ax + az * az); let px = 0, pz = 0, still = false
     if (mode[i] === WALK && !hold[i]) { point(i, .75 + .35 * Math.sin(time * .31 + seed[g]), -.62); px = P.x; pz = P.z } else { const a = yaw[i]; px = ox - Math.cos(a) * .65 - Math.sin(a) * .15; pz = oz + Math.sin(a) * .65 - Math.cos(a) * .15; still = speed[i] < .1 }
+    const heel = nigh[i] && mode[i] === WALK && !hold[i]; if (heel) { px = ox + Math.sin(yaw[i]) * .85; pz = oz + Math.cos(yaw[i]) * .85 } // close behind him among vehicles
     const late = q > 1.55; if (late) { px = ox; pz = oz } // left behind: straight to its owner
     if (timer[g] > 0) { timer[g] -= dt; if (q > 1.5 || q < .55 && speed[i] > .2) timer[g] = 0; pose[g] = A.sniff } else if (mode[i] === WALK && !hold[i] && speed[i] > .5 && speed[i] < 2 && rand() < dt / 22) timer[g] = 1 + 1.6 * rand()
     let dx = px - X, dz = pz - Z; const e = Math.sqrt(dx * dx + dz * dz), v = timer[g] > 0 ? 0 : still && e < .3 ? 0 : Math.min(e * 2.2 + (still ? 0 : speed[i] * .3), Math.max(2.6, speed[i] * 1.3)); let nx = e > 1e-3 ? dx / e * v : 0, nz = e > 1e-3 ? dz / e * v : 0
-    begin(); const c = crowd.of(X, Z); let n = 0; for (let j = -SIDE; j <= SIDE && n < 4; j += SIDE) for (let k = crowd.start[c + j - 1], t = crowd.start[c + j + 2]; k < t && n < 4; k++) { const a = crowd.x[k] - X, b = crowd.z[k] - Z, r = a * a + b * b; if (r > 4 || r < 1e-8 || crowd.id[k] === g || late && crowd.id[k] === i) continue; other(a, b, vx[g], vz[g], crowd.vx[k], crowd.vz[k], crowd.id[k] === i ? .5 : late ? .28 : .55, 1); n++ }
+    begin(); if (heel) { flank(X, Z, .25); for (let k = 0; k < sides; k++) wall(SIDES[3 * k], SIDES[3 * k + 1], SIDES[3 * k + 2]) } const c = crowd.of(X, Z); let n = 0; for (let j = -SIDE; j <= SIDE && n < 4; j += SIDE) for (let k = crowd.start[c + j - 1], t = crowd.start[c + j + 2]; k < t && n < 4; k++) { const a = crowd.x[k] - X, b = crowd.z[k] - Z, r = a * a + b * b; if (r > 4 || r < 1e-8 || crowd.id[k] === g || late && crowd.id[k] === i) continue; other(a, b, vx[g], vz[g], crowd.vx[k], crowd.vz[k], crowd.id[k] === i ? .5 : late ? .28 : .55, 1); n++ }
     if (v > 0) { solve(nx, nz, 3.6); nx = OUT.x; nz = OUT.z } const bx = nx - vx[g], bz = nz - vz[g], m = Math.sqrt(bx * bx + bz * bz), most = 7 * dt, s = m > most ? most / m : 1; nx = vx[g] + bx * s; nz = vz[g] + bz * s
     const sp = Math.sqrt(nx * nx + nz * nz); if (sp > .15) { const t = turnTo(yaw[g], Math.atan2(-nx, -nz)); yaw[g] += clamp(t * .5, -3.3 * dt, 3.3 * dt); const k = Math.cos(t); if (k < .6) { const s = clamp(.3 + k, .15, 1); nx *= s; nz *= s } } else if (sp < .05) nx = nz = 0
     vx[g] = nx; vz[g] = nz; x[g] = X + nx * dt; z[g] = Z + nz * dt; const fx = -Math.sin(yaw[g]), fz = -Math.cos(yaw[g]), fwd = Math.max(nx * fx + nz * fz, 0); speed[g] = fwd; way[g] = (way[g] + fwd * dt) % WRAP
@@ -512,7 +537,7 @@ export function walkers(w: World): Walkers {
       const F = full[around.tile[i]], r = around.row[i], d = far(around.x[i], around.y[i], around.z[i]) - around.len[i] / 2; if (F[r]) { if (d > reach + 60) F[r] = 0; continue } if (d > reach) continue
       const g = d < NEAR && glimpse(i); if (seen && !g) continue; key[i] = d + (g ? 0 : 200); queue.push(i)
     }
-    if (!queue.length) return false; queue.sort((a, b) => key[a] - key[b]); crowd.sort(w.now.eye[0], w.now.eye[2], slots.top, mode, x, z, vx, vz, rad); const until = slots.count + most, stop = performance.now() + 5
+    if (!queue.length) return false; queue.sort((a, b) => key[a] - key[b]); crowd.sort(w.now.eye[0], w.now.eye[2], slots.top, mode, x, z, vx, vz, rad); const until = slots.count + most, stop = performance.now() + SPARE.fill
     for (const i of queue) {
       if (slots.count >= until || performance.now() > stop) return true // the rest comes with the next step
       const r = around.row[i], W = ways[around.tile[i]]!, L = W.len[r]; full[around.tile[i]][r] = 1; if (W.kind[r] !== CROSSING && L > 1 && !around.lone[i]) for (let n = want[i] + rand(), k = 0; n >= 1 && k < 400; k++) { const s = rand() * L; W.where(r, s); if (far(P.x, P.y, P.z) > reach) { n--; continue } const f0 = rand() * 14 | 0, D = around.far[f0], e = D[2 * i] < D[2 * i + 1] ? -1 : D[2 * i] > D[2 * i + 1] ? 1 : rand() < .5 ? 1 : -1, l = come(W, r, s, e, time, -1); if (l >= 0) { field[l] = sort[l] ? field[l] : f0; trip[l] *= rand(); n -= size[l] } else n -= .5 }
@@ -575,7 +600,10 @@ export function walkers(w: World): Walkers {
   /** Back to a place at the stop. */
   function again(i: number) { for (const S of stops) { const W = ways[S.tile]!; const a = S.x - x[i], c = S.z - z[i]; if (a * a + c * c > 900) continue; for (const s of S.spots) if (W.taken[s] < 0) { W.taken[s] = i; aim[i] = s; aimT[i] = S.tile; goal[i] = SPOT; const q = W.spotSeat[s] ? .5 : 0; leg(i, W.spotX[s] - Math.sin(W.spotYaw[s]) * q, W.spotY[s], W.spotZ[s] - Math.cos(W.spotYaw[s]) * q, TAKE); return } } }
   const counted = new Map<number, number>()
-  const people = (W: Ways, r: number) => { const k = W.tile.no * ROWS + r; counted.set(k, (counted.get(k) ?? 0) + 1) }
+  /** Somebody is on crossing r, or will be soon, from a to b metres after its start. */
+  const people = (W: Ways, r: number, a: number, b: number) => { const k = W.tile.no * ROWS + r; counted.set(k, (counted.get(k) ?? 0) | parts(W.len[r], a, b)) }
+  /** How far ahead of somebody on a crossing drivers leave free: what he walks while a car sets off and gets over it; more where no light tells them that people cross */
+  const ahead = (i: number, guard: number) => .8 + (guard === 1 ? 3.4 : 4.5) * Math.max(speed[i], .7)
 
   // ---------------------------------------------------------------- the step
   /** Tiles that went, and one that came. -> are there more? */
@@ -587,7 +615,7 @@ export function walkers(w: World): Walkers {
   }
   function tick(span: number) {
     const now = w.now, e = now.eye, rain = now.rain ?? 0, snow = now.snow ?? 0; fall = SKY.fall = Math.min(Math.max(rain / .12, snow / .12), 1); pour = clamp((rain - .3) / .5, 0, 1); SKY.snow = snow > rain ? 1 : 0; hour = now.hour; time = now.time; dt = span; crossings.length = 0
-    if (Math.abs(e[0] - lastX) + Math.abs(e[2] - lastZ) > 400) { stage = 1; bx = 1e9; for (let i = 0; i < slots.top; i++) if (mode[i] && mode[i] !== DOG) gone(i); for (const F of full) F?.fill(0); self.count = 0; w.nFolk = 0; w.on.clear(); counted.clear() } lastX = e[0]; lastZ = e[2]
+    if (Math.abs(e[0] - lastX) + Math.abs(e[2] - lastZ) > 400) { stage = 1; bx = 1e9; for (let i = 0; i < slots.top; i++) if (mode[i] && mode[i] !== DOG) gone(i); for (const F of full) F?.fill(0); self.count = 0; w.nFolk = 0; w.on.clear(); counted.clear(); clearing.clear() } lastX = e[0]; lastZ = e[2]
     // no step does more than one of the big things
     if (dirty && stage < 3) { dirty = sync(); bx = 1e9; if (stage) { stage = 1; return } }
     else if (stage < 3 && (e[0] - bx) ** 2 + (e[2] - bz) ** 2 > 60 * 60) { rebuild(); unfilled = true; if (stage) { stage = around.n ? 2 : 1; return } }
@@ -596,7 +624,7 @@ export function walkers(w: World): Walkers {
     else if (!stage && step % 50 === 0 && (Math.abs(hour - wantHour) > .04 || Math.abs(fall + pour - wantFall) > .05 || now.range !== wantRange || step % 200 === 0)) wants()
     if (stage === 3) { if (!fill(150, true)) { stage = 4; warm = 50; sorted = 0 } return }
     if (stage === 4) {
-      const stop = performance.now() + 9; for (; sorted < around.n && performance.now() < stop; sorted++) if (around.kind[sorted] === CROSSING) { const W = ways[around.tile[sorted]]!, r = around.row[sorted]; kerb(W, r, 0); kerb(W, r, 1) } if (sorted < around.n) return // the places to wait first
+      const stop = performance.now() + SPARE.warm; for (; sorted < around.n && performance.now() < stop; sorted++) if (around.kind[sorted] === CROSSING) { const W = ways[around.tile[sorted]]!, r = around.row[sorted]; kerb(W, r, 0); kerb(W, r, 1) } if (sorted < around.n) return // the places to wait first
       for (let k = Math.max(4, 5000 / (slots.count + 1) | 0); k > 0 && warm > 0 && performance.now() < stop; k--) { warm--; dt = .3; time = ((now.time - warm * .3) % 3600 + 3600) % 3600; go() } dt = span; time = now.time; if (warm > 0) return
       stage = 0; for (let i = 0; i < slots.top; i++) if (mode[i]) { fresh[i] = 1; look[i * LOOK + WHAT] = what[i]; look[i * LOOK + BORN] = time } self.news = true; self.count = slots.count; step++; return
     }
@@ -613,6 +641,7 @@ export function walkers(w: World): Walkers {
     step++; const e = w.now.eye; if (w.now.foot) { mode[N] = WALK; x[N] = e[0]; z[N] = e[2]; const a = (e[0] - userX) / dt, c = (e[2] - userZ) / dt, k = a * a + c * c < 36 ? 1 : 0; vx[N] = a * k; vz[N] = c * k; rad[N] = .45 } else mode[N] = FREE; userX = e[0]; userZ = e[2]
     crowd.sort(e[0], e[2], N + 1, mode, x, z, vx, vz, rad)
     for (let i = 0, n = slots.top; i < n; i++) if (mode[i] === DOG) hound(i); else if (mode[i]) { if (lead[i] === i) behind[i] *= .5; person(i) }
+    for (const [k, n] of jam) if (n > 2 && !clearing.has(k)) clearing.set(k, step); jam.clear(); for (const [k, s] of clearing) if (step - s > 450) clearing.delete(k)
   }
   function write(out: Float32Array) {
     for (let i = 0, n = slots.top; i < n; i++) if (mode[i]) {

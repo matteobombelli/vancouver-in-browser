@@ -41,10 +41,11 @@ export function nodes(groundAt: (x: number, z: number) => number | null, px: num
   for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) { const y = groundAt(px * PATCH + i * TERRAIN, pz * PATCH + j * TERRAIN); if (y === null) return null; out[j * 3 + i] = y }
   return out
 }
-/** Between the nodes, the terrain mesh's own two triangles a cell (split south-west to north-east; +z is south). */
+/** Between the nodes, the terrain mesh's own two triangles a cell (split south-west to north-east; +z is south). NaN on a wall: no grass there. */
 function height(h: Float32Array, dx: number, dz: number) {
   const i = Math.min(dx / TERRAIN | 0, 1), j = Math.min(dz / TERRAIN | 0, 1), u = dx / TERRAIN - i, w = 1 - (dz / TERRAIN - j)
   const sw = h[(j + 1) * 3 + i], se = h[(j + 1) * 3 + i + 1], nw = h[j * 3 + i], ne = h[j * 3 + i + 1]
+  if (Math.max(sw, se, nw, ne) - Math.min(sw, se, nw, ne) > 1.3 * TERRAIN) return NaN
   return u >= w ? sw + (se - sw) * u + (ne - se) * w : sw + (ne - nw) * u + (nw - sw) * w
 }
 export const newPatch = (px: number, pz: number, heights: Float32Array, roof: boolean, y: number): Patch => ({ px, pz, y: roof ? y : heights[4], heights, roof, tufts: list(TUFTS), plants: list(PLANTS) })
@@ -62,7 +63,7 @@ export function grow(p: Patch, plants: boolean, to: number, masks: (Mask | null)
     else {
       const m = maskAt(masks, x, z); if (!m || !m[0]) continue
       const v = m[0] - 1, L = m[1].levels; level = v % L + 1; if (level === 6) continue // forest floor: floor.ts
-      [r, g, b] = m[1].colours[v / L | 0]; y = height(p.heights, dx, dz); if (level === 7) y += .15, level = 1 // a boulevard lies as high as its sidewalk
+      [r, g, b] = m[1].colours[v / L | 0]; y = height(p.heights, dx, dz); if (y !== y) continue; if (level === 7) y += .15, level = 1 // a boulevard lies as high as its sidewalk
     }
     if (!plants && level === 2 && hash(gx, gz, 7) > .85) continue // long blades cover more ground: fewer tufts
     if (plants) {

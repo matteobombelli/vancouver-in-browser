@@ -1,4 +1,4 @@
-import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, CircleGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Frustum, InstancedMesh, Matrix4, type Mesh, MeshStandardMaterial, Points, Quaternion, ShaderMaterial, Sphere, Vector2, Vector3, Vector4 } from 'three'
+import { AdditiveBlending, BackSide, BatchedMesh, BufferAttribute, BufferGeometry, CircleGeometry, Color, CustomBlending, DoubleSide, DynamicDrawUsage, Euler, Frustum, InstancedMesh, Matrix4, type Mesh, MeshStandardMaterial, OneFactor, Points, Quaternion, ShaderMaterial, Sphere, Vector2, Vector3, Vector4, ZeroFactor } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
@@ -17,53 +17,49 @@ const mirrored = 'inverseTransformDirection(reflect(normalize(-vViewPosition), n
 function bodies() {
   const m = new MeshStandardMaterial({ vertexColors: true, roughness: .5 })
   m.onBeforeCompile = s => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAt; flat varying vec4 vLook; flat varying float vPart;')
-      .replace('#include <color_vertex>', 'vColor = vec4(color.rgb, 1.); vPart = floor(color.a * 255. + .5); vLook = getBatchingColor(getIndirectIndex(gl_DrawID));')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = transformed; transformed = (batchingMatrix * vec4(transformed, 1.)).xyz;')
-      .replace('#include <project_vertex>', '#undef USE_BATCHING\n#include <project_vertex>') // from here on the place is the world's
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-varying vec3 vAt; flat varying vec4 vLook; flat varying float vPart; float aGloss = 0.;
+    // which part of which kind in which scheme is settled per corner; per pixel only the edges of the paint are left. vAt: place on the body in shares of its radius and length; vHow: 1 paint, 2 glass; the scheme with an edge; the share of the colour without one
+    s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
+varying vec2 vAt; flat varying vec3 vLook, vHow, vLit;
 const vec3 AXIS[${PLANES}] = vec3[${PLANES}](${AXIS.map(a => `vec3(${a.map(x => x.toFixed(2)).join()})`).join()});`)
-      .replace('#include <color_fragment>', /* glsl */`diffuseColor.rgb *= vColor.rgb;
-  { float code = mod(vLook.a, 16.); int k = int(vLook.a / 16.);
-    if (k < ${PLANES} && vPart > .5 && vPart < 3.5) {
-      vec3 a = AXIS[k]; float up = (vAt.y - a.x) / a.y, z = vAt.z / a.z, e = fwidth(up) + .001, on = 0.;
-      if (vPart < 1.5) {
-        if (code == 1.) { float t = z + up * .10 - .42 - .1 * up * up; on = smoothstep(-fwidth(t), fwidth(t), t); }
-        else if (code == 2.) on = 1. - smoothstep(-.42 - e, -.42 + e, up);
-        else if (code == 3.) on = .22;
-        else if (code == 4.) { on = smoothstep(.0 - e, .0 + e, up) * (1. - smoothstep(.17 - e, .17 + e, up)) * smoothstep(-.96, -.9, z); }
-        else if (code == 5.) on = 1.;
-      } else if (vPart < 2.5) on = code == 5. ? 0. : 1.; else on = code == 1. || code == 3. ? 1. : 0.;
-      diffuseColor.rgb = mix(diffuseColor.rgb, vLook.rgb, on); aGloss = 1.;
-    } else if (vPart > 3.5 && vPart < 4.5) aGloss = 2.; }`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = aGloss > 1.5 ? .12 : aGloss > .5 ? .34 : roughness;')
+      .replace('#include <color_vertex>', /* glsl */`vColor = vec4(color.rgb, 1.);
+  { float part = floor(color.a * 255. + .5); vec4 look = getBatchingColor(getIndirectIndex(gl_DrawID)); int k = int(look.a / 16.), code = int(mod(look.a, 16.)); vec3 a = AXIS[min(k, ${PLANES - 1})];
+    vAt = vec2((position.y - a.x) / a.y, position.z / a.z); vLook = look.rgb; bool glass = part > 3.5 && part < 4.5; vHow = vec3(glass ? 2. : 0., 0., 0.);
+    if (k < ${PLANES} && part > .5 && part < 3.5) vHow = vec3(1., part < 1.5 && (code == 1 || code == 2 || code == 4) ? float(code) : 0., part < 1.5 ? (code == 3 ? .22 : code == 5 ? 1. : 0.) : part < 2.5 ? (code == 5 ? 0. : 1.) : (code == 1 || code == 3 ? 1. : 0.));
+    vLit = glass ? vec3(1., .82, .56) * step(.45, fract(look.r * 57. + look.g * 91. + float(k) * .37)) * .55 : part > 4.5 ? color.rgb * 4. : vec3(0.); }`)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = (batchingMatrix * vec4(transformed, 1.)).xyz;')
+      .replace('#include <project_vertex>', '#undef USE_BATCHING\n#include <project_vertex>') // from here on the place is the world's
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vAt; flat varying vec3 vLook, vHow, vLit;')
+      .replace('#include <color_fragment>', /* glsl */`{ float up = vAt.x, z = vAt.y, e = fwidth(up) + .001, t = z + up * .10 - .42 - .1 * up * up, w = fwidth(t) + 1e-5;
+    diffuseColor.rgb = mix(vColor.rgb, vLook, vHow.y == 0. ? vHow.z : vHow.y == 1. ? RAMP(-w, w, t) : vHow.y == 2. ? RAMP(e - .42, -e - .42, up) : RAMP(-e, e, up) * RAMP(.17 + e, .17 - e, up) * RAMP(-.96, -.9, z)); }`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vHow.x > 1.5 ? .12 : vHow.x > .5 ? .34 : roughness;')
       .replace('#include <emissivemap_fragment>', /* glsl */`#include <emissivemap_fragment>
-  if (aGloss > .5) { float f = pow(1. - max(dot(normal, normalize(vViewPosition)), 0.), 5.); totalEmissiveRadiance += mirror(${mirrored}, aGloss > 1.5 ? .15 : .45) * (aGloss > 1.5 ? .08 + .8 * f : .035 + .35 * f); }
-  if (uDayNight > .01) { // floodlit from the masts; some cabins have their lights on
-    totalEmissiveRadiance += diffuseColor.rgb * vec3(1., .95, .86) * uDayNight * (.2 + .16 * inverseTransformDirection(normal, viewMatrix).y);
-    if (vPart > 3.5 && vPart < 4.5) totalEmissiveRadiance += vec3(1., .82, .56) * uDayNight * step(.45, fract(vLook.r * 57. + vLook.g * 91. + floor(vLook.a / 16.) * .37)) * .55;
-    if (vPart > 4.5) totalEmissiveRadiance += vColor.rgb * uDayNight * 4.; }`)
+  if (vHow.x > .5) { float f = pow(1. - max(dot(normal, normalize(vViewPosition)), 0.), 5.); vec3 k = vHow.x > 1.5 ? vec3(.15, .08, .8) : vec3(.45, .035, .35); totalEmissiveRadiance += mirror(${mirrored}, k.x) * (k.y + k.z * f); }
+  // floodlit from the masts; some cabins have their lights on
+  totalEmissiveRadiance += uDayNight * (diffuseColor.rgb * vec3(1., .95, .86) * (.2 + .16 * inverseTransformDirection(normal, viewMatrix).y) + vLit);`)
   }
   m.customProgramCacheKey = () => 'planes'; return share(m)
 }
 /** Things that lie on the ground are pulled a little towards the eye, by a share of the distance: the ground is drawn coarser far off. */
 const lift = (s: { vertexShader: string }, k: string) => { s.vertexShader = s.vertexShader.replace('#include <logdepthbuf_vertex>', `mvPosition.xyz *= ${k}; gl_Position = projectionMatrix * mvPosition;\n#include <logdepthbuf_vertex>`) }
+/** One program for all four, told apart by a number: each built on its own took as long again. */
 function field(size: { value: number }): Record<string, MeshStandardMaterial> {
-  const flat = (name: string, colour: string, o = {}) => {
-    const m = new MeshStandardMaterial({ vertexColors: true, roughness: .85, transparent: true, depthWrite: false, ...o })
-    m.onBeforeCompile = s => { s.uniforms.uPixel = size; lift(s, '.9992'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uPixel;').replace('#include <color_fragment>', `diffuseColor.rgb = vColor.rgb; float dist = length(vViewPosition);\n${colour}`) }
-    m.customProgramCacheKey = () => name; return share(m)
+  const make = (kind: number, o = {}) => {
+    const m = new MeshStandardMaterial({ vertexColors: true, roughness: .85, transparent: true, depthWrite: false, side: DoubleSide, ...o })
+    m.onBeforeCompile = s => { s.uniforms.uPixel = size; s.uniforms.uKind = { value: kind }; s.vertexShader = 'uniform int uKind;\n' + s.vertexShader; lift(s, '(uKind > 2 ? 1. : .9992)')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uPixel; uniform int uKind;').replace('#include <color_fragment>', /* glsl */`diffuseColor.rgb = vColor.rgb; float dist = length(vViewPosition);
+  if (uKind == 0) { // paint. alpha of the colour = width of the stroke in cm: narrower than a pixel, it fades
+    diffuseColor.a = min(1., vColor.a * 2.55 / (dist * uPixel)) * .93;
+    if (dist < 90.) { vec3 t; vec4 s = surfFree(SURF_ASPHALT_OLD, vDay.xz, dFdx(vDay.xz), dFdy(vDay.xz), t); diffuseColor.a *= mix(1., RAMP(.35, .75, s.x), .5 - .5 * RAMP(50., 90., dist)); }
+  } else if (uKind == 1) diffuseColor.a = vColor.a * .6 * (.8 + .2 * sin(vDay.x * 3.1 + vDay.z * 17.)); // soft
+  else if (uKind == 2) { // wire
+    vec2 h = vec2(vDay.x + vDay.z) * 6. + vec2(6., -6.) * vDay.y, d = abs(fract(h) - .5), f = fwidth(h), l = clamp((d - .44 + f) / (.02 + f), 0., 1.);
+    diffuseColor.a = mix(.13, .75 * max(l.x, l.y), 1. - RAMP(.25, .6, max(f.x, f.y))) * (1. - RAMP(350., 700., dist)); }`) }
+    m.customProgramCacheKey = () => 'airport'; return share(m)
   }
-  const solid = new MeshStandardMaterial({ vertexColors: true, roughness: .7 }); solid.customProgramCacheKey = () => 'airport solid'
+  // solid is not see-through: the kind of blending that changes nothing keeps it in the same program, which asks only whether the way of blending is the usual one
   return {
-    // alpha of the colour = width of the stroke in cm: narrower than a pixel, it fades
-    paint: flat('airport paint', `float px = dist * uPixel, w = vColor.a * 2.55; diffuseColor.a = min(1., w / px) * .93;
-      if (dist < 90.) { vec3 t; vec4 s = surfFree(SURF_ASPHALT_OLD, vDay.xz, dFdx(vDay.xz), dFdy(vDay.xz), t); float n = 1. - smoothstep(50., 90., dist); diffuseColor.a *= mix(1., smoothstep(.35, .75, s.x), n * .5); }`),
-    soft: flat('airport soft', 'diffuseColor.a = vColor.a * .6 * (.8 + .2 * sin(vDay.x * 3.1 + vDay.z * 17.));', { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
-    wire: flat('airport wire', `vec3 g = vDay * 6.; float h = g.x + g.z; vec2 d = abs(fract(vec2(h + g.y, h - g.y)) - .5); vec2 f = fwidth(vec2(h + g.y, h - g.y)); vec2 l = smoothstep(vec2(.44) - f, vec2(.46), d); float near = 1. - smoothstep(.25, .6, max(f.x, f.y));
-      diffuseColor.a = mix(.13, .75 * max(l.x, l.y), near) * (1. - smoothstep(350., 700., dist));`, { side: DoubleSide }),
-    solid: share(solid),
+    paint: make(0), soft: make(1, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), wire: make(2),
+    solid: make(3, { roughness: .7, depthWrite: true, transparent: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor, shadowSide: BackSide }),
   }
 }
 /** Lights as points: never smaller than about 1.5 pixels, so they do not flicker far off. */

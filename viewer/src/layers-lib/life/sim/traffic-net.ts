@@ -61,7 +61,7 @@ export class Roads {
     rows.sort((a, b) => a[0] - b[0] || a[1] - b[1]); this.rail0 = new Uint32Array(this.n + 1); this.rail = Int32Array.from(rows, r => r[2]); this.railAt = Float32Array.from(rows, r => r[1]); rows.forEach((r, i) => this.rail0[r[0] + 1] = i + 1); for (let l = 0; l < this.n; l++) this.rail0[l + 1] = Math.max(this.rail0[l + 1], this.rail0[l])
   }
   // a crossing of people: over0 lists for each lane which ones lie on it, and where
-  over0 = new Uint32Array(1); over = new Int32Array(0); overAt = new Float32Array(0); crossKey = new Float64Array(0); crossGuard = new Uint8Array(0); crossX = new Float32Array(0); crossZ = new Float32Array(0); crossing = new Map<number, number>()
+  over0 = new Uint32Array(1); over = new Int32Array(0); overAt = new Float32Array(0); /** and how far along the crossing */ overOn = new Float32Array(0); /** m */ crossLen = new Float32Array(0); crossKey = new Float64Array(0); crossGuard = new Uint8Array(0); crossX = new Float32Array(0); crossZ = new Float32Array(0); crossing = new Map<number, number>()
   // a point
   x = new Float32Array(0); z = new Float32Array(0); y = new Float32Array(0); tx = new Float32Array(0); tz = new Float32Array(0); s = new Float32Array(0); v2 = new Float32Array(0); k = new Float32Array(0)
   // where lanes are, by their middle
@@ -147,14 +147,14 @@ export class Roads {
   }
   /** Crossings of the walks tiles that are here, on the lanes that are here. */
   *people(w: World): Generator<number, void> {
-    const rows: [number, number, number][] = [], keys: number[] = [], guard: number[] = [], ids = new Map<number, number>(), base = new Map(this.tiles.map(t => [t.t.name, t.base]))
+    const rows: [number, number, number, number][] = [], keys: number[] = [], long: number[] = [], guard: number[] = [], ids = new Map<number, number>(), base = new Map(this.tiles.map(t => [t.t.name, t.base]))
     for (const t of w.walks.tiles) if (t) {
-      const from = [t.name, ...(t.note?.near ?? [])].map((n: string) => base.get(n) ?? -1), o0 = get(t, 'over0'), over = get(t, 'over'), at = get(t, 'over_at'), kind = get(t, 'kind'), g = get(t, 'guard')
-      for (let r = 0; r < kind.length; r++) if (kind[r] === 3 && o0.length) { const id = keys.length; keys.push(key(t.no, r)); guard.push(g[r] ?? 0); ids.set(keys[id], id); for (let i = o0[r]; i < o0[r + 1]; i++) { const b = from[over[i] >>> 24], l = b === undefined || b < 0 ? -1 : b + (over[i] & 0xffffff); if (over[i] !== NONE && l >= 0 && l < this.n) rows.push([l, at[i * 2] / 10, id]) } }
+      const from = [t.name, ...(t.note?.near ?? [])].map((n: string) => base.get(n) ?? -1), o0 = get(t, 'over0'), over = get(t, 'over'), at = get(t, 'over_at'), kind = get(t, 'kind'), g = get(t, 'guard'), first = get(t, 'first'), xz = get(t, 'xz')
+      for (let r = 0; r < kind.length; r++) if (kind[r] === 3 && o0.length) { const id = keys.length; keys.push(key(t.no, r)); let m = 0; for (let i = first[r] + 1; i < first[r + 1]; i++) m += Math.hypot(xz[i * 2] - xz[i * 2 - 2], xz[i * 2 + 1] - xz[i * 2 - 1]) / 20; long.push(m); guard.push(g[r] ?? 0); ids.set(keys[id], id); for (let i = o0[r]; i < o0[r + 1]; i++) { const b = from[over[i] >>> 24], l = b === undefined || b < 0 ? -1 : b + (over[i] & 0xffffff); if (over[i] !== NONE && l >= 0 && l < this.n) rows.push([l, at[i * 2] / 10, id, at[i * 2 + 1] / 10]) } }
       yield 4
     }
     rows.sort((a, b) => a[0] - b[0] || a[1] - b[1]); yield 4
-    this.crossing = ids; this.over0 = new Uint32Array(this.n + 1); this.over = Int32Array.from(rows, r => r[2]); this.overAt = Float32Array.from(rows, r => r[1]); this.crossKey = Float64Array.from(keys); this.crossGuard = Uint8Array.from(guard); this.crossX = new Float32Array(keys.length); this.crossZ = new Float32Array(keys.length)
+    this.crossing = ids; this.over0 = new Uint32Array(this.n + 1); this.over = Int32Array.from(rows, r => r[2]); this.overAt = Float32Array.from(rows, r => r[1]); this.overOn = Float32Array.from(rows, r => r[3]); this.crossLen = Float32Array.from(long); this.crossKey = Float64Array.from(keys); this.crossGuard = Uint8Array.from(guard); this.crossX = new Float32Array(keys.length); this.crossZ = new Float32Array(keys.length)
     rows.forEach((r, i) => { this.over0[r[0] + 1] = i + 1; this.at(r[0], r[1]); this.crossX[r[2]] = this.px; this.crossZ[r[2]] = this.pz }); for (let l = 0; l < this.n; l++) this.over0[l + 1] = Math.max(this.over0[l + 1], this.over0[l])
   }
   /** The row that says how a route goes on from a lane, or -1. */

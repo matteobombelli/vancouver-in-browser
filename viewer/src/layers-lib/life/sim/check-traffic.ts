@@ -1,5 +1,5 @@
 import { signal } from '../../../core/pace'
-import { BITS, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, PITCH, RIGHT, SLOTS, SPEED, STEP, WHAT, X, Y, YAW, Z } from '../state'
+import { BITS, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, PARKED, PITCH, RIGHT, SLOTS, SPEED, STEP, WHAT, X, Y, YAW, Z } from '../state'
 import { KINDS } from '../vehicles/kinds'
 import { Faults, Near, type Check, type Frame } from './run'
 interface Bar { x: number; y: number; z: number; dx: number; dz: number; half: number; sig: number[]; end: number; /** crossings in this green: time of the last, how many in a row without a gap */ last: number; row: number }
@@ -12,6 +12,12 @@ export class CheckTraffic implements Check {
   private pairs = new Set<number>(); private still = new Float64Array(SLOTS); private at = new Float64Array(SLOTS * 2); private halted = new Float64Array(SLOTS).fill(-99); private quiet = new Float64Array(SLOTS).fill(-99); private alive = new Uint8Array(SLOTS)
   private turning: { slot: number; t: number; yaw: number; halted: number; x: number; z: number; kind: number }[] = []; private waits = new Map<string, { slow: number; from: number; t: number; x: number; z: number }>()
   private gaps: number[] = []; private sum = { v: 0, n: 0, far: 0, fast: 0, bike: 0, bikes: 0, bus: 0, buses: 0, stopped: 0 }; private hard = [0, 0, 0, 0]; private stopsMade = 0; private crossed = 0; private kinds = new Map<string, number>(); private longest = 0
+  /** For whom a standing vehicle waits and why, that one in turn, and so on. The only place that asks the simulation itself: it explains a jam, it does not find it. */
+  private chain(f: Frame, i: number) {
+    const S = (f.parts[0] as unknown as { sim?: { by: Int32Array; why: Uint8Array; halt: Float32Array; still: Float32Array; full: boolean[]; fx: Float32Array; fz: Float32Array } }).sim; let out = ''; const seen = new Set<number>()
+    for (let o = i; S && o >= 0 && seen.size < 9; o = S.by[o]) { out += `${seen.size ? ' <- ' + o : ':'} ${['free', 'light', 'sign', 'yields', 'box', 'people', 'narrow', 'halt'][S.why[o]]}${S.full[o] ? ' full' : ''} ${S.halt[o] < 999 ? S.halt[o].toFixed(1) + ' m' : ''} ${S.still[o].toFixed(0)} s @${S.fx[o].toFixed(0)},${S.fz[o].toFixed(0)}`; if (seen.has(o)) break; seen.add(o) }
+    return out
+  }
   /** Lanes, bars and stops as the tiles have them now. */
   /** with blue lights on: over a red light; seconds out */ private called = 0; private alarm = 0; private tracks: number[] = []; private trackAt = ''
   /** Who is on the tracks although they have been closed for 12 s? The street's direction is that of the nearest lane. */
@@ -56,7 +62,7 @@ export class CheckTraffic implements Check {
       const acc = (v - was) / STEP; if (Math.abs(acc) > 6 && f.t - this.quiet[i] > 2) { this.quiet[i] = f.t; F.add('over 6 m/s2', f, x, z, `${K.name} slot ${i} ${acc.toFixed(1)}`) }
       const ab = Math.abs(acc); this.hard[ab < 1.5 ? 0 : ab < 3 ? 1 : ab < 4.5 ? 2 : 3]++
       if (v < .3) this.halted[i] = f.t
-      if (Math.hypot(x - this.at[i * 2], z - this.at[i * 2 + 1]) > 1.5) { this.still[i] = f.t; this.at[i * 2] = x; this.at[i * 2 + 1] = z } else { const parked = (bits & (LEFT | RIGHT)) === (LEFT | RIGHT) || bits & DOORS; const s = f.t - this.still[i]; if (!parked) this.longest = Math.max(this.longest, s); if (!parked && s > 180) { F.add('jams over 3 min', f, x, z, `${K.name} slot ${i}`); this.still[i] = f.t } }
+      if (Math.hypot(x - this.at[i * 2], z - this.at[i * 2 + 1]) > 1.5) { this.still[i] = f.t; this.at[i * 2] = x; this.at[i * 2 + 1] = z } else { const parked = (bits & (LEFT | RIGHT)) === (LEFT | RIGHT) || bits & (DOORS | PARKED); const s = f.t - this.still[i]; if (!parked) this.longest = Math.max(this.longest, s); if (!parked && s > 180) { F.add('jams over 3 min', f, x, z, `${K.name} slot ${i}${this.chain(f, i)}`); this.still[i] = f.t } }
       if (bus && !tail(what)) { const g = this.marks.get(f.signs[look[i * LOOK + MORE]] ?? ''); if (g) { const h = K.L / 2, a1 = (x + dx * h - g.x) * g.dx + (z + dz * h - g.z) * g.dz, a0 = (px + odx * h - g.x) * g.dx + (pz + odz * h - g.z) * g.dz; if (a0 <= 0 && a1 > 0 && Math.abs((x - g.x) * g.dz - (z - g.z) * g.dx) < 5) g.n++ } }
       if (tail(what)) continue; if (bits & DOORS && !bus) this.alarm++
       if (bike) { this.sum.bike += v; this.sum.bikes++ } else if (bus) { this.sum.bus += v; this.sum.buses++ } else { this.sum.v += v; this.sum.n++; if (v < .3) this.sum.stopped++; else { this.sum.far++; this.sum.fast += v } }
@@ -71,10 +77,16 @@ export class CheckTraffic implements Check {
         else if (!bike) { const gap = f.t - b.last; b.row = gap < 4 ? b.row + 1 : 1; b.last = f.t; if (b.row >= 4) this.gaps.push(gap) }
       } }
     }
-    if (this.turning.length) this.turning = this.turning.filter(q => { const turn = Math.atan2(Math.sin(m[q.slot * MOVE + YAW] - q.yaw), Math.cos(m[q.slot * MOVE + YAW] - q.yaw)), right = turn < -.35; if (!this.alive[q.slot]) return false; if (!right && (f.t - q.t < 30 || Math.hypot(m[q.slot * MOVE + X] - q.x, m[q.slot * MOVE + Z] - q.z) < 9)) return true; if (KINDS[q.kind].on === 8 && this.halted[q.slot] > q.t && right) return false /* waits ahead of the cars */; if (!right || q.halted > 6 && q.t > 10) F.add('red lights run', f, q.x, q.z, `${KINDS[q.kind].name} slot ${q.slot}, ${right ? 'no stop before turning right' : 'not a right turn'}`); return false })
+    if (this.turning.length) this.turning = this.turning.filter(q => { const turn = Math.atan2(Math.sin(m[q.slot * MOVE + YAW] - q.yaw), Math.cos(m[q.slot * MOVE + YAW] - q.yaw)), right = turn < -.35; if (!this.alive[q.slot]) return false; if (!right && (Math.hypot(m[q.slot * MOVE + X] - q.x, m[q.slot * MOVE + Z] - q.z) < 9 || this.within(m, q.slot, KINDS[q.kind].front))) return true; if (KINDS[q.kind].on === 8 && this.halted[q.slot] > q.t && right) return false /* waits ahead of the cars */; if (!right || q.halted > 6 && q.t > 10) F.add('red lights run', f, q.x, q.z, `${KINDS[q.kind].name} slot ${q.slot}, ${right ? 'no stop before turning right' : 'not a right turn'}`); return false })
     if (this.n % 5 === 0) this.lanes(f); if (this.n % 10 === 0) this.buses(f)
     if (this.n % 2 === 0) this.boxes(f)
     this.busStops(f)
+  }
+  /** Is it still in the junction: is the nearest lane in its direction one of the ways across? */
+  private within(m: Float32Array, i: number, front: number) {
+    const a = i * MOVE, S = this.S, dx = -Math.sin(m[a + YAW]), dz = -Math.cos(m[a + YAW]), x = m[a + X] + dx * front, z = m[a + Z] + dz * front; let near = 4, way = false
+    for (const s of this.segs.get(cell(x, z)) ?? []) { const ax = S[s], az = S[s + 1], ux = S[s + 2] - ax, uz = S[s + 3] - az, uu = ux * ux + uz * uz || 1, t = Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / uu)), d = Math.hypot(ax + ux * t - x, az + uz * t - z); if (d < near && (ux * dx + uz * dz) / Math.sqrt(uu) > .5) { near = d; way = this.sorts[s / 4] === 1 } }
+    return way
   }
   /** Is there a lane where it drives, in its direction? */
   private lanes(f: Frame) {

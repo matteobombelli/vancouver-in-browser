@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial, SRGBColorSpace, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, CustomBlending, DataTexture, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4, MaxEquation, MeshStandardMaterial, OneFactor, SRGBColorSpace, Vector3, ZeroFactor } from 'three'
 import type { LayerFactory } from '../core/types'
 import { share } from '../core/day'
 import { offsets, parts, type Tile } from '../core/parts'
@@ -83,11 +83,13 @@ const make: LayerFactory = async ctx => {
   const signs = atlas(), things = kit(ctx, 'furniture', MODELS)
   // ---- plates: [draw distance, most drawn]
   const flat = (most: number, mat: MeshStandardMaterial) => { const m = new InstancedMesh(plate(), share(mat), most); m.instanceMatrix.setUsage(DynamicDrawUsage); m.count = 0; m.visible = m.frustumCulled = false; ctx.scene.add(m); return m }
-  const text = new MeshStandardMaterial({ roughness: .5, map: signs.map, alphaTest: .5 }), GLASS = 300, SIGN = 180
-  text.onBeforeCompile = s => { s.vertexShader = 'attribute float side; attribute vec4 rectF, rectB; attribute vec2 plateSize;\n' + s.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n{ vec4 r = side < .5 ? rectF : rectB; vMapUv = r.xy + uv * r.zw; }').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xy *= plateSize;') }
-  text.customProgramCacheKey = () => 'furniture sign'
-  const boards = flat(700, text), panes = flat(150, new MeshStandardMaterial({ color: 0x9fc3c8, roughness: .08, metalness: .3, transparent: true, opacity: .28, depthWrite: false })); boards.name = 'furniture signs'; panes.name = 'furniture glass'
-  for (const [k, n] of [['rectF', 4], ['rectB', 4], ['plateSize', 2]] as const) boards.geometry.setAttribute(k, new InstancedBufferAttribute(new Float32Array(boards.instanceMatrix.count * n), n).setUsage(DynamicDrawUsage))
+  // the glass of the shelters is drawn as a sign with a white one on it: with a program of its own it took as long again. Both have to be `not opaque` for that, which for the signs is a way of blending that changes nothing
+  const text = new MeshStandardMaterial({ roughness: .5, map: signs.map, alphaTest: .5, blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor, blendEquationAlpha: MaxEquation, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor }), GLASS = 300, SIGN = 180, white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), glass = new MeshStandardMaterial({ color: 0x9fc3c8, roughness: .08, metalness: .3, transparent: true, opacity: .28, depthWrite: false, map: white, alphaTest: .01 })
+  glass.onBeforeCompile = text.onBeforeCompile = s => { s.vertexShader = 'attribute float side; attribute vec4 rectF, rectB; attribute vec2 plateSize;\n' + s.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n{ vec4 r = side < .5 ? rectF : rectB; vMapUv = r.xy + uv * r.zw; }').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xy *= plateSize;') }
+  glass.customProgramCacheKey = text.customProgramCacheKey = () => 'furniture sign'
+  const boards = flat(700, text), panes = flat(150, glass); boards.name = 'furniture signs'; panes.name = 'furniture glass'
+  for (const [k, n] of [['rectF', 4], ['rectB', 4], ['plateSize', 2]] as const) { boards.geometry.setAttribute(k, new InstancedBufferAttribute(new Float32Array(boards.instanceMatrix.count * n), n).setUsage(DynamicDrawUsage)); panes.geometry.setAttribute(k, new InstancedBufferAttribute(new Float32Array(panes.instanceMatrix.count * n).fill(1), n)) }
+  white.needsUpdate = true
   const plates = new Map<string, Map<string, { boards: Put[]; panes: Matrix4[] }>>() // cell -> tile -> what is there
 
   const tiles = await parts('furniture', FAR + 300, head => {

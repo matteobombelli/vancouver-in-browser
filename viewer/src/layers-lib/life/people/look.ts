@@ -9,8 +9,8 @@ export type Dress = 'usual' | 'sport' | 'light' | 'work'
 /** What the weather makes them put on over it: as it is, under 12 degrees, rain, snow. */
 export const SKY = { mild: 0, cool: 1, rain: 2, snow: 3 } as const
 export interface Look { /** names of parts (body.ts, head.ts, gear.ts), without the detail level */ parts: string[]; /** the same for far away: three sheets, and one */ far: string[]; dot: string[]; data: Float32Array; leg: number }
-const lin = (c: number) => { c /= 255; return c < .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4 }
-export const rgb = (h: number): [number, number, number] => [lin(h >> 16), lin(h >> 8 & 255), lin(h & 255)]
+const lin = Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c < .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4 }) // a power is slow, and everyone who comes has a dozen colours
+export const rgb = (h: number): [number, number, number] => [lin[h >> 16], lin[h >> 8 & 255], lin[h & 255]]
 export const dice = (seed: number) => { let a = Math.imul(seed + 1, 0x9e3779b1); return () => { a = a + 0x6d2b79f5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
 const SKIN = [0xc4a28e, 0xbf9880, 0xb98c70, 0xb18062, 0xa3785a, 0x95694b, 0x825b42, 0x6d4b37, 0x5a3c2c, 0x473023, 0x39271e] // the palest gives back about half the light
 const CLOTH = { // muted, as on a real street; the last few are the bright ones

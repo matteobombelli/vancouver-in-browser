@@ -1,64 +1,50 @@
-import { type Camera, type Frustum, Sphere } from 'three'
+import { Sphere, Vector3, type Camera, type Frustum } from 'three'
 import { day } from '../../../core/day'
 import { quality } from '../../../core/quality'
 import { life } from '../host'
 import { type Act, type Gear } from '../people/kinds'
 import { type Guest, seatGuest } from '../people/crowd'
-import { now, place, share_, when, type Course, type Note, type Run, type Spot } from './course'
-/** Who waits on platforms and at the SeaBus: places from pipeline/life/rides_folk.py, drawn with everybody else by the people's own code. As many as fit the trains of the hour, nobody when none runs. When a train stands at a platform near by, some walk to its doors and get in, and as many get out and take their places; otherwise they change only while nobody looks. */
-const ACTS: Act[] = ['stand', 'phone', 'talk', 'listen', 'read', 'drink'], WITH: Gear[] = ['nothing', 'backpack', 'nothing', 'shoulder bag', 'backpack', 'nothing', 'shopping bags', 'headphones', 'nothing', 'backpack', 'suitcase'], NEAR = 430, STAY = 170, WALK = 1.25 // metres; seconds until somebody else stands there; m/s
-/** Whether the people's code can draw a guest who walks (Guest: v, px, pz). */
-const WALKS = false
-type Goer = Guest & { /** m/s */ v?: number; /** where they were a state ago */ px?: number; pz?: number }
-interface One { at: number; turn: number; g: Goer; go: () => void }
-/** A walk: corners x, y, z; metres to each; when it began. seat: the place it ends at, -1 = in the train. */
-interface Way { who: One; p: number[]; d: number[]; from: number; seat: number }
-interface Stop { run: Run; t0: number; t1: number; course: Course; s: number; right: number }
-const rand = (a: number, b: number) => ((Math.sin(a * 12.9898 + b * 78.233) * 43758.5453) % 1 + 1) % 1
-/** doors: metres from the middle of a train to each of its doors. runs: whether a run is out now. */
-export function folk(edge: ArrayLike<number>, spot: ArrayLike<number>, note: Note, runs: Run[], doors: (r: Run) => number[], out: (r: Run, t: number) => boolean) {
-  const all = Array.from({ length: edge.length / 5 }, (_, i) => ({ x: edge[i * 5] / 100, y: edge[i * 5 + 1] / 100, z: edge[i * 5 + 2] / 100, from: edge[i * 5 + 3], to: i * 5 + 8 < edge.length ? edge[i * 5 + 8] : spot.length / 5, rhythm: note.busy[edge[i * 5 + 4]], stops: [] as Stop[], open: undefined as Stop | undefined })), q: Spot = { x: 0, y: 0, z: 0, pitch: 0, bank: 0 }, r: Spot = { ...q }
-  const here = new Map<number, One>(), walks: Way[] = [], ball = new Sphere(), people = life().people; let next = 0, hour = -1, version = -1, last = -1
-  /** Place and way of a course at s: x, y, z in q; the way to the right in (nx, nz). */
-  let nx = 0, nz = 0; const at = (c: Course, s: number) => { place(c, s - .5, 0, r); place(c, s + .5, 0, q); const dx = q.x - r.x, dz = q.z - r.z, l = Math.hypot(dx, dz) || 1; nx = -dz / l; nz = dx / l; q.x = (q.x + r.x) / 2; q.y = (q.y + r.y) / 2; q.z = (q.z + r.z) / 2 }
-  if (WALKS) for (const run of runs) for (const [t0, t1, side] of run.trip.doors) { const { leg, s } = when(run.trip, (t0 + t1) / 2), right = side * leg.face; at(leg.course, s); const e = all.find(e => Math.abs(e.y - q.y - .8) < 1.5 && Math.hypot(q.x + nx * right * 2 - e.x, q.z + nz * right * 2 - e.z) < 9 && (e.x - q.x) * nx * right + (e.z - q.z) * nz * right > 0); e?.stops.push({ run, t0, t1, course: leg.course, s, right }) }
-  const seat = (i: number, e: typeof all[number], turn: number): One => { const o = i * 5, seed = Math.floor(rand(i, turn) * 65535), act = ACTS[spot[o + 4] & 7], g: Goer = { x: e.x + spot[o] / 100, y: e.y + spot[o + 2] / 100, z: e.z + spot[o + 1] / 100, yaw: spot[o + 3] / 100, seed, act, gear: act === 'drink' || act === 'read' ? 'nothing' : WITH[seed % WITH.length], body: seed % 23 === 0 ? 2 : seed % 11 === 0 ? 3 : seed % 2 }; return { at: i, turn, g, go: seatGuest(g) } }
-  /** The way between a place and a door: straight to the edge, along it, through the door into the car. */
-  const route = (st: Stop, i: number, e: typeof all[number], door: number, lane: number) => {
-    const x = e.x + spot[i * 5] / 100, y = e.y + spot[i * 5 + 2] / 100, z = e.z + spot[i * 5 + 1] / 100; at(st.course, st.s); const u = (x - q.x) * nz - (z - q.z) * nx, p = [x, y, z], add = (s: number, off: number, h: number) => { at(st.course, st.s + s); p.push(q.x + nx * st.right * off, h, q.z + nz * st.right * off) }
-    add(u, lane, y); add(door + Math.sign(u - door) * .35, lane, y); add(door, 1.5, y); at(st.course, st.s + door); add(door, .35, q.y + .82); return p
+import { at, Board, busy, edges, tailOf, whereabouts, whole, type Edge, type Event, type One, type Plan } from './board'
+import type { Note, Run } from './course'
+import type { Table } from '../table'
+/** Who waits, gets on and gets off, drawn with everybody else by the people's own code: board.ts says where each is at a second, here they are given a body while the camera is near.
+ *  Nobody comes into being or goes away before the camera: that happens inside a train or behind a door, or else (where a way out ends in the open, or a plan was made late) only out of the picture or farther off than HIDE. */
+const ACTS: Act[] = ['stand', 'phone', 'talk', 'listen', 'read', 'drink'], WITH: Gear[] = ['nothing', 'backpack', 'nothing', 'shoulder bag', 'backpack', 'nothing', 'shopping bags', 'headphones', 'nothing', 'backpack', 'suitcase'], NEAR = 250, HIDE = 60, STATE = .1, FAST = 1.5, WORK = 1.2 // metres to the nearest end of a platform; m within which nobody may appear or vanish in the picture; s between two states of the people; m the camera goes in one state when it flies; ms a frame for plans, more only when the clock was set
+interface Body { g: Guest; go: () => void; hint: number; seen: number; /** his whole way, with the tail */ k: number[]; /** from how many metres he may go away where he is */ hide: number; /** until this second of his plan he stands still */ rest: number }
+const turnTo = (a: number, b: number, part: number) => { let d = (b - a) % (2 * Math.PI); if (Math.abs(d) > Math.PI) d -= Math.sign(d) * 2 * Math.PI; return a + d * part }
+/** doors: metres from the middle of a train to each of its doors. goes: whether a run goes in this hour; out: whether it is there, t seconds after it set off. */
+export function folk(f: Table, note: Note, runs: Run[], doors: (r: Run) => number[], goes: (r: Run) => boolean, out: (r: Run, t: number) => boolean) {
+  const all = edges(f.edge.data, f.line.data, f.spot.data, f.exit.data, f.way.data, f.tail?.data, f.go?.data, note, runs, doors), people = life().people, bodies = new Map<One, Body>(), partner = new Map<One, One | undefined>()
+  const ball = new Sphere(undefined, 45), one = new Sphere(undefined, 1.3), eye = new Vector3(), was = new Vector3(), board = new Board(e => goes(e.run), (r, out) => busy(r, out, day.hour)); let near: Edge[] = [], next = 0, version = -1, round = 0, hour = -1, last = -1, eager = 0, view: Frustum, /** the clock was set or the camera flies: anybody may appear anywhere */ loose = true, job: { g: Edge; go: Generator<undefined, Plan> } | undefined
+  const far = (g: Edge, p: { x: number; y: number; z: number }) => { const l = g.line, x = (g.x * 3 + l[0]) / 4, z = (g.z * 3 + l[2]) / 4, X = (g.x * 3 + l[l.length - 3]) / 4, Z = (g.z * 3 + l[l.length - 1]) / 4; return Math.min(Math.hypot(x - p.x, g.y - p.y, z - p.z), Math.hypot(X - p.x, g.y - p.y, Z - p.z), Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z)) }
+  const clear = () => { for (const b of bodies.values()) b.go(); bodies.clear(); partner.clear() }
+  /** Can nobody see what happens at this place? */
+  const unseen = (x: number, y: number, z: number, far: number) => { one.center.set(x, y + .9, z); return one.center.distanceToSquared(eye) > far * far || !view.intersectsSphere(one) }
+  /** One person at second t of his plan: a state for the people's code. comes: to get on. */
+  function show(o: One, p: Plan, t: number, comes: boolean) {
+    const T = tailOf(o), first = o.k[0] - (comes && T ? T.long : 0), end = o.k[o.k.length - 4] + (comes || !T ? 0 : T.long); if (t < first || t > end) return; let b = bodies.get(o); if (b && t < b.rest) { b.seen = round; return }
+    const k = b?.k ?? whole(o, comes), last = T ? T.door ? 0 : HIDE : Math.min(o.exit?.far ?? 0, HIDE), hide = (comes ? t > o.pass : t < o.pass) ? 0 : (comes ? t < first + .5 : t > end - .5) ? last : HIDE
+    if (!b && !loose && hide) { whereabouts(k, t); if (!unseen(at.x, at.y, at.z, hide)) return }
+    const i = whereabouts(k, t - STATE, b?.hint ?? 0), px = at.x, pz = at.z, hint = whereabouts(k, t, i), x = at.x, y = at.y, z = at.z, v = Math.hypot(x - px, z - pz) / STATE; whereabouts(k, t + .35, hint); let dx = at.x, dz = at.z; whereabouts(k, t - .25, i); dx -= at.x; dz -= at.z
+    const walks = v > .15, inside = !walks && comes && t > o.pass; let act: Act = ACTS[o.act] ?? 'stand', yaw = o.yaw
+    if (walks) { act = 'walk'; yaw = Math.atan2(-dx, -dz) } else if (inside || o.spot < 0) { act = 'stand'; yaw = b?.g.yaw ?? Math.atan2(-dx, -dz) }
+    else if (act === 'talk' || act === 'listen') { let w = partner.get(o); if (!w && !partner.has(o)) partner.set(o, w = p.on.find(q => q.spot === o.pair)); const w_ = w && bodies.get(w); if (!w_ || w_.g.act === 'walk') act = 'stand' }
+    if (!b) { const s = o.seed, a = ACTS[o.act], g: Guest = { x, y, z, yaw, seed: s, act, gear: a === 'drink' || a === 'read' ? 'nothing' : WITH[s % WITH.length], body: s % 23 === 0 ? 2 : s % 11 === 0 ? 3 : s % 2, v, px, pz }; bodies.set(o, b = { g, go: seatGuest(g), hint, seen: round, k, hide, rest: -1e9 }) }
+    const g = b.g; g.yaw = turnTo(g.yaw, yaw, .4); g.x = x; g.y = y; g.z = z; g.px = px; g.pz = pz; g.v = walks ? v : 0; g.act = act; b.hint = hint; b.seen = round; b.hide = hide
+    if (!walks && !v && act === ACTS[o.act] && act !== 'talk' && act !== 'listen' && Math.abs(Math.sin((g.yaw - yaw) / 2)) < .01 && k[hint + 4] > t + .5) b.rest = k[hint + 4] - .4 // most people wait: nothing to work out until he goes
   }
-  const lengths = (p: number[]) => { const d = [0]; for (let i = 3; i < p.length; i += 3) d.push(d[d.length - 1] + Math.hypot(p[i] - p[i - 3], p[i + 2] - p[i - 1])); return d }
-  /** The doors open: who gets in, who gets out. One after the other through each door, first those who leave. */
-  const stop = (e: typeof all[number], st: Stop, t: number) => {
-    const D = doors(st.run), free = D.map(() => t + .6), n = here.size; if (!D.length || !n) return; at(st.course, st.s); const near = (i: number) => { const u = (e.x + spot[i * 5] / 100 - q.x) * nz - (e.z + spot[i * 5 + 1] / 100 - q.z) * nx; let k = 0; D.forEach((d, j) => { if (Math.abs(d - u) < Math.abs(D[k] - u)) k = j }); return k }
-    const goers: [One, number][] = []; for (let i = e.from; i < e.to; i++) { const w = here.get(i); if (w && spot[i * 5 + 4] < 8 && rand(i, st.t0 + st.run.start) < .75 && !walks.some(v => v.who === w)) goers.push([w, near(i)]) }
-    const news: Way[] = []; goers.forEach(([w], k) => { const door = (goers[(k + 1) % goers.length][1] + (k & 1)) % D.length, p = route(st, w.at, e, D[door], 2.45), d = lengths(p), back: number[] = []; for (let i = p.length - 3; i >= 0; i -= 3) back.push(p[i], p[i + 1], p[i + 2]); if (d[4] > 14) return; const one = seat(w.at, e, 1e6 + st.t0 * 7 + k); one.g.x = back[0]; one.g.y = back[1]; one.g.z = back[2]; news.push({ who: one, p: back, d: lengths(back), from: free[door], seat: w.at }); free[door] += 1.1 })
-    for (const [w, door] of goers) { const p = route(st, w.at, e, D[door], 1.95), d = lengths(p), end = d[4], arrive = Math.max(free[door] + .8, t + .8 + end / WALK); if (arrive > t + (st.t1 - st.t0) - 3.6) { const k = news.findIndex(v => v.seat === w.at); if (k >= 0) { news[k].who.go(); news.splice(k, 1) } continue } free[door] = arrive + .9; here.delete(w.at); walks.push({ who: w, p, d, from: arrive - end / WALK, seat: -1 }) }
-    for (const v of news) { here.set(v.seat, v.who); walks.push(v) }
-  }
-  const step = (t: number) => { // once for every state of the people's simulation: they go evenly from the place before to this one
-    for (let k = walks.length - 1; k >= 0; k--) {
-      const { who, p, d, from, seat } = walks[k], g = who.g, end = d[d.length - 1], way = (t - from) * WALK, s = Math.min(Math.max(way, 0), end); g.px = g.x; g.pz = g.z
-      if (way > end + .3 || seat < 0 && way >= end) { g.v = 0; if (seat < 0) who.go(); else { g.yaw = spot[seat * 5 + 3] / 100; g.act = ACTS[spot[seat * 5 + 4] & 7]; g.x = p[p.length - 3]; g.y = p[p.length - 2]; g.z = p[p.length - 1]; g.px = g.x; g.pz = g.z } walks.splice(k, 1); continue }
-      if (s <= 0) continue; let i = 0; while (i < d.length - 2 && d[i + 1] <= s) i++; const u = (s - d[i]) / Math.max(d[i + 1] - d[i], 1e-3), o = i * 3; g.x = p[o] + (p[o + 3] - p[o]) * u; g.y = p[o + 1] + (p[o + 4] - p[o + 1]) * u; g.z = p[o + 2] + (p[o + 5] - p[o + 2]) * u; g.v = WALK; g.act = 'walk'
-      const yaw = Math.atan2(-(p[o + 3] - p[o]), -(p[o + 5] - p[o + 2])); let b = (yaw - g.yaw) % (2 * Math.PI); if (Math.abs(b) > Math.PI) b -= Math.sign(b) * 2 * Math.PI; g.yaw += b * .35 // turns within three steps
-    }
-  }
-  /** A few times a second; those who walk with every state. */
-  return (time: number, clock: number, camera: Camera, view: Frustum) => {
-    const leapt = Math.abs((day.hour - hour + 36) % 24 - 12) > .2 || time < last - 1 && time > 5 || time > last + 2, p = camera.position; last = time
-    if (WALKS) { if (leapt) { for (const w of walks) { w.who.go(); here.delete(w.seat) } walks.length = 0; for (const e of all) e.open = undefined } if (people.version !== version) { version = people.version; step(clock) } }
-    if (clock < next && !leapt) return; next = clock + .3; hour = day.hour; const reach = NEAR * Math.max(quality.range, .5)
-    for (const e of all) {
-      const d = Math.hypot(e.x - p.x, e.y - p.y, e.z - p.z), share = share_(e.rhythm, day.hour), n = d > reach + 90 ? 0 : share < .02 ? 0 : Math.max(Math.round((e.to - e.from) * Math.min(1, .2 + share * .85)), 2)
-      if (WALKS && d < 90) { let open: Stop | undefined; for (const st of e.stops) { const { start, trip } = st.run, t = ((time - start - st.t0) % trip.every + trip.every) % trip.every; if (t < st.t1 - st.t0 && out(st.run, st.t0 + t)) { open = st; if (t > 1.4 && e.open !== st) { if (t < 3) stop(e, st, clock); e.open = st } break } } if (!open) e.open = undefined }
-      for (let i = e.from; i < e.to; i++) {
-        const was = here.get(i), turn = Math.floor(time / STAY + i * .618 % 1), wanted = i - e.from < n; if (!was && !wanted || !was && d > reach + 60) continue
-        if (was && wanted && was.turn === turn || walks.some(w => w.seat === i)) continue
-        ball.center.set(e.x + spot[i * 5] / 100, e.y + 1, e.z + spot[i * 5 + 1] / 100); ball.radius = 1.6; if (!leapt && d < 200 && clock > 3 && (ball.center.distanceTo(p) < 5 || view.intersectsSphere(ball))) continue // in plain view nobody comes or goes
-        was?.go(); if (wanted) here.set(i, seat(i, e, turn)); else here.delete(i)
-      }
-    }
+  let now = 0, first: { g: Edge; i: number; t: number } | undefined, g_: Edge
+  /** A plan with somebody about. A train that should have come but did not (the hour was changed meanwhile): nobody gets off, and nobody walks through a door that is not there. */
+  const seen = (p: Plan, t: number) => { const e = p.event, r = e.run, there = t < -1 || t > e.long || out(r, e.t0 + t); if (there || t < 0) for (const o of p.off) show(o, p, t, false); for (const o of p.on) show(o, p, there ? t : Math.min(t, 0), true) }
+  const todo = (i: number) => { const e = board.list(g_)[i], t = Math.abs(((now - e.open) % 3600 + 5400) % 3600 - 1800); if (!first || t < first.t) first = { g: g_, i, t } }
+  return (time: number, clock: number, camera: Camera, sees: Frustum) => {
+    const leapt = Math.abs((day.hour - hour + 36) % 24 - 12) > .2 || time < last - 1 && last < 3595 || time > last + 2, p = camera.position; last = time; hour = day.hour; now = time; view = sees; eye.copy(p); if (people.version !== version) { const d = was.distanceTo(eye); if (d > FAST) loose = true; if (d > HIDE) next = 0; was.copy(eye) }
+    if (leapt) { clear(); job = undefined; board.forget(); next = 0; eager = 70; loose = true }
+    if (clock >= next) { next = clock + .4; const reach = NEAR * Math.max(quality.range, .5); near = all.filter(g => g.events.length && far(g, p) < (near.includes(g) ? reach + 25 : reach)); for (const g of all) if (near.includes(g)) { ball.center.set(g.x, g.y, g.z); const d = far(g, p); if (d > 60 && (d > 140 || !view.intersectsSphere(ball)) && board.renew(g) && job?.g === g) job = undefined; board.drop(g, time) } /* another hour has other trains: new plans when nobody looks closely */ else if (!near.some(n => n.mates.includes(g))) board.drop(g) }
+    if (!near.length) { if (bodies.size) clear(); job = undefined; return }
+    if (people.version !== version) { version = people.version; round++; first = undefined; for (g_ of near) board.now(g_, time, seen, todo); if (!first && !job) loose = false
+      for (const [o, b] of bodies) if (b.seen !== round) { const g = b.g; if (!b.hide || unseen(g.x, g.y, g.z, b.hide)) { b.go(); bodies.delete(o); partner.delete(o) } else if (g.v || g.act === 'walk') { g.v = 0; g.px = g.x; g.pz = g.z; g.act = 'phone' } } /* somebody looks at the end of his way: he waits there until nobody does */ }
+    if (!job && first) { job = { g: first.g, go: board.make(first.g, first.i) }; first = undefined }
+    if (job) { const from = performance.now(), most = eager > 0 ? 3.5 : WORK; do if (job.go.next().done) { job = undefined; break } while (performance.now() - from < most) } if (eager > 0) eager--
   }
 }

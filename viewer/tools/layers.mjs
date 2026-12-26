@@ -1,12 +1,12 @@
 // What costs what: per layer and pass, processor and graphics, corners or pixels. About 15 s a view.
 // usage: node viewer/tools/layers.mjs [--views harbour,street | --at name:E,N,h,heading,pitch;...   h below 10 = above the ground] [--root data/work/P1/base] [--hour 21] [--size 1600x900]
 // all = whole frame; cpu = until render() returns; tiny = the same frame on 1/64 of the pixels (what corners and calls cost); shadow = extra for a frame that redraws the shadows
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { serve, VIEWS } from './serve.mjs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, [width, height] = opt('size', '1600x900').split('x').map(Number)
 const views = opt('at') ? Object.fromEntries(opt('at').split(';').map((q, i) => { const [n, c] = q.includes(':') ? q.split(':') : ['here' + (i || ''), q]; return [n, c.split(',').map(Number)] })) : Object.fromEntries((opt('views')?.split(',') ?? Object.keys(VIEWS)).map(v => [v, VIEWS[v]]))
-const s = await serve(opt('root')), b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
+const s = await serve(opt('root')), b = (await turn(true), await launch()), errs = []
 try {
   const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)))
   await p.addInitScript(() => { Error.stackTraceLimit = 60; const tools = window.__THREE_DEVTOOLS__ = new EventTarget(); let mine

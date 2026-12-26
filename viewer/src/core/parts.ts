@@ -10,13 +10,13 @@ export interface Tile { up: number; name: string; /** world x of the west edge, 
 export async function parts(layer: string, reach: number, setup: (head: Index) => { add: (t: Tile, d: DataView) => Iterator<unknown>; drop: (t: Tile) => void }) {
   const head: Index = await fetch(`/tiles/${layer}/index.json`).then(r => { if (!r.ok) throw new Error(`${layer} ${r.status}`); return r.json() }), { add, drop } = setup(head)
   const all = Object.entries(head.tiles).map(([name, own]) => { const [e, n] = name.split('_').map(Number); return { t: { up: own?.up ?? 0, name, x: e - ORIGIN.e, z: ORIGIN.n - n - 1500, own } as Tile, state: 'away' as 'away' | 'coming' | 'here' } })
-  const queue: { s: typeof all[0]; work: Iterator<unknown> }[] = [], near = reach ** 2, far = (reach + 1000) ** 2; let pending = 0
+  const queue: { s: typeof all[0]; work: Iterator<unknown> }[] = [], near = reach ** 2, far = (reach + 1000) ** 2; let pending = 0, atX = 1e9, atZ = 0
   return {
     head, busy: () => pending > 0,
     /** Call every frame. True when a tile has just been finished or dropped: refill then. */
     update(camera: Camera) {
-      let changed = false; const p = camera.position
-      for (const s of all) {
+      let changed = false; const p = camera.position, gone = (p.x - atX) ** 2 + (p.z - atZ) ** 2 > 400; if (gone) { atX = p.x; atZ = p.z } // the tiles are looked through every 20 m: reach has that much to spare
+      if (gone) for (const s of all) {
         const x = Math.max(s.t.x - p.x, 0, p.x - s.t.x - 1500), z = Math.max(s.t.z - p.z, 0, p.z - s.t.z - 1500), d = x * x + z * z
         if (s.state === 'away' && d < near) {
           s.state = 'coming'; pending++

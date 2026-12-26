@@ -1,7 +1,7 @@
 // Sun, moon, sky, fog, shadows and what glass reflects, all following day.hour.
-import { Color, CubeCamera, CustomToneMapping, DirectionalLight, DoubleSide, FogExp2, HalfFloatType, HemisphereLight, MathUtils, OrthographicCamera, PCFShadowMap, PMREMGenerator, Scene, SRGBColorSpace, Vector2, Vector3, WebGLCubeRenderTarget, type Camera, type WebGLRenderTarget } from 'three'
+import { Color, CubeCamera, CustomToneMapping, DirectionalLight, DoubleSide, FogExp2, HalfFloatType, HemisphereLight, MathUtils, OrthographicCamera, PCFShadowMap, PMREMGenerator, Scene, SRGBColorSpace, type ShaderMaterial, Vector2, Vector3, WebGLCubeRenderTarget, type Camera, type WebGLRenderTarget } from 'three'
 import type { LayerFactory } from '../core/types'
-import { air, cityCube, day } from '../core/day'
+import { air, airLumps, cityCube, day } from '../core/day'
 import { weather, type Kind } from '../core/weather'
 import { sun as nearSun } from '../core/shade'
 import { CITY, cloudMap, skyDome } from '../layers-lib/sky/dome'
@@ -14,13 +14,14 @@ const SKYLIGHT = .5 // share of the sky's picture that lights things; light.ts's
 const TALL = 18, TALL_SOFT = .32 // the edge of a shadow thrown from more than TALL metres away is this soft
 const GROUND = new Vector3(0x75 / 255, 0x73 / 255, 0x6f / 255), MOON = 0x9cacd0
 const smooth = MathUtils.smoothstep, mix = MathUtils.lerp
-/** Bad weather. Where the clouds begin (m; fair: above every mountain here); how thick they are; how high sea fog reaches; light of the town on low cloud and in fog. */
+/** Bad weather. Where the clouds begin (m; fair: above every mountain here); how thick they are; how high sea fog reaches; light of the town on low cloud and in fog. `veil` below: what the fog over us takes of the sun, 1.7 times what it takes along the ground, and as if we stood 15 m lower, for one mostly looks down into it; with less, shadows on the road were too sharp. */
 const BASE: Record<Kind, number> = { clear: 2600, fair: 2600, overcast: 1150, drizzle: 500, rain: 700, downpour: 600, fog: 2600, snow: 400 }, DEEP = 380, FOG = 62, TOWN = new Vector3(.142, .122, .108)
 
 const make: LayerFactory = ctx => {
   const { scene, renderer, sun } = ctx
   for (const o of scene.children.filter(o => (o as any).isLight)) scene.remove(o)
   renderer.toneMapping = CustomToneMapping; renderer.toneMappingExposure = 1
+  const gl = renderer.getContext(); renderer.capabilities.maxTextures = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) // three warns, every frame, of more pictures than ONE stage may read, but counts those of both: the vehicles have 13 for their colours and 5 for their corners
   const background = new Color(), fog = new FogExp2(0, 6e-5); scene.background = background; scene.fog = fog
 
   const clouds = cloudMap(renderer), dome = skyDome(clouds), u = dome.material.uniforms
@@ -33,12 +34,14 @@ const make: LayerFactory = ctx => {
   const casts = [light, wide].map((l, i) => { l.castShadow = true; l.shadow.autoUpdate = false; l.shadow.mapSize.setScalar(SHADOWS[i].map); return { ...SHADOWS[i], l, width: 0, done: new Vector3(1e9, 0, 0), drawn: new Vector3(), since: 1, stale: true } })
 
   // what glass and water reflect: the same sky with a ground half, baked again when the light has changed
-  const bakeDome = skyDome(clouds), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome); bakeDome.layers.enable(1)
+  const bakeDome = skyDome(clouds, true), bake = new Scene(); bakeDome.material.uniforms = u; bake.add(bakeDome); bakeDome.layers.enable(1)
   const skyCube = new WebGLCubeRenderTarget(64, { type: HalfFloatType }), skyCamera = new CubeCamera(1, 100, skyCube); skyCamera.layers.set(1) // the dome alone: the city of the mirrors stands in the same scene
   day.u.uDaySky.value = skyCube.texture
   // what mirrors see (day.u.uDayCity): the sky alone at first, then the city around the camera (layers-lib/sky/city.ts)
   const city = cityMirror(ctx, bake, light, hemi), cityCamera = new CubeCamera(1, 100, cityCube)
   const pmrem = new PMREMGenerator(renderer); let env: WebGLRenderTarget | undefined
+  // its filter adds up 256 looks at the sky. With the number written into the shader the compiler follows all 256 steps, which took it five times as long
+  let filter: ShaderMaterial | null = null; Object.defineProperty(pmrem, '_ggxMaterial', { get: () => filter, set(m: ShaderMaterial | null) { filter = m; if (m) { m.uniforms.uMany = { value: 256 }; m.fragmentShader = 'uniform uint uMany;\n' + m.fragmentShader.replace('i < GGX_SAMPLES', 'i < uMany') } } })
   function rebake() {
     u.env.value = 1
     skyCamera.update(renderer, bake)
@@ -59,8 +62,8 @@ const make: LayerFactory = ctx => {
     const calm = weather.kind === 'fair' && Math.abs(n.cloud - .35) < .004 && n.sight > 44e3 && n.rain + n.snow < .001 && !sky.mist, { low, up } = air, over = smooth(n.cloud, .45, .97), above = smooth(y, sky.base + DEEP - 20, sky.base + DEEP + 160)
     const sight = calm ? 45e3 : Math.exp(mix(Math.log(n.sight), Math.log(mix(9e3, 32e3, smooth(y, FOG - 10, FOG + 120))), sky.mist)); fog.density = 6e-5 * Math.min(45e3 / sight, 1)
     low.w = calm ? 0 : smooth(Math.log(45e3 / sight) / Math.log(5), 0, 1); low.x = 3 / sight * low.w; if (sky.mist) low.w = Math.max(low.w, Math.min(sky.mist * 8, 1)); low.y = sky.mist * 3 / Math.max(n.sight, 150); low.z = FOG
-    up.x = sky.base; up.y = calm ? 0 : .016 * over * over; up.z = sky.base + DEEP; up.w = 90; if (up.y > 0) low.w = Math.max(low.w, Math.min(over * 3, 1))
-    sky.inside = 1 - smooth(y, FOG - 14, FOG + 30); sky.over = calm ? 0 : over * (1 - above); sky.thick = Math.min(Math.sqrt(n.rain) * .9 + n.snow, 1); sky.veil = low.y ? 1 - Math.exp(-low.y * Math.max(FOG - Math.max(y, 12), 0) / Math.max(dir.y, .25)) : 0
+    up.x = sky.base; up.y = calm ? 0 : .016 * over * over; up.z = sky.base + DEEP; up.w = 90; if (up.y > 0) low.w = Math.max(low.w, Math.min(over * 3, 1)); if (low.w > 0) airLumps()
+    sky.inside = 1 - smooth(y, FOG - 14, FOG + 30); day.u.uDayVeil.value = (1 - Math.exp(-120 * low.y * low.w)) * sky.inside; /* a street's width of fog, there and back */ sky.over = calm ? 0 : over * (1 - above); sky.thick = Math.min(Math.sqrt(n.rain) * .9 + n.snow, 1); sky.veil = low.y ? 1 - Math.exp(-1.7 * low.y * Math.max(FOG - Math.max(y - 15, 12), 0) / Math.max(dir.y, .25)) : 0
     sky.white = weather.lying; sky.heaps = calm ? .55 : .55 + (n.cloud - .35) * (n.cloud < .35 ? 1.3 : .8)
     let news = false; for (const i in was) { const q = i as keyof typeof was; if (Math.abs(sky[q] - was[q]) > .002 || sky[q] === 0 && was[q] !== 0) { news = true; break } } if (news) for (const i in was) { const q = i as keyof typeof was; was[q] = sky[q] }
     return news

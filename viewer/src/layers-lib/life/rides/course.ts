@@ -50,3 +50,11 @@ export function place(c: Course, s: number, hint: number, o: Spot) {
 }
 /** Is a body with its middle at s under ground? */
 export const under = (c: Course, s: number) => { const d = c.dark; for (let i = 0; i < d.length; i += 2) if (s > d[i] + 14 && s < d[i + 1] - 14) return true; return false }
+/** The kinds that draw.ts paints in a way of their own, by the number it knows them by. */
+export const IDS = ['narrow', 'wide', 'prop', 'float', 'v_end', 'v_mid', 'iii_end', 'iii_mid', 'i_end', 'can_end', 'wce_car', 'yacht', 'eight', 'dragon', 'kayak', 'board', 'heli', 'seabus', 'bowen', 'taxi', 'aqua', 'quay', 'other']
+/** Rail cars: bottom and top of the windows, metres between pillars (0 = none), half length free for windows; doors a side, metres between them, width of a leaf, their top. */
+export const CARS = [[[1.5, 2.5, 0, 6.2], [3, 5.1, .72, 2.72]], [[1.5, 2.5, 0, 8.1], [3, 5.1, .72, 2.72]], [[1.5, 2.45, 2.55, 6.6], [3, 5., .7, 2.68]], [[1.5, 2.45, 2.55, 8.0], [3, 5., .7, 2.68]], [[1.45, 2.4, 1.5, 5.3], [2, 5.4, .66, 2.6]], [[1.5, 2.5, 2.7, 8.9], [2, 8.4, .72, 2.75]], [[1.55, 2.35, 1.6, 6.2], [2, 13.4, .68, 2.5]]]
+/** Metres from the middle of a rail car to each of its doors. */
+/** The SeaBus: its doors, half the width of one, their foot and top above the water. How many it has is invented (as in landmarks/seabus-terminal/berths.py). */
+export const BOAT = { doors: [-8.5, -3, 3, 8.5], half: 1.05, foot: 2.64, top: 4.7 }
+export const doorsOf = (id: number) => { const d = CARS[id - 4]?.[1]; return IDS[id] === 'seabus' ? BOAT.doors : d ? Array.from({ length: d[0] }, (_, i) => (i - (d[0] - 1) / 2) * d[1]) : [] }

@@ -6,8 +6,8 @@ import { quality } from '../core/quality'
 import { heard, type Voice } from '../core/heard'
 import { moving } from '../core/shade'
 import { weather } from '../core/weather'
-import { now, place, share_, timetable, under, when, type Body, type Note, type Run, type Spot, type Trip } from '../layers-lib/life/rides/course'
-import { bodies, doorsOf, flats, gloom, glows, IDS, shades, STEPS } from '../layers-lib/life/rides/draw'
+import { doorsOf, IDS, now, place, share_, timetable, under, when, type Body, type Note, type Run, type Spot, type Trip } from '../layers-lib/life/rides/course'
+import { bodies, flats, gloom, glows, shades, STEPS } from '../layers-lib/life/rides/draw'
 import { folk } from '../layers-lib/life/rides/folk'
 import { Kit, PART } from '../layers-lib/life/rides/kit'
 import { CRAFT, SHAPES, type Lamp } from '../layers-lib/life/rides/shapes'
@@ -27,7 +27,8 @@ const paints = (kind: string) => PAINTS[kind.split('_')[0]] ?? [[0xf4f3ee, 0x8a8
 const ink = (hex: number) => { const c = new Color(hex); return Math.round(c.r * 255) * 65536 + Math.round(c.g * 255) * 256 + Math.round(c.b * 255) }
 const RAIL = /^(v|iii|i|can|wce|loco|well|hopper|tank|box|lumber)(_|$)/, SMALL = /^(taxi|aqua|quay|yacht|sloop|motor|launch|tender|cruiser|kayak|board|eight|dragon|pilot|tug)$/, LIGHT = [[1, .96, .88], [1, .05, .03], [.1, 1, .35], [1, .95, .84], [1, .04, .02], [1, 1, 1], [1, .97, .9]]
 /** What each run sounds like (core/heard.ts); those not named here are motor boats, null = nothing to hear. */
-const VOICE: Record<string, string> = { kg: 'skytrain', pw: 'skytrain', mi: 'skytrain', yv: 'skytrain', br: 'skytrain', w: 'west coast express', f1a: 'freight', f1b: 'freight', f2: 'freight', f3: 'freight', f4: 'freight', SeaBus: 'seabus', 'Bowen Island ferry': 'ferry', 'Nanaimo ferry': 'ferry', yacht: 'yacht', tug: 'tug', 'tug and barge': 'tug', seaplane: 'seaplane', airliner: 'airliner', helicopter: 'helicopter' }, METRO = /^(skytrain|canada line)/, SILENT = /^(kayak|paddleboard|rowing eight|dragon boat)$/
+const VOICE: Record<string, string> = { kg: 'skytrain', ki: 'skytrain', pw: 'skytrain', bd: 'skytrain', mi: 'skytrain', yv: 'skytrain', br: 'skytrain', w: 'west coast express', f1a: 'freight', f1b: 'freight', f2: 'freight', f3: 'freight', f4: 'freight', SeaBus: 'seabus', 'Bowen Island ferry': 'ferry', 'Nanaimo ferry': 'ferry', yacht: 'yacht', tug: 'tug', 'tug and barge': 'tug', seaplane: 'seaplane', airliner: 'airliner', helicopter: 'helicopter' }, METRO = /^(skytrain|canada line)/, SILENT = /^(kayak|paddleboard|rowing eight|dragon boat)$/
+const voice = (run: string) => VOICE[run] ?? VOICE[run.slice(0, 2)] ?? 'boat' // kga and kgb are trains of kg
 const mixed = (n: number) => { const s = Math.sin(n * 91.7 + 3.1) * 43758.5; return s - Math.floor(s) }, ease = (x: number, a: number, b: number) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
 interface Kind { name: string; near: number; far: number; fine: number; id: number; lamps: Lamp[]; tall: number; wake: number; rail: boolean; craft: boolean; small: boolean; double: boolean; paint: [number, number][] }
 /** tied: it goes no more, but lies at its dock while somebody looks */
@@ -54,7 +55,7 @@ const make: LayerFactory = async ctx => {
   ctx.scene.add(batch, foam, glow)
   const movers: Mover[] = [], states = new Map<Run, State>()
   /** The three kinds of SkyTrain sound different: the first car says which it is. */
-  const voiced = (run: Run) => { const car = kinds[run.gang[0].kind]!.name, kind = VOICE[run.name] ?? 'boat'; return kind !== 'skytrain' ? kind : car.startsWith('i_') ? 'skytrain i' : car.startsWith('can') ? 'canada line' : kind }
+  const voiced = (run: Run) => { const car = kinds[run.gang[0].kind]!.name, kind = voice(run.name); return kind !== 'skytrain' ? kind : car.startsWith('i_') ? 'skytrain i' : car.startsWith('can') ? 'canada line' : kind }
   for (const [n, run] of runs.entries()) {
     const copies = Math.max(1, Math.ceil(run.trip.T / run.trip.every - 1e-6)), size = Math.max(...run.gang.map(b => b.long)), rail = kinds[run.gang[0].kind]!.rail; states.set(run, { phase: -1, on: Array(copies).fill(false), tied: false })
     for (let copy = 0; copy < copies; copy++) movers.push({ run, copy, hints: new Int32Array(run.gang.length * 2), near: new Uint8Array(run.gang.length), own: run.gang.map(b => Math.floor(mixed(n * 7 + Math.round(Math.abs(b.off) * (rail && run.trip.doors.length ? 1 : b.off < 0 ? 3 : 1))) * 255)), ink: run.gang.map((b, i) => { const p = kinds[b.kind]!.paint; return p[(kinds[b.kind]!.rail ? kinds[b.kind]!.name === 'loco' ? run.paint + run.name.length + n : Math.floor(mixed(n + i * 3.7) * 97) : run.paint) % p.length] }), reach: Math.min(REACH * size, 30000), fast: run.rhythm === 'flights' ? 145 : rail ? 24 : 14, rest: 0, slept: 0, walked: 0, held: -1, voice: { id: movers.length, kind: voiced(run), x: 0, y: 0, z: 0, speed: 0, effort: 0, call: 0, which: undefined }, calls: 0, polled: -9 })
@@ -67,7 +68,7 @@ const make: LayerFactory = async ctx => {
   const settle = (r: Run, s: State, copy: number) => { const on = goes(r); s.tied = !on && r.name === 'SeaBus' && !r.paint; s.on[copy] = on || s.tied } // the first SeaBus lies at Waterfront when none sails
   let furled = 0, swell = 1, lamp = 0, n = 0, was = 0, flatsN = 0, lampsN = 0, clock = 0, hour = -1, walked = 0, nearest = 1e9, night = 0, time = 0, off: (() => void) | undefined
   /** Writes one body: where, which way, how it leans, what it shows. */
-  function body(k: Kind, wide: number, x: number, y: number, z: number, fx: number, fy: number, fz: number, bank: number, scale: number, d: number, fine: boolean, look3: number, lights: number, own: number, paint: [number, number], sign = 0) {
+  function body(k: Kind, wide: number, x: number, y: number, z: number, fx: number, fy: number, fz: number, bank: number, scale: number, d: number, fine: boolean, look3: number, lights: number, own: number, paint: [number, number], sign = 0, moored = false) {
     if (n >= SLOTS) return
     let rx = -fz, rz = fx; const l = Math.hypot(rx, rz) || 1; rx /= l; rz /= l; let ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy, sx = rx, sy = 0, sz = rz // right = ahead x up; up = right x ahead
     if (bank) { const cs = Math.cos(bank), sn = Math.sin(bank); sx = rx * cs - ux * sn; sy = -uy * sn; sz = rz * cs - uz * sn; ux = ux * cs + rx * sn; uy *= cs; uz = uz * cs + rz * sn }
@@ -77,7 +78,7 @@ const make: LayerFactory = async ctx => {
     if (d < nearest) nearest = d
     if (lamp > .01 || k.craft || lights) for (const q of k.lamps) {
       if (lampsN >= LAMPS) break; const [qx, qy, qz] = q.at, X = x + (sx * qx + ux * qy - fx * qz) * scale, Y = y + (sy * qx + uy * qy - fy * qz) * scale, Z = z + (sz * qx + uz * qy - fz * qz) * scale; let power = lamp, r = .3, kind = q.kind
-      if (kind === 0 || kind === 6) { if (kind === 0 && !lights) continue; const face = ((eye.x - X) * fx + (eye.y - Y) * fy + (eye.z - Z) * fz) / (Math.hypot(eye.x - X, eye.y - Y, eye.z - Z) || 1); if (face <= 0) continue; r = kind ? .8 : lights === 2 ? .22 : .42; power = (kind ? 5 : lights === 2 ? 2 : 3.4) * (.12 + .88 * face * face) * (.25 + .75 * lamp); if (lights === 2) kind = 1 }
+      if (kind === 0 || kind === 6) { if (kind === 0 ? !lights : moored) continue; /* no landing light at the dock */ const face = ((eye.x - X) * fx + (eye.y - Y) * fy + (eye.z - Z) * fz) / (Math.hypot(eye.x - X, eye.y - Y, eye.z - Z) || 1); if (face <= 0) continue; r = kind ? .8 : lights === 2 ? .22 : .42; power = (kind ? 5 : lights === 2 ? 2 : 3.4) * (.12 + .88 * face * face) * (.25 + .75 * lamp); if (lights === 2) kind = 1 }
       else if (kind === 4 || kind === 5) { const s = (time * .9 + own * .0137 + (kind === 5 ? .5 : 0)) % 1; power = s < .07 || kind === 5 && s > .12 && s < .17 ? 5 * (.4 + .6 * lamp) : 0; r = .45 } else { power *= 1.8; r = .22 }
       if (power < .02) continue; const c = LIGHT[kind], j = lampsN++; lampAt.array[j * 3] = X; lampAt.array[j * 3 + 1] = Y; lampAt.array[j * 3 + 2] = Z; lampGlow.array.set([c[0] * power, c[1] * power, c[2] * power, r], j * 4)
     }
@@ -96,7 +97,9 @@ const make: LayerFactory = async ctx => {
       const g: Body = gang[i], k = kinds[g.kind]!, at = s + face * g.off; if (C.dark.length && under(C, at)) continue
       let scale = 1; if (!C.ring && !k.craft && (leg.open[0] && at < 26 || leg.open[1] && at > C.end - 26)) { scale = Math.min(leg.open[0] ? at / 26 : 1, leg.open[1] ? (C.end - at) / 26 : 1); if (scale < .02) continue }
       const r = g.long * (k.rail ? .36 : .3) * face; q.hints[i * 2] = place(C, at + r, q.hints[i * 2], a); q.hints[i * 2 + 1] = place(C, at - r, q.hints[i * 2 + 1], b)
-      let x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2, fx = a.x - b.x, fy = a.y - b.y, fz = a.z - b.z, l = Math.hypot(fx, fy, fz) || 1; fx /= l; fy /= l; fz /= l
+      let x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2, fx = a.x - b.x, fy = a.y - b.y, fz = a.z - b.z, l = Math.hypot(fx, fy, fz)
+      if (!l) { place(C, at, q.hints[i * 2], b); fx = a.x - b.x; fy = a.y - b.y; fz = a.z - b.z; l = Math.hypot(fx, fy, fz) || 1 } // the course turns back on itself right here, so both ends lie on one spot: it faces the way it will leave
+      fx /= l; fy /= l; fz /= l
       const far = Math.hypot(x - eye.x, y - eye.y, z - eye.z); if (far > reach) continue; if (far > reach * .88) scale *= (reach - far) / (reach * .12)
       let bank = 0, sail = 0, lights = 0, pitch = 0; const own = q.own[i]
       if (k.craft) { place(C, at, q.hints[i * 2], c); x = c.x; y = c.y; z = c.z; pitch = c.pitch * Math.PI / 180; bank = c.bank * Math.PI / 180; l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l; fy = Math.tan(pitch) }
@@ -104,7 +107,7 @@ const make: LayerFactory = async ctx => {
       if (k.small) { const p = own * .7, A = Math.min(.06 / Math.sqrt(g.long) * 2, .04) * swell, T = time * 2 * Math.PI / 3600; bank += A * Math.sin(T * 571 + p); pitch = A * .6 * Math.sin(T * 743 + p * 2) + (/^(motor|cruiser|pilot|launch|tender)$/.test(k.name) ? .06 * ease(speed, 3, 9) : 0); y += .04 * swell * Math.sin(T * 659 + p); fy = pitch } // a little swell
       l = Math.hypot(fx, fy, fz); fx /= l; fy /= l; fz /= l
       const turned = k.rail && g.off < -.1 && many > 1; if (k.rail && many > 1) lights = i ? i === many - 1 ? 2 : 0 : 1; if (turned) { fx = -fx; fy = -fy; fz = -fz }
-      const fine = far < k.fine * quality.range * (q.near[i] ? 1.04 : .96); q.near[i] = fine ? 1 : 0; body(k, g.wide, x, y, z, fx, fy, fz, bank, scale, far, fine, k.rail ? door * (turned ? -1 : 1) : k.craft ? +(speed > .05 || k.name === 'heli') : sail, lights, own, q.ink[i], lights ? leg.sign : 0)
+      const fine = far < k.fine * quality.range * (q.near[i] ? 1.04 : .96); q.near[i] = fine ? 1 : 0; body(k, g.wide, x, y, z, fx, fy, fz, bank, scale, far, fine, k.rail ? door * (turned ? -1 : 1) : k.craft ? +(speed > .05 || k.name === 'heli') : door || sail, lights, own, q.ink[i], lights ? leg.sign : 0)
       if (k.rail) { if (far < 260) { const h = g.long / 2 - .3; l = Math.hypot(fx, fz) || 1; shade(x - fx / l * h, y - .16, z - fz / l * h, x + fx / l * h, z + fz / l * h, 1.75, .55 * (1 - ease(far, 180, 260))) } }
       else if (k.wake && (!k.craft || y < note.level + .3)) {
         if (far < 420) { const h = g.long / 2 + .4; l = Math.hypot(fx, fz) || 1; shade(x - fx / l * h, note.level + .012, z - fz / l * h, x + fx / l * h, z + fz / l * h, g.wide * .62, .4 * (1 - ease(far, 300, 420))) }
@@ -117,7 +120,7 @@ const make: LayerFactory = async ctx => {
   // Heard: trains at whichever car is nearest, a freight train's engine as a second voice (which 'engine'). call goes up when doors are about to close ('doors'), and for a horn ('horn'): a freight train 15 s before a level crossing, but at most every 7 minutes (whistles are banned at most crossings here), ferries as they cast off.
   const list: Voice[] = [], engines = new Map<Mover, Voice>(), quiet = movers.filter(q => !SILENT.test(q.run.name)), harbour: Voice[] = berths.filter(s => s.long > 100).map((s, i) => ({ id: 5000 + i, kind: 'freighter', x: s.x, y: 8, z: s.z, speed: 0, effort: .1 })), gates = f.gate?.data ?? [], blasts = new Map<Trip, [number, string][]>()
   for (const { trip, name } of runs) if (!blasts.has(trip)) { // the moments of every call of a trip
-    const l: [number, string][] = trip.doors.map(d => [d[1] - 3.2, 'doors']), kind = VOICE[name]; blasts.set(trip, l)
+    const l: [number, string][] = trip.doors.map(d => [d[1] - 3.2, 'doors']), kind = voice(name); blasts.set(trip, l)
     if (kind === 'seabus' || kind === 'ferry') for (const g of trip.legs) for (let i = 1; i < g.t.length; i++) if (g.v[i - 1] === 0 && Math.abs(g.s[i] - g.s[i - 1]) > 1) l.push([g.t[i - 1] + 1, 'horn'])
     if (kind === 'freight') { let last = -420; for (let t = 0; t < trip.T; t += 3) { when(trip, t + 15); const c = now.leg.course, front = now.s + now.leg.face * runs.find(r => r.trip === trip)!.half; if (t - last < 420 || front < 0 || front > c.end || under(c, front)) continue; place(c, front, 0, a); for (let i = 0; i < gates.length; i += 2) if (Math.hypot(gates[i] / 100 - a.x, gates[i + 1] / 100 - a.z) < 35) { l.push([t, 'horn']); last = t; break } } }
     l.sort((p, q) => p[0] - q[0])
@@ -140,7 +143,7 @@ const make: LayerFactory = async ctx => {
     for (const v of harbour) if (Math.hypot(v.x - eye.x, v.z - eye.z) < 1500) list.push(v)
     return list
   })
-  const wait = f.edge && folk(f.edge.data, f.spot.data, note, runs, r => r.gang.flatMap(b => doorsOf(kinds[b.kind]!.id).map(d => b.off + d)), (r, t) => states.get(r)!.on[Math.floor(t / r.trip.every)])
+  const wait = f.way && folk(f, note, runs, r => r.gang.flatMap(b => doorsOf(kinds[b.kind]!.id).map(d => b.off + d)), goes, (r, t) => states.get(r)!.on[Math.floor(t / r.trip.every)]) // an older file has no ways: nobody waits
   return { name: 'rides', update(dt, camera) {
     clock += dt; time = day.u.uDayTime.value; night = day.u.uDayNight.value; const w = weather.now; gloom.value = Math.max(ease(w.rain, .02, .05), 1 - ease(w.sight, 1300, 1900), ease(w.snow, .02, .1)); lamp = Math.max(night, gloom.value * .55); clear.value = w.sight / 2.8; swell = 1 + Math.max(w.wind - 3, 0) * .22
     const turn = Math.abs(((w.from - WIND) % 360 + 540) % 360 - 180); furled = Math.min(1, Math.max(0, furled + (turn > 60 || w.wind < 1 ? 1 : -1) * (clock > dt ? dt / 40 : 1))); eye.copy(camera.position); walked += Math.min(eye.distanceTo(last), 1e6); last.copy(eye); ctx.renderer.getSize(screen); pixel.value = 2 * Math.tan(ctx.camera.fov * Math.PI / 360) / screen.y
@@ -150,7 +153,7 @@ const make: LayerFactory = async ctx => {
     }
     if (leapt) for (const q of movers) { q.rest = 0; q.held = -1 } // the clock was set: nothing is where it was
     for (const q of movers) { if (q.rest > walked - q.walked + q.fast * (clock - q.slept)) continue; const s = states.get(q.run)!; if (s.tied) q.held = 0; if (!go(q, s)) { settle(q.run, s, q.copy); q.held = -1 } }
-    for (const s of berths) { const a = s.turn + (s.k.craft ? 0 : .09) * Math.sin((time / 3600 + s.ax * .0137) * 2 * Math.PI), h = s.long / 2 + Math.min(60, s.long); s.fx = Math.sin(a); s.fz = -Math.cos(a); s.x = s.ax - s.fx * h; s.z = s.az - s.fz * h; const d = Math.hypot(s.x - eye.x, s.y - eye.y, s.z - eye.z); ball.center.set(s.x, 15, s.z); ball.radius = s.long * .6; if (!view.intersectsSphere(ball)) continue; body(s.k, 30, s.x, s.y, s.z, s.fx, 0, s.fz, 0, 1, d, d < s.k.fine, 0, 0, 77, s.ink) }
+    for (const s of berths) { const a = s.turn + (s.k.craft ? 0 : .09) * Math.sin((time / 3600 + s.ax * .0137) * 2 * Math.PI), h = s.long / 2 + Math.min(60, s.long); s.fx = Math.sin(a); s.fz = -Math.cos(a); s.x = s.ax - s.fx * h; s.z = s.az - s.fz * h; const d = Math.hypot(s.x - eye.x, s.y - eye.y, s.z - eye.z); ball.center.set(s.x, 15, s.z); ball.radius = s.long * .6; if (!view.intersectsSphere(ball)) continue; body(s.k, 30, s.x, s.y, s.z, s.fx, 0, s.fz, 0, 1, d, d < s.k.fine, 0, 0, 77, s.ink, 0, true) }
     for (let i = n; i < was; i++) if (seen[i]) { batch.setVisibleAt(i, false); seen[i] = 0 }
     batch.visible = n > 0; foam.visible = flatsN > 0; strip.instanceCount = flatsN; for (const x of flat) { x.clearUpdateRanges(); x.addUpdateRange(0, flatsN * 4); x.needsUpdate = flatsN > 0 }
     glow.visible = lampsN > 0; dots.setDrawRange(0, lampsN); lampAt.clearUpdateRanges(); lampAt.addUpdateRange(0, lampsN * 3); lampGlow.clearUpdateRanges(); lampGlow.addUpdateRange(0, lampsN * 4); if (lampsN) lampAt.needsUpdate = lampGlow.needsUpdate = true

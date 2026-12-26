@@ -1,6 +1,6 @@
 // The sky itself. Its colours are display values (not tone mapped), because three mixes fog after tone mapping
 // and the two must meet at the horizon. With env = 1 it gives linear light for reflections instead.
-import { AIR, air } from '../../core/day'
+import { AIR, airUniforms } from '../../core/day'
 import { BoxGeometry, DoubleSide, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three'
 /** Warm light of the city on the night sky, at the horizon. */
 export const CITY = new Vector3(.13, .085, .05)
@@ -8,30 +8,35 @@ export const CITY = new Vector3(.13, .085, .05)
 /** Clouds seen from below, drawn once and repeating: r = heaped clouds, g = high streaks (both: how thick), b = fine wisps. */
 export function cloudMap(renderer: WebGLRenderer) {
   const map = new WebGLRenderTarget(1024, 1024, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, wrapS: RepeatWrapping, wrapT: RepeatWrapping })
-  const quad = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ depthTest: false, vertexShader: 'varying vec2 v; void main() { v = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: /* glsl */`varying vec2 v;
+  const quad = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ depthTest: false, uniforms: { steps: { value: 36 } }, vertexShader: 'varying vec2 v; void main() { v = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: /* glsl */`varying vec2 v;
 float hash(vec2 p, float n, float s) { vec3 q = fract(vec3(mod(p, n), s).xyx * vec3(.1031, .1030, .0973) + s * .137); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p, vec2 n, float s) { p *= n; vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6. - 15.) + 10.);
   #define H(a, b) hash(vec2(mod(i.x + a, n.x), mod(i.y + b, n.y)), 4096., s)
   return mix(mix(H(0., 0.), H(1., 0.), f.x), mix(H(0., 1.), H(1., 1.), f.x), f.y); }
-float puff(vec2 p, float n, float s) { float a = 0., w = .5; for (int i = 0; i < 6; i++) { a += w * (1. - abs(2. * noise(p, vec2(n), s + float(i)) - 1.)); n *= 2.; w *= .52; } return a; }
-float soft(vec2 p, vec2 n, float s) { float a = 0., w = .5; for (int i = 0; i < 6; i++) { a += w * noise(p, n, s + float(i)); n *= 2.; w *= .5; } return a; }
-void main() {
-  vec2 bend = vec2(soft(v, vec2(4.), 3.), soft(v, vec2(4.), 11.)) - .5;
-  float herd = soft(v + bend * .1, vec2(3.), 21.), heap = puff(v + bend * .06, 7., 31.);
-  gl_FragColor = vec4(clamp(herd * 1.15 + heap * .55 - .42, 0., 1.), soft(v + bend * vec2(.3, .05), vec2(3., 11.), 41.), soft(v, vec2(24.), 51.), 1.);
+uniform int steps;
+void main() { // six noises of six octaves each, the later ones bent by the first two. In one loop, the end of which the compiler does not know: written out one by one they took it five times as long
+  vec3 a = vec3(0.), b = vec3(0.);
+  for (int j = 0; j < steps; j++) {
+    int g = j / 6; float i = float(j - g * 6);
+    vec2 p = v + (a.xy - .5) * (g == 2 ? vec2(.1) : g == 3 ? vec2(.06) : g == 4 ? vec2(.3, .05) : vec2(0.)), n = g < 2 ? vec2(4.) : g == 2 ? vec2(3.) : g == 3 ? vec2(7.) : g == 4 ? vec2(3., 11.) : vec2(24.);
+    float o = noise(p, n * exp2(i), (g == 0 ? 3. : float(g) * 10. + 1.) + i); if (g == 3) o = 1. - abs(2. * o - 1.); o *= .5 * pow(g == 3 ? .52 : .5, i);
+    a += o * vec3(g == 0, g == 1, g == 2); b += o * vec3(g == 3, g == 4, g == 5);
+  }
+  gl_FragColor = vec4(clamp(a.z * 1.15 + b.x * .55 - .42, 0., 1.), b.y, b.z, 1.);
 }` })), scene = new Scene(); quad.frustumCulled = false; scene.add(quad)
   renderer.setRenderTarget(map); renderer.render(scene, new OrthographicCamera()); renderer.setRenderTarget(null); quad.geometry.dispose(); quad.material.dispose()
   return map.texture
 }
 
-export function skyDome(clouds: Texture) {
+/** `mirrored`: the one that glass, water and the light from the sky see. It has no stars, and only it is asked for light instead of colours. */
+export function skyDome(clouds: Texture, mirrored = false) {
   const v = () => ({ value: new Vector3() }), f = (value = 0) => ({ value })
   const material = new ShaderMaterial({
-    side: DoubleSide, depthWrite: false,
+    side: DoubleSide, depthWrite: false, defines: mirrored ? { MIRRORED: 1 } : {},
     uniforms: {
       sun: v(), moon: v(), zenith: v(), horizon: v(), glow: v(), halo: v(), disc: v(), cloud: v(), ground: v(),
       shadow: v(), glowAmount: f(), dark: f(), city: f(), env: f(), bright: f(1), px: f(.001), heaps: f(.55), drift: { value: new Vector2() }, clouds: { value: clouds },
-      over: f(), thick: f(), roll: { value: new Vector2() }, haze: v(), uAir: { value: air.low }, uAirUp: { value: air.up }, // bad weather
+      over: f(), thick: f(), roll: { value: new Vector2() }, haze: v(), ...airUniforms, // bad weather
     },
     // at the far plane, after everything solid, so only the sky you can see is shaded
     vertexShader: `varying vec3 d; void main() { d = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.);
@@ -43,9 +48,8 @@ export function skyDome(clouds: Texture) {
     }`,
     fragmentShader: `${AIR} uniform vec3 haze; uniform float over, thick; uniform vec2 roll;
       uniform vec3 sun, moon, zenith, horizon, glow, halo, disc, cloud, shadow, ground; uniform float glowAmount, dark, city, env, bright, px, heaps; uniform vec2 drift; uniform sampler2D clouds; varying vec3 d;
+#ifndef MIRRORED
       float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
-      float noise(vec2 p) { vec2 i = floor(p), t = fract(p); t = t * t * (3. - 2. * t);
-        return mix(mix(hash(vec3(i, 1.)), hash(vec3(i + vec2(1, 0), 1.)), t.x), mix(hash(vec3(i + vec2(0, 1), 1.)), hash(vec3(i + 1., 1.)), t.x), t.y); }
       // one star in some cells of a cube around us; its size is in pixels, so it holds still and sharp
       float stars(vec3 v) {
         vec3 a = abs(v); float face; vec2 q; float m;
@@ -60,6 +64,7 @@ export function skyDome(clouds: Texture) {
         float mag = hash(vec3(cell, face + 41.));
         return smoothstep(1.5, .3, length(v - normalize(s)) / px) * (.18 + .82 * mag * mag * mag);
       }
+#endif
       void main() {
         vec3 v = normalize(d); float up = max(v.y, 0.), s = max(dot(v, sun), 0.);
         float t = .5 + .5 * dot(normalize(v.xz + 1e-5), normalize(sun.xz));
@@ -77,7 +82,9 @@ export function skyDome(clouds: Texture) {
           c = mix(c, cloud, high * (1. - heap)); cover = max(heap, high);
           float lit = clamp(.62 + (d - d2) * 3.4 - .5 * smoothstep(1.05 - heaps, 1.5 - heaps, edge) + .25 * pow(s, 8.), 0., 1.);
           c = mix(c, mix(mix(shadow, horizon, .35 * (1. - near)), cloud, lit), heap * mix(.94, .8, dark));
-          if (dark > 0. && env < .5) c += vec3(.8, .85, 1.) * stars(v) * dark * smoothstep(.02, .18, v.y) * (1. - cover) * smoothstep(.01, .08, r);
+#ifndef MIRRORED
+          if (dark > 0.) c += vec3(.8, .85, 1.) * stars(v) * dark * smoothstep(.02, .18, v.y) * (1. - cover) * smoothstep(.01, .08, r);
+#endif
         }
         if (over > 0.) { // the closed ceiling: rolls of low cloud, darker where they hang lower, all of it paler towards the horizon
           vec2 q = v.xz / (up + .11) * .5; float near = smoothstep(0., .1, up);
@@ -88,16 +95,18 @@ export function skyDome(clouds: Texture) {
           c = mix(c, lid, over); cover = max(cover, over);
         }
         if (uAir.w > 0.) { // haze and fog up to the clouds, or through them
-          float to = max(uAirUp.y > 0. ? max(uAirUp.x - 2.5 * uAirUp.w, cameraPosition.y + 60.) : 1500., 400.) / max(up, .004); float lose = exp(-airLoss(v * min(to, 60000.)) * uAir.w); c = mix(haze * airTint, c, lose); cover = max(cover, 1. - lose);
+          float to = max(uAirUp.y > 0. ? max(uAirUp.x - 2.5 * uAirUp.w, cameraPosition.y + 60.) : 1500., 400.) / max(up, .004); float lose = exp(-airLoss(v * min(to, 60000.)) * uAir.w); c = mix(haze * airTint, c, lose); cover = max(cover, 1. - lose); moonUp *= lose;
         }
+#ifdef MIRRORED
         if (env > .5) {
           c = mix(c, vec3(dot(c, vec3(.3, .6, .1))), .55); c *= vec3(1.03, .98, 1.); /* shade must not turn green */ c = mix(c, ground, smoothstep(0., -.08, v.y));
           gl_FragColor = vec4(pow(c, vec3(2.2)) * mix(1., bright, step(0., v.y)), 1.); return;
         }
+#endif
         if (moonUp > 0.) {
           float face = smoothstep(.0095 + px, .0095 - px, r);
           c += vec3(.22, .27, .4) * (.55 * exp(-r * 55.) + .16 * exp(-r * 8.)) * moonUp * (1. - over);
-          c = mix(c, vec3(.95, .94, .87) * (.86 + .28 * noise(v.xy * 260.) * noise(v.yz * 190.)), face * moonUp * (1. - smoothstep(.2, .7, over)));
+          c = mix(c, vec3(.95, .94, .87) * (.8 + .4 * texture2D(clouds, v.xy * 14.).b * texture2D(clouds, v.yz * 9.).b), face * moonUp * (1. - smoothstep(.2, .7, over)));
         }
         c = mix(c, disc, smoothstep(.99994, .99998, s) * smoothstep(-.002, .002, v.y) * (over + uAir.y > 0. ? pow(1. - min(cover * over, 1.), 3.) : 1.));
         c += (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.06711, .005837)))) - .5) / 255. * step(.001, up);

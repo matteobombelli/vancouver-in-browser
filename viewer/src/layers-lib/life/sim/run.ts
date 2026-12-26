@@ -1,7 +1,7 @@
 import { LOOK, MOVE, SLOTS, STEP, WHAT, X, Z, Y, type Now } from '../state'
 import { World, type Net, type Part } from './world'
 import { traffic } from './traffic'
-import { walkers } from './walkers'
+import { SPARE, walkers } from './walkers'
 import { CheckTraffic } from './check-traffic'
 import { CheckPeople } from './check-people'
 /** Drives the simulation without a page, as life.worker.ts and host.ts do together: tiles come and go with the camera, one state every STEP. Bundled and run by viewer/tools/life.mjs. */
@@ -10,9 +10,10 @@ export interface Frame { w: World; /** s since the start */ t: number; /** this 
 export interface Check { step(f: Frame): void; /** name -> number, or a few words */ report(): Record<string, number | string> }
 /** Counts what must not happen and keeps the first few places, to go and look. */
 export class Faults {
+  /** places kept of each kind (life.mjs --list) */ static most = 4
   n: Record<string, number> = {}; where: string[] = []
   constructor(...names: string[]) { for (const k of names) this.n[k] = 0 }
-  add(what: string, f: Frame, x: number, z: number, more = '') { if (this.n[what]++ < 4) this.where.push(`${what} at ${(x + 491000).toFixed(1)},${(5456000 - z).toFixed(1)} after ${f.t.toFixed(1)} s ${more}`) }
+  add(what: string, f: Frame, x: number, z: number, more = '') { if (this.n[what]++ < Faults.most) this.where.push(`${what} at ${(x + 491000).toFixed(1)},${(5456000 - z).toFixed(1)} after ${f.t.toFixed(1)} s ${more}`) }
 }
 /** A grid of 16 m squares over 4 km that wraps round: who is near whom. */
 export class Near {
@@ -26,9 +27,10 @@ export interface Setup { index: Record<'roads' | 'walks', { name: string; x: num
   /** where the camera is and looks at a time, world metres */ eye(t: number): { eye: [number, number, number]; gaze: [number, number, number]; foot?: boolean }
   hour: number; minutes: number; only?: 'traffic' | 'people'; /** city time at the start */ start?: number; range?: number; /** 0..1, as in core/weather.ts */ rain?: number; snow?: number; /** the railways' level crossings, as they come from the page */ rails?: World['rails']; /** called with every state: pictures */ see?(f: Frame): void }
 const REACH = { roads: 1600, walks: 700 }
-/** ms of work this thread has done: other programs on the machine don't count */
-const cpu = () => { const p = (globalThis as any).process; if (!p?.threadCpuUsage) return performance.now(); const u = p.threadCpuUsage(); return (u.user + u.system) / 1000 }
+/** ms of work this thread has done: other programs on the machine don't count. Windows counts it in lumps of 16 ms, so there it is the time by the clock. */
+const cpu = () => { const p = (globalThis as any).process; if (!p?.threadCpuUsage || p.platform === 'win32') return performance.now(); const u = p.threadCpuUsage(); return (u.user + u.system) / 1000 }
 export function drive(s: Setup) {
+  SPARE.fill = SPARE.warm = Infinity // the same run twice gives the same result, however busy the computer is
   const w = new World(), parts: Part[] = [traffic(w), walkers(w)], idle = new Float32Array(SLOTS * LOOK).fill(-1), here = new Set<string>()
   const f: Frame = { w, t: 0, is: [0, 1].map(() => new Float32Array(SLOTS * MOVE)), was: [0, 1].map(() => new Float32Array(SLOTS * MOVE)), look: [idle, idle], signs: [], parts }
   const on = [s.only !== 'people', s.only !== 'traffic'], checks: (Check | undefined)[] = [on[0] ? new CheckTraffic() : undefined, on[1] ? new CheckPeople() : undefined], ms = [[], []] as number[][], count = [0, 0]

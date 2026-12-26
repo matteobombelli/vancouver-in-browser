@@ -1,7 +1,7 @@
 import { CYCLE, signal } from '../../../core/pace'
-import { BITS, BORN, BRAKE, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, PITCH, RIGHT, SEED, SLOTS, SPEED, WAY, WHAT, WRAP, X, Y, YAW, Z } from '../state'
+import { BITS, BORN, BRAKE, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, PARKED, PITCH, RIGHT, SEED, SLOTS, SPEED, WAY, WHAT, WRAP, X, Y, YAW, Z } from '../state'
 import { KIND, KINDS } from '../vehicles/kinds'
-import { CAR, FOLK, Slots, chance, type Part, type World } from './world'
+import { CAR, FOLK, Slots, chance, parts, type Part, type World } from './world'
 import { Roads } from './traffic-net'
 import { Crowd } from './traffic-crowd'
 /** Vehicles and bicycles. Each one follows the lanes of its `path`; ten times a second it works out how fast it may go from what lies ahead: who drives in front, bends, signals, signs, others' right of way, people, stops (decide), then all move at once (move).
@@ -20,7 +20,7 @@ export class Sim {
   /** character: speed against the limit, seconds kept to the one in front, m/s2, metres kept when standing, s until it reacts to green */ keen = new Float32Array(SLOTS); gap = new Float32Array(SLOTS); quick = new Float32Array(SLOTS); room = new Float32Array(SLOTS); slow = new Float32Array(SLOTS)
   /** metres right of the lane's middle */ side = new Float32Array(SLOTS); /** the part of it that a change of lane still has to undo: at first, metres done, metres in all; the lane it left, and how far ahead of that lane's count it is */ cut = new Float32Array(SLOTS); cutAt = new Float32Array(SLOTS); cutLen = new Float32Array(SLOTS); /** and in height */ cutY = new Float32Array(SLOTS); private rise = new Float32Array(SLOTS); old = new Int32Array(SLOTS).fill(-1); oldBy = new Float32Array(SLOTS); changed = new Float32Array(SLOTS)
   /** the part of it that is on purpose: now, change a metre, wanted */ lean = new Float32Array(SLOTS); leanV = new Float32Array(SLOTS); leanTo = new Float32Array(SLOTS)
-  /** where it will stop: metres ahead, and why */ halt = new Float32Array(SLOTS).fill(FAR); why = new Uint8Array(SLOTS); /** for whom it waits, or -1 */ by = new Int32Array(SLOTS).fill(-1); /** until when it goes first because all wait for each other in a ring */ bold = new Float64Array(SLOTS); /** the lane at whose end it has made its full stop, and when */ stopped = new Int32Array(SLOTS).fill(-1); since = new Float64Array(SLOTS)
+  /** where it will stop: metres ahead, and why */ halt = new Float32Array(SLOTS).fill(FAR); why = new Uint8Array(SLOTS); /** for whom it waits, or -1 */ by = new Int32Array(SLOTS).fill(-1); /** until when it goes first because all wait for each other in a ring */ bold = new Float64Array(SLOTS); /** until when it squeezes past in a narrow street, because the two would stand there for good */ squeeze = new Float64Array(SLOTS); /** the lane at whose end it has made its full stop, and when */ stopped = new Int32Array(SLOTS).fill(-1); since = new Float64Array(SLOTS)
   /** the next NEXT ways through junctions and the next narrow piece: lane, metres to it */ jn = new Int32Array(SLOTS * NEXT).fill(-1); jd = new Float32Array(SLOTS * NEXT); nn = new Int32Array(SLOTS).fill(-1); nd = new Float32Array(SLOTS)
   /** who is in front, and how far */ lead = new Int32Array(SLOTS).fill(-1); leadGap = new Float32Array(SLOTS); /** s it has been standing */ still = new Float32Array(SLOTS)
   /** buses and vans: where along its lane a van will stop (-1 = nowhere), until when it stands, the stop it did last, when it wants to pull out */ errand = new Float32Array(SLOTS).fill(-1); stay = new Float64Array(SLOTS); done = new Int32Array(SLOTS).fill(-1); out = new Float64Array(SLOTS)
@@ -36,8 +36,8 @@ export class Sim {
   /** metres of vehicles on their way through a junction into this lane */ private bound = new Float32Array(0); private bounds = new Int32Array(SLOTS); private nBounds = 0
   // signals, once a step and lane: 0 green, 1 amber, 2 red; s until it changes; s since green began
   private lit = new Uint8Array(0); private litAt = new Int32Array(0); private litLeft = new Float32Array(0); private litSince = new Float32Array(0); tick = 0
-  /** people on each crossing, and when somebody was last */ private folk = new Uint8Array(0); private folkAt = new Float64Array(0); /** the sidewalk (its key) before which it has stopped on its way out of a lane */ private peeked = new Float64Array(SLOTS).fill(-1); private peekedAt = new Float64Array(SLOTS); private folks: number[] = []; /** the user on foot: metres along a lane, 0 = not there */ private foot = new Float32Array(0); private feet: number[] = []; private footWas = [0, 0]
-  /** s until someone reaches a crossing */ private eta = new Float32Array(0); private etas = new Int32Array(4096); private nEtas = 0
+  /** where people are on each crossing (World.on), and where they were in the last second or so: two lots, and when the later one began */ private folk = new Int32Array(0); private trod = new Int32Array(0); private folkAt = new Float64Array(0); /** the sidewalk (its key) before which it has stopped on its way out of a lane */ private peeked = new Float64Array(SLOTS).fill(-1); private peekedAt = new Float64Array(SLOTS); private folks: number[] = []; /** the user on foot: metres along a lane, 0 = not there */ private foot = new Float32Array(0); private feet: number[] = []; private footWas = [0, 0]
+  /** s until someone reaches a crossing */ private eta = new Float32Array(0); private etas = new Int32Array(4096); private nEtas = 0; /** until when people let a vehicle over that has waited long for them */ private let = new Float64Array(0); private lets: number[] = []
   /** the weather: speed against a dry day, distance kept, grip */ private brisk = 1; private apart = 1; private grip = 1
   /** level crossings that are closed */ private shut = new Uint8Array(0); /** the one with blue lights on, or -1 */ call = -1; /** how fast it may pass a red light */ private capped = FAR
   crowd: Crowd
@@ -49,12 +49,12 @@ export class Sim {
   /** More land is about to be there. */ get growing() { return !!this.making }
   /** The people's crossings are new. */
   private crossed() {
-    const n = this.roads.crossKey.length; this.folk = new Uint8Array(n); this.folkAt = new Float64Array(n).fill(-99); this.folks.length = 0; this.eta = new Float32Array(n).fill(FAR); this.nEtas = 0
+    const n = this.roads.crossKey.length; this.folk = new Int32Array(n); this.trod = new Int32Array(n * 2); this.folkAt = new Float64Array(n).fill(-99); this.folks.length = 0; this.eta = new Float32Array(n).fill(FAR); this.nEtas = 0; this.let = new Float64Array(n); this.lets.length = 0
   }
   /** The new net takes the place of the old one: all lane numbers are new. */
   private renew(net: Roads) {
     const was = this.roads, R = this.roads = net; R.inherit(was); this.many = new Uint16Array(R.n); this.from = new Int32Array(R.n); this.coming = new Int32Array(R.n).fill(-1); this.narrow = new Int32Array(R.n).fill(-1); this.bound = new Float32Array(R.n); this.lit = new Uint8Array(R.n); this.litAt = new Int32Array(R.n).fill(-1); this.litLeft = new Float32Array(R.n); this.litSince = new Float32Array(R.n); this.foot = new Float32Array(R.n).fill(-1); this.beg = new Int32Array(R.n); this.begAt = new Float32Array(R.n); this.begTill = new Float32Array(R.n); this.mate = new Int32Array(R.n).fill(-1); this.mates = 0; this.uses = this.nHeads = this.nBounds = 0; this.feet.length = 0; this.crossed()
-    for (let i = this.n - 1; i >= 0; i--) { const v = this.live[i], p = v * PATH, d = this.done[v] < 0 ? -1 : was.stopKey[this.done[v]]; for (let k = 0; k < PATH; k++) this.path[p + k] = R.moved(this.path[p + k]); this.old[v] = R.moved(this.old[v]); this.eager[v] = -1; this.stopped[v] = R.moved(this.stopped[v]); this.jn.fill(-1, v * NEXT, v * NEXT + NEXT); this.nn[v] = R.moved(this.nn[v]); this.seg[v] = -1; this.done[v] = d < 0 ? -1 : R.stopKey.indexOf(d)
+    for (let i = this.n - 1; i >= 0; i--) { const v = this.live[i], p = v * PATH, d = this.done[v] < 0 ? -1 : was.stopKey[this.done[v]]; for (let k = 0; k < PATH; k++) this.path[p + k] = R.moved(this.path[p + k]); this.old[v] = R.moved(this.old[v]); this.eager[v] = -1; this.rolls[v] = R.moved(this.rolls[v]); this.slipTo[v] = R.moved(this.slipTo[v]); this.stopped[v] = R.moved(this.stopped[v]); this.jn.fill(-1, v * NEXT, v * NEXT + NEXT); this.nn[v] = R.moved(this.nn[v]); this.seg[v] = -1; this.done[v] = d < 0 ? -1 : R.stopKey.indexOf(d)
       if (this.path[p + NOW] < 0) this.remove(i); else for (let k = NOW + 1, cut = false; k < PATH; k++) if (cut ||= this.path[p + k] < 0) this.path[p + k] = -1 }
     this.crowd.rebuilt()
   }
@@ -71,7 +71,7 @@ export class Sim {
     this.s[i] = s; this.v[i] = v; this.a[i] = 0; this.len[i] = K.L + (T ? K.joint![0] - K.L / 2 + K.joint![1] + T.L / 2 : 0); this.wide[i] = K.W; this.thin[i] = +bike; this.base[i] = K.front + K.rear
     // people drive 3 to 12 % over the limit in town; a few keep to it or stay below
     this.keen[i] = bike ? 1 : big ? .98 + .04 * bell(1) : 1.04 + .09 * bell(1); this.gap[i] = bike ? .9 : (big ? 1.5 : 1.15) + .3 * bell(2); this.quick[i] = K.quick * (1 + .15 * bell(3)); this.room[i] = bike ? .8 : 2 + .6 * bell(4); this.slow[i] = .7 + .5 * bell(5)
-    this.side[i] = this.cut[i] = this.lean[i] = this.leanV[i] = this.leanTo[i] = 0; this.cutLen[i] = this.rise[i] = 0; this.old[i] = this.eager[i] = -1; this.changed[i] = this.clock - 5 * r(6); this.halt[i] = FAR; this.why[i] = 0; this.by[i] = -1; this.bold[i] = 0; this.stopped[i] = -1; this.nn[i] = -1; this.jn.fill(-1, i * NEXT, i * NEXT + NEXT); this.lead[i] = -1; this.still[i] = 0; this.errand[i] = -1; this.stay[i] = 0; this.done[i] = -1; this.out[i] = 0; this.hang[i] = 9; this.peeked[i] = -1; this.peekedAt[i] = -9; this.push[i] = -99; this.bits[i] = FRESH; this.way[i] = r(7) * 900; this.seg[i] = -1
+    this.side[i] = this.cut[i] = this.lean[i] = this.leanV[i] = this.leanTo[i] = 0; this.cutLen[i] = this.rise[i] = 0; this.old[i] = this.eager[i] = this.rolls[i] = this.slipTo[i] = -1; this.changed[i] = this.clock - 5 * r(6); this.halt[i] = FAR; this.why[i] = 0; this.by[i] = -1; this.bold[i] = this.squeeze[i] = 0; this.stopped[i] = -1; this.nn[i] = -1; this.jn.fill(-1, i * NEXT, i * NEXT + NEXT); this.lead[i] = -1; this.still[i] = 0; this.errand[i] = -1; this.stay[i] = 0; this.done[i] = -1; this.out[i] = 0; this.hang[i] = 9; this.peeked[i] = -1; this.peekedAt[i] = -9; this.push[i] = -99; this.bits[i] = FRESH; this.way[i] = r(7) * 900; this.seg[i] = -1
     if (bike) { this.keen[i] = (kind === KIND['e-bike'] || kind === KIND['road bike'] ? 6.6 : kind === KIND.scooter ? 6 : 5) * (1 + .15 * bell(1)); this.lean[i] = this.leanTo[i] = this.bikeSide(lane) }
     this.side[i] = this.lean[i]; const o = i * LOOK; this.look[o + WHAT] = this.crowd.empty ? -1 : kind /* nobody sees them while the town is made ready */; this.look[o + SEED] = Math.floor(r(8) * 65536); this.look[o + MORE] = Math.max(route, 0); this.look[o + BORN] = this.w.now.time; this.news = true
     this.axles(i, true)
@@ -182,11 +182,15 @@ export class Sim {
   /** Where people are on the road: crossings, and the user on foot. */
   private people() {
     const w = this.w, R = this.roads; for (const c of this.folks) this.folk[c] = 0; this.folks.length = 0
-    for (const [k, n] of w.on) if (n > 0) { const c = R.crossing.get(k); if (c !== undefined) { this.folk[c] = 1; this.folkAt[c] = this.clock; this.folks.push(c) } }
+    for (const [k, n] of w.on) if (n) { const c = R.crossing.get(k), T = this.trod; if (c !== undefined) { const age = this.clock - this.folkAt[c]; if (age > .8) { T[c * 2 + 1] = age > 1.6 ? 0 : T[c * 2]; T[c * 2] = 0; this.folkAt[c] = this.clock } T[c * 2] |= n; this.folk[c] = n; this.folks.push(c) } }
     this.mingle(); for (const l of this.feet) this.foot[l] = -1; this.feet.length = 0; if (!w.now.foot) return
     const [x, , z] = w.now.eye, vx = (x - this.footWas[0]) * 7, vz = (z - this.footWas[1]) * 7, near = Math.hypot(vx, vz) < 6, y = w.now.eye[1] - 1.7; this.footWas[0] = x; this.footWas[1] = z
     for (const l of R.round(x, z)) for (let ahead = 0; ahead < (near ? 3 : 1); ahead++) { // where the user is, and will be in .7 and 1.4 s
       if (R.near(l, x + vx * ahead, z + vz * ahead) > 1.9 + (R.kind[l] === 1 ? .3 : 0)) continue; const s = R.ns; R.at(l, s); if (Math.abs(R.py - y) > 2.5) continue; if (this.foot[l] < 0) this.feet.push(l); this.foot[l] = this.foot[l] < 0 ? Math.max(s, 0) : Math.min(this.foot[l], s) }
+  }
+  /** Is somebody on crossing entry c where a vehicle `half` metres wide to each side drives over it, or was there within the last second? */
+  private trodden(c: number, half: number, lately = false) {
+    const R = this.roads, x = R.over[c]; let n = this.folk[x]; if (lately) { const age = this.clock - this.folkAt[x]; if (age < 1.6) n |= this.trod[x * 2] | (age < .8 ? this.trod[x * 2 + 1] : 0) } return n !== 0 && (n & parts(R.crossLen[x], R.overOn[c] - half, R.overOn[c] + half)) !== 0
   }
   private light(l: number) {
     if (this.litAt[l] !== this.tick) { const g = this.roads.sig, axes = Math.max(g[l * 3 + 2], 1), s = signal(this.time, g[l * 3], g[l * 3 + 1], axes); this.litAt[l] = this.tick; this.lit[l] = s.light === 'green' ? 0 : s.light === 'amber' ? 1 : 2; this.litLeft[l] = s.left; this.litSince[l] = CYCLE / axes - 5 - s.left }
@@ -213,7 +217,7 @@ export class Sim {
   private stop(d: number, why: number, by = -1) { if (d < 0) d = 0; if (d < this.stopIn) { this.stopIn = d; this.stopWhy = why; this.stopBy = by } }
   private decide(v: number, dt: number) {
     const R = this.roads, path = this.path, p = v * PATH + NOW, K = this.kind[v], on = KINDS[K].on, bike = on === 8, u = this.v[v], s0 = this.s[v], L = this.len[v], W = this.wide[v], keen = this.keen[v] * this.brisk, bus = this.route[v]
-    const reach = 14 + u * 3 + u * u / 3, lateral = (bike ? 1.1 : on === 1 ? 1 : .62) * this.grip, side = this.side[v]
+    const berth = W / 2 + (L > 7 ? 1.5 : 1.1) /* to people on a crossing */, reach = 14 + u * 3 + u * u / 3, lateral = (bike ? 1.1 : on === 1 ? 1 : .62) * this.grip, side = this.side[v]
     this.acc = 9; this.after = -1; this.stopIn = FAR; this.stopWhy = 0; this.stopBy = -1; let nj = v * NEXT; const mj = nj + NEXT; for (let c = nj; c < mj; c++) this.jn[c] = -1; this.nn[v] = -1; let nc = 0, top = 99, lead = -1, leadGap = FAR, dist = -s0, l = path[p], lean = bike ? this.bikeSide(l) : 0, signalSide = 0
     if (bike && lean > .3 && path[p + 1] >= 0 && R.turn[path[p + 1]] === 1 && R.len[l] - s0 < 35) { let free = true; for (let e = this.from[l], z = e + this.many[l]; e < z; e++) if (this.who[e] !== v && !this.thin[this.who[e]] && this.rear[e] < s0 + 1 && this.front[e] > s0 - 4 - 1.5 * this.v[this.who[e]]) free = false; if (free || side < .6) lean = 0 } // to turn left it takes the middle of the lane in time
     const lo = Math.min(side, this.lean[v]), hi = Math.max(side, this.lean[v]), was = this.old[v]; if (was >= 0) { // while it changes lanes, who is in front on the old one still counts
@@ -222,7 +226,7 @@ export class Sim {
     if (this.stay[v] > this.clock) this.stop(0, HALT)
     if (this.eager[v] === l) if (was >= 0) this.eager[v] = -1; else { this.stop(Math.max(R.len[l] - 11 - s0, u * u / 5), HALT); signalSide = path[p + 1] >= 0 && this.toward(l, path[p + 1]) > 0 ? RIGHT : LEFT } // a bus that has not found a gap yet
     if (this.errand[v] >= 0) { const d = this.errand[v] - s0; lean = Math.max(0, R.width[l] / 2 - W / 2 - .2); this.stop(Math.max(d, 0), HALT); if (u < .1 && d < 1) { this.stay[v] = this.clock + 15 + 45 * chance(v * 31 + this.tick); this.errand[v] = -1; this.leanTo[v] = lean } }
-    if (this.begTill[l] > this.clock && this.beg[l] !== v && u < 9) { const d = this.begAt[l] - s0 - 1; if (d > 0 && d < 30 && u * u < 3 * d) this.stop(d, HALT, this.beg[l]) }
+    if (this.begTill[l] > this.clock && this.beg[l] !== v && u < 9) { const d = this.begAt[l] - s0 - 1; if (d > 0 && d < 30 && u * u < 3 * d) this.stop(d, HALT, this.beg[l]); else if (u < .3 && d > -2 && this.begAt[l] > R.len[l] - 1) this.stop(0, HALT, this.beg[l]) }
     const calls = this.call >= 0 && !bike, room = calls && v !== this.call ? this.heed(v) : 0; this.capped = FAR
     let easy = false; if (room && R.kind[l] !== 1 && R.right[l] < 0 && R.against[l] < 0 && this.stay[v] < this.clock && (R.left[l] >= 0 ? path[this.call * PATH + NOW] !== l : R.opposite(l) >= 0)) { // over to the right; where there is one lane each way, stop there. On wider roads its own lane keeps going and clears when it can
       lean = Math.max(0, R.width[l] / 2 - W / 2 - .15); signalSide = RIGHT; if (R.left[l] >= 0 || room > 2) easy = true; else if (lean > .25 && u * u / 4 + 1 < R.len[l] - s0) this.stop(u < 1 ? 0 : u * u / 4, HALT) }
@@ -239,6 +243,7 @@ export class Sim {
         for (let e = a; e < a + n; e++) {
           if (lead >= 0 && (this.front[e] > last || this.rear[e] + dist >= leadGap)) { if (this.front[e] > last) break; continue }
           const o = this.who[e]; if (o === v || this.front[e] + dist < 0 && this.rear[e] + dist < .01) continue
+          if (!k && this.slipTo[v] === l && this.rear[e] < s0 && this.front[e] < s0 + 1) continue // he stands at the bar beside the bus and lets it go: his nose may be a little further ahead
           if (this.front[e] < s0 && !k) { if (this.thin[o] && !bike && this.front[e] > s0 - L - 2.5 && this.off[e] > side) lean = Math.min(lean, Math.max(this.off[e] - (W + this.wide[o]) / 2 - .95, -1.4)); continue } // not back in front of a bicycle yet
           const gap = this.rear[e] + dist; if (!k && this.front[e] === s0 && o > v) continue
           const f = this.off[e], beside = this.old[o] >= 0 && gap > 0 && this.changed[o] > this.clock - 9 ? 0 /* he is coming over */ : k ? Math.abs(f - this.lean[v]) : Math.max(0, f - hi, lo - f), touch = (W + this.wide[o]) / 2, thin = this.thin[o] === 1
@@ -253,9 +258,9 @@ export class Sim {
         if (lead >= 0) { this.acc = Math.min(this.acc, this.follow(v, leadGap, lead)); const h = this.halt[lead]; if (h < 40 && this.v[lead] < 1) this.stop(leadGap + h, this.why[lead], lead) }
       }
       // people on the crossings, and the user
-      if (!k && !bike && s0 < L) { const b = path[p - 1]; if (b >= 0) for (let c = R.over0[b]; c < R.over0[b + 1]; c++) if (this.folk[R.over[c]] && s0 + R.len[b] - R.overAt[c] < L + 1) top = Math.min(top, 1.3) } // the rear still on one
-      for (let c = R.over0[l]; c < R.over0[l + 1]; c++) { const d = dist + R.overAt[c] - 3.1, x = R.over[c]; if (d < -1.5) { if (d > -5 - L * .5 && this.folk[x] && !bike) top = Math.min(top, .9); continue } // on it already: at walking pace, they go round
-         if (nc < 12) { this.crossD[nc] = d; this.crossL[nc] = 5; this.crossIn[nc++] = +(R.crossGuard[x] === 1 && R.kind[l] === 1 && R.overAt[c] < R.len[l] / 3) } if (this.folk[x] || k && R.kind[l] === 1 && R.turn[l] && this.clock - this.folkAt[x] < (this.still[v] > 20 ? .7 : 2.5)) this.stop(Math.max(d, 0), PEOPLE); if (R.crossGuard[x] === 2 && !bike && d > -.5 && this.peeked[v] !== R.crossKey[x] && !(d < 4 && this.clock - this.peekedAt[v] < 5) && R.kind[l] !== 0) { this.stop(Math.max(d, 0), SIGN); if (u < .1 && d < 1.2) { this.peeked[v] = R.crossKey[x]; this.peekedAt[v] = this.clock } } if (R.crossGuard[x] !== 1) this.arrive(x, d + 3.1, u) }
+      if (!k && !bike && s0 < L) { const b = path[p - 1]; if (b >= 0) for (let c = R.over0[b]; c < R.over0[b + 1]; c++) if (s0 + R.len[b] - R.overAt[c] < L + 1 && this.trodden(c, berth)) top = Math.min(top, 1.3) } // the rear still on one
+      for (let c = R.over0[l]; c < R.over0[l + 1]; c++) { const d = dist + R.overAt[c] - 3.1, x = R.over[c]; if (d < -1.5) { if (d > -5 - L * .5 && this.trodden(c, berth)) top = Math.min(top, bike ? 1.4 : .9); continue } // on it already: at walking pace, they go round
+         if (nc < 12) { this.crossD[nc] = d; this.crossL[nc] = 5; this.crossIn[nc++] = +(R.crossGuard[x] === 1 && R.kind[l] === 1 && R.overAt[c] < R.len[l] / 3) } if (this.trodden(c, berth, k > 0 && R.kind[l] === 1 && R.turn[l] > 0 && this.still[v] < 20)) { this.stop(Math.max(d, 0), PEOPLE); if (!bike && this.still[v] > 15 && d < 1.5 && R.crossGuard[x] !== 1) { if (!this.let[x]) this.lets.push(x); this.let[x] = this.clock + 6 } } if (bike && R.crossGuard[x] === 2 && R.kind[l] !== 0) top = Math.min(top, Math.sqrt(4 + 2.4 * Math.max(d, 0))) /* a bicycle does not stop to look, but rolls so slowly over the sidewalk that it still can */; if (R.crossGuard[x] === 2 && !bike && d > -.5 && this.peeked[v] !== R.crossKey[x] && !(d < 4 && this.clock - this.peekedAt[v] < 5) && R.kind[l] !== 0) { this.stop(Math.max(d, 0), SIGN); if (u < .1 && d < 1.2) { this.peeked[v] = R.crossKey[x]; this.peekedAt[v] = this.clock } } if (R.crossGuard[x] !== 1) this.arrive(x, d + 3.1, u) }
       if (this.mate[l] >= 0) { lean = this.among(v, l, dist, k, W, lean, bike); top = Math.min(top, this.cap) }
       if (this.foot[l] >= 0) { const d = dist + this.foot[l] - 4; if (d > (u < 1.5 ? -4 - L : -4)) this.stop(Math.max(d, 0), PEOPLE) } // beside a standing car too: it waits
       // the tracks: nobody stands on them, nobody drives onto them once the bells ring
@@ -268,7 +273,7 @@ export class Sim {
       dist += len; if (dist > reach || dist > this.stopIn) break
       const n = path[p + k + 1]; if (n < 0) { if (dist < 150) this.crowd.plan(v); if (R.end[l] === 5) this.stop(Math.max(dist - 1, 0), HALT); break }
       this.gate(v, l, n, dist, k, u, L)
-      if (!this.leads(l, n)) { const m = R.next[R.next0[l]]; if (nj < mj && m >= 0 && R.kind[m] === 1) { this.jn[nj] = m; this.jd[nj] = dist } break } // it has to change lanes first
+      if (!this.leads(l, n)) { if (bus > 0 && !k) { this.open_[v] = +(this.stopIn >= dist); this.stop(Math.max(dist - .9, 0), HALT) } const m = R.next[R.next0[l]]; if (nj < mj && m >= 0 && R.kind[m] === 1) { this.jn[nj] = m; this.jd[nj] = dist } break } // it has to change lanes first
       if (R.kind[n] === 1 && R.turn[n] && dist < 12 + u * 2.6) signalSide ||= R.turn[n] === 2 ? RIGHT : LEFT
       l = n
     }
@@ -281,6 +286,7 @@ export class Sim {
       signalSide = LEFT; if (this.canGo(v, l)) this.out[v] = 0; else this.stop(0, HALT)
     }
     if (this.stay[v] > this.clock) { lean = this.leanTo[v]; if (on !== 4) signalSide = LEFT | RIGHT }
+    const ends = !bike && bus <= 0 && R.end[l] === 5 && path[p + 1] < 0 && R.len[l] - s0 < 40 && v !== this.call; if (ends) { lean = Math.max(lean, R.width[l] / 2 - W / 2 - .15); signalSide = u < .1 ? 0 : RIGHT } // home: to the kerb at the end of the street, and all lights off
     if (this.old[v] >= 0) signalSide = this.cut[v] > 0 ? LEFT : RIGHT; if (lean < -.3 && !bike) lean = this.oncoming(v, l, lean, W, u); this.leanTo[v] = lean
     if ((this.tick + v & 7) === 0 && this.still[v] > 4) this.ring(v)
     if ((this.tick + v & 7) === 0 && !bike) this.change(v, l, lead, leadGap, top)
@@ -290,7 +296,7 @@ export class Sim {
       else acc = Math.min(acc, (Math.sqrt(2 * brake * stop) - u) / .5) }
     this.halt[v] = stop; this.why[v] = this.stopWhy; this.by[v] = this.stopBy >= 0 ? this.stopBy : lead >= 0 ? lead : this.after; this.lead[v] = lead; this.leadGap[v] = leadGap
     const a = this.a[v]; acc = Math.max(-7.5, Math.min(acc, a + 3 * dt)); if (acc < a - 5 * dt && acc > -3.2) acc = Math.max(acc, a - 5 * dt); else if (acc < a - 25 * dt) acc = a - 25 * dt; this.a[v] = acc
-    this.bits[v] = this.bits[v] & (DOORS | FRESH) | signalSide | (acc < -.7 || u < .1 && (stop < 1 || leadGap < 6) ? BRAKE : 0)
+    this.bits[v] = this.bits[v] & (DOORS | FRESH) | signalSide | (ends && this.still[v] > 3 ? PARKED : acc < -.7 || u < .1 && (stop < 1 || leadGap < 6) ? BRAKE : 0)
   }
   /** Someone with blue lights comes: 2 from behind, 1 from ahead: over to the right and stop; 3 it is close ahead: roll on slowly, so that it has the middle of the road. Once it is stuck itself, all go on, or nobody would. */
   private heed(v: number) {
@@ -330,7 +336,7 @@ export class Sim {
   /** Narrow pieces that begin d metres ahead (below 0: I can no longer wait anywhere before them) with lane n (number x on the path): is someone coming the other way, or there first, or is there no room behind them? by: the place to wait before them, if I can't use it; to: metres to where I would wait. */
   /** it can't go through as long as others are in there or there is no room behind: then let the others come */ private full: boolean[] = new Array(SLOTS).fill(false)
   private narrows(v: number, n: number, x: number, d: number, L: number, by: number, to: number) {
-    const R = this.roads, P = v * PATH; this.full[v] = false; const rolls = this.v[v] ** 2 > 6 * to + .5; if (this.nn[v] < 0) { this.nn[v] = n; this.nd[v] = rolls ? -1 : d } const due = (d: number, v: number) => d / Math.max(this.v[v], 2) - Math.min(this.still[v], 60) / 2 /* who has waited long goes before who has just come */, mine = d < 0 ? d - 99 : due(d, v), first = R.against[n], bold = this.bold[v] > this.clock || rolls, clear = by >= 0 && R.kind[by] !== 1 ? Math.min(R.hold(n, by) + 1, R.len[by] - 2) : this.still[v] > 3 ? d < 0 ? -1.2 : -.4 : .3
+    const R = this.roads, P = v * PATH; this.full[v] = false; if (this.squeeze[v] > this.clock) return false; const rolls = this.v[v] ** 2 > 6 * to + .5; if (this.nn[v] < 0) { this.nn[v] = n; this.nd[v] = rolls ? -1 : d } const due = (d: number, v: number) => d / Math.max(this.v[v], 2) - Math.min(this.still[v], 60) / 2 /* who has waited long goes before who has just come */, mine = d < 0 ? d - 99 : due(d, v), first = R.against[n], bold = this.bold[v] > this.clock || rolls, clear = by >= 0 && R.kind[by] !== 1 ? Math.min(R.hold(n, by) + 1, R.len[by] - 2) : this.still[v] > 3 ? d < 0 ? -1.2 : -.4 : .3
     for (let q = R.next0[first]; q < R.next0[first + 1]; q++) { const o = R.next[q]; if (o >= 0 && R.kind[o] !== 1 && this.many[o]) { const e = this.from[o]; if (this.who[e] !== v && this.rear[e] < (bold ? .3 : clear)) { this.met = this.who[e]; return this.full[v] = true } } } // hardly out yet
     let ahead = L // those who go through before me need a place behind it too
     for (let q = n; q >= 0; q = x < PATH - 1 ? this.path[P + ++x] : -1) {
@@ -345,13 +351,13 @@ export class Sim {
   private clash(v: number, m: number, d: number, k: number, u: number, lead: number, leadGap: number) {
     const R = this.roads, Q = R.zone, L = this.len[v], wide = this.tail[v] >= 0 ? 2.5 : this.wide[v] > 2.3 ? 1.5 : 0, from = k ? this.path[v * PATH + NOW + k - 1] : -1, end = from >= 0 ? R.end[from] : 0, signalled = end === 1 || end === 7, onRed = signalled && k > 0 && v !== this.call && this.light(from) === 2; if (onRed && this.stopped[v] !== from) return
     const top = this.pace(v, m, lead, leadGap), wait = d <= 0 ? 0 : this.still[v] > 25 ? .3 : .8, ticket = k && (end === 2 || end === 4) && this.stopped[v] === from ? this.since[v] : 0, line = Math.max(d - .5 - this.slow[v] * .8, 0), inside = d <= 0
-    const bold = this.bold[v] > this.clock; let soft = FAR, hard = FAR, softBy = -1, hardBy = -1 // where to wait for someone who is coming, for someone who is there
+    const bold = this.bold[v] > this.clock; let soft = FAR, hard = FAR, softBy = -1, hardBy = -1, left = false // where to wait for someone who is coming, for someone who is there
     for (let i = R.foe0[m]; i < R.foe0[m + 1]; i++) {
       const f = R.foe[i], n = this.many[f], c0 = this.coming[f]; if (!n && c0 < 0) continue; if (R.rank[i] === 9) R.look(i, m)
       const m0 = Q[i * 4], m1 = Q[i * 4 + 1], f0 = Q[i * 4 + 2], f1 = Q[i * 4 + 3], start = d + m0 - .7 - wide, out = d + m1 + L, join = R.joins[i] === 1; if (m0 === Infinity || out < 0) continue
-      const rank = onRed ? 1 : R.rank[i], tIn = this.takes(u, start, top), tOut = this.takes(u, out, top); let block = 0, by = -1
+      const rank = onRed ? 1 : R.rank[i], tIn = this.takes(u, start, top), tOut = this.takes(u, out, top); let block = 0, by = -1; const late = n > 0 && signalled && !onRed && !inside && this.over(f)
       for (let e = this.from[f], z = e + n; e < z && block < 2; e++) {
-        const o = this.who[e], front = this.front[e], fat = this.tail[o] >= 0 ? 2.5 : this.wide[o] > 2.3 ? 1.2 : 0; if (o === v || this.rear[e] > f1 + .3 + fat || bold && this.v[o] < 2 && !(front > f0 && this.body(o, m))) continue; const seen = block; const there = front > f0 + (this.v[o] < .5 ? .4 : -.6), topF = this.pace(o, f, this.lead[o], this.leadGap[o]), t = this.takes(this.v[o], f0 - front, topF), waits = !there && this.halts(o, Math.max(f0 - front - .2, this.v[o] < .5 ? .6 : 0)), extra = join ? Math.max(0, this.v[o] - top) * (inside ? .2 : .5) : 0
+        const o = this.who[e], front = this.front[e], fat = this.tail[o] >= 0 ? 2.5 : this.wide[o] > 2.3 ? 1.2 : 0; if (o === v || this.rear[e] > f1 + .3 + fat || bold && this.v[o] < 2 && !(front > f0 && this.body(o, m))) continue; if (late && front > 1) { left = true; block = 1; by = o; break } /* from the last green, not out yet: let it clear the junction, or four of them end up nose to flank in the middle */ const seen = block; const there = front > f0 + (this.v[o] < .5 ? .4 : -.6), topF = this.pace(o, f, this.lead[o], this.leadGap[o]), t = this.takes(this.v[o], f0 - front, topF), waits = !there && this.halts(o, Math.max(f0 - front - .2, this.v[o] < .5 ? .6 : 0)), extra = join ? Math.max(0, this.v[o] - top) * (inside ? .2 : .5) : 0
         if (join) { // we end on the same lane: whoever is nearer to it goes ahead, the other falls in behind
           const mine = d + R.len[m], theirs = R.len[f] - front
           if (theirs < mine || theirs === mine && o < v) { if (start > -.5 && !there && (waits || rank < 0) || this.v[o] < .3 && this.by[o] === v && this.why[o] === YIELD && !this.body(o, m)) continue /* it waits for us */; const gap = mine - theirs - this.len[o]; if (!(u > 1.2 && u * u > 5 * Math.max(start, .1)) && (start > 0 && tIn < this.gone(o, f0 + 2 - this.rear[e], topF) + .4 || rank > 0 && !inside && gap < 4)) block = there ? 2 : 1; else { const a = this.follow(v, Math.max(gap, .3), o); if (a < this.acc) { this.acc = a; this.after = o } } if (block > seen) by = o; continue }
@@ -369,7 +375,7 @@ export class Sim {
       }
       if (!block) continue
       // where to wait: at the bar, or, turning left on green, in the middle
-      if (!inside && !(signalled && !onRed && R.turn[m] === 1 && m0 > 4 && !this.many[m]) && (u < 1.5 || u * u < 10 * line)) { this.stop(line, YIELD, by); return }
+      if (!inside && (left || !(signalled && !onRed && R.turn[m] === 1 && m0 > 4 && !this.many[m])) && (u < 1.5 || u * u < (left ? 6 : 10) * line)) { this.stop(line, YIELD, by); return }
       if (u > 1.2 && u * u > (block > 1 ? Math.max(18 * start, 13 * start + 13) : 7 * start + 7)) continue // too late to stop, even with the nose a little too far in
       if (block > 1) { if (start < hard) { hard = start; hardBy = by } } else if (start < soft) { soft = start; softBy = by }
     }
@@ -381,12 +387,14 @@ export class Sim {
     } }
     if (across && soft < hard) { at = hard; by = hardBy } if (at < FAR) this.stop(inside || at > d + 2 ? at : line, YIELD, by)
   }
+  /** Is the light that leads to way f red by now? Who is still on it came with the last green. */
+  private over(f: number) { const R = this.roads, p = R.pred0[f] < R.pred0[f + 1] ? R.pred[R.pred0[f]] : -1; return p >= 0 && (R.end[p] === 1 || R.end[p] === 7 && R.sig[p * 3 + 2] > 1) && this.light(p) === 2 }
   /** s that count for o against v where nobody has the right of way: the faster one goes first if it is close */
   private first(o: number, v: number) { return this.v[o] > this.v[v] || this.v[o] === this.v[v] && o < v ? .6 : -.6 }
   /** Is o's body really on lane m? */
   private body(o: number, m: number) { const R = this.roads; return R.near(m, this.fx[o], this.fz[o]) < 2 || R.near(m, this.rx[o], this.rz[o]) < 2 || R.near(m, (this.fx[o] + this.rx[o]) / 2, (this.fz[o] + this.rz[o]) / 2) < 2 }
   /** If everyone waits for someone and the last one for the first, one of them has to begin. */
-  private ring(v: number) { let o = this.by[v]; for (let i = 0; i < 12 && o >= 0 && o !== v; i++) { if (this.bold[o] > this.clock || this.still[o] < 2) return; o = this.by[o] } if (o === v) this.bold[v] = this.clock + 8 }
+  private ring(v: number) { if (this.full[v] && this.still[v] > 70 && this.still[v] % 70 < 1 && this.crowd.detour(v)) { this.full[v] = false; return } /* the street it wants to go into never empties */ let o = this.by[v]; for (let i = 0; i < 12 && o >= 0 && o !== v; i++) { if (this.bold[o] > this.clock || this.still[o] < 2) return; o = this.by[o] } if (o !== v) return; if (this.why[v] === NARROW && this.still[v] > 25) { if (this.crowd.detour(v)) return; if (this.still[v] > 45) this.squeeze[v] = this.clock + 10 } this.bold[v] = this.clock + 8 }
   /** Where to drive to pass entry e of lane l: 1.2 m from a bicycle, less (but .9) where that would lead far over the middle of the road. */
   private aside(l: number, e: number, W: number, touch: number, thin: boolean) { const at = this.off[e] - touch, most = W / 2 - this.roads.width[l] / 2 - .3; return thin ? Math.max(at - 1.2, Math.min(at - .9, most)) : at - .5 }
   /** Room to pull out round someone slow or standing at the right edge (entry e of lane l, gap metres ahead)? */
@@ -435,26 +443,39 @@ export class Sim {
   private change(v: number, l: number, lead: number, gap: number, top: number) {
     if (this.old[v] >= 0 || this.stay[v] > this.clock || this.out[v]) return; const R = this.roads, p = v * PATH + NOW, n = this.path[p + 1], left = R.len[l] - this.s[v], u = this.v[v]; if (n < 0 && this.route[v] <= 0 || R.kind[l] === 1) return
     if (this.route[v] > 0) { // its stop is on the kerb lane: over there in time, and stay there until it is done
-      if (this.stopOn(v, l, this.s[v])) return
+      if (this.stopOn(v, l, this.s[v])) { this.eager[v] = -1 /* it looked for a gap before the stop came into sight */; return }
       let x = n, m = p + 1; while (x >= 0 && R.kind[x] === 1 && m < p + 5) x = this.path[++m]
       if (R.right[l] >= 0 && x >= 0 && x !== n && R.right[x] >= 0 && left < 130 && this.stopOn(v, R.right[x], 0, 70) && this.shift(v, l, R.right[l], 1, left, true)) { this.path.fill(-1, p + 1, p + PATH - NOW); this.crowd.plan(v); return } // or soon after the next junction
       for (let t = R.right[l], k = 0; t >= 0 && k < 2; t = R.right[t], k++) if (this.stopOn(v, t, this.s[v] + R.len[t] - R.len[l] + 6)) { if (this.shift(v, l, R.right[l], 1, left, true)) { this.path.fill(-1, p + 1, p + PATH - NOW); this.crowd.plan(v) } return }
     }
     if (n < 0) return; const must = this.toward(l, n); if (must === 9) { this.crowd.reroute(v); return }
-    if (must) { const bus = this.route[v] > 0; if (bus ? left < 9 || this.still[v] > 40 : left < 12 + 4 * u && !(u < 3 && left > 12 && this.still[v] < 6)) { this.crowd.reroute(v); return }
-      if (left < (bus ? 170 : 110) && !this.shift(v, l, must < 0 ? R.left[l] : R.right[l], must, left, true) && bus) { this.eager[v] = l; const t = must < 0 ? R.left[l] : R.right[l]; if (left < 70 && t >= 0) { R.near(t, this.rx[v], this.rz[v]); this.beg[t] = v; this.begAt[t] = R.ns - 3; this.begTill[t] = this.clock + 1 } } return }
+    if (must) { const bus = this.route[v] > 0, t = must < 0 ? R.left[l] : R.right[l]; if (bus && (left < 9 || this.rolls[v] === l || this.still[v] > 12 && left < 14) && this.leads(t, n)) { this.slip(v, l, t, left); return } if (bus ? left < 9 || this.still[v] > 40 : left < 12 + 4 * u && !(u < 3 && left > 12 && this.still[v] < 6)) { this.crowd.reroute(v); return }
+      if (left < (bus ? 170 : 110) && !this.shift(v, l, t, must, left, true) && bus) { this.eager[v] = l; if (left < 70 && t >= 0) { R.near(t, this.rx[v], this.rz[v]); this.beg[t] = v; this.begAt[t] = R.ns - 3; this.begTill[t] = this.clock + 1 } } return }
     if (this.call >= 0 && v !== this.call && R.right[l] >= 0 && R.allow[R.right[l]] & KINDS[this.kind[v]].on && this.route[v] < 0 && left > 40 && this.heed(v) > 1) { const t = R.right[l]; for (let q = R.next0[t]; q < R.next0[t + 1]; q++) if (R.next[q] >= 0 && !R.turn[R.next[q]] && this.shift(v, l, t, 1, left, true)) { this.path[p + 1] = R.next[q]; this.path.fill(-1, p + 2, p + PATH - NOW); this.crowd.plan(v); return } }
     if (lead < 0 || left < 60 || this.route[v] >= 0 || this.clock - this.changed[v] < (v === this.call ? 3 : 9) || gap > 12 + u * 2.2) return
     const slow = this.v[lead], stands = this.stay[lead] > this.clock || KINDS[this.kind[lead]].on === 8; if (slow > top * .78 && !stands || this.halt[lead] < 60 && !stands) return
     const turn = R.kind[n] === 1 ? R.turn[n] : 0; if (turn) return
     for (const d of [-1, 1]) { const t = d < 0 ? R.left[l] : R.right[l]; if (t < 0 || !(R.allow[t] & KINDS[this.kind[v]].on)) continue; let go = -1; for (let q = R.next0[t]; q < R.next0[t + 1]; q++) if (R.next[q] >= 0 && (R.kind[R.next[q]] !== 1 || !R.turn[R.next[q]])) go = R.next[q]; if (go >= 0 && this.shift(v, l, t, d, left, false, slow)) { this.path[p + 1] = go; this.path.fill(-1, p + 2, p + PATH - NOW); this.crowd.plan(v); return } }
   }
+  /** a bus at the bar of a lane that its line does not go on from (its stop is at the end of a lane that only turns right): the lane on which it no longer tries to move over before the bar; is the way over the junction free (light, room behind it; looking for others too cost more than it gave: 62 jams for 20)? The lane beside from which it then went straight on, and the metres until those who let it go may follow */ private rolls = new Int32Array(SLOTS).fill(-1); private open_ = new Uint8Array(SLOTS); private slipTo = new Int32Array(SLOTS).fill(-1); private slipLeft = new Float32Array(SLOTS)
+  /** Those on lane t stay at the bar for a second and let v go first. */
+  private hush(v: number, t: number) { this.beg[t] = v; this.begAt[t] = this.roads.len[t] - .5; this.begTill[t] = this.clock + .9 }
+  /** From the bar of lane l straight on over the junction, by the way of lane t beside it, as soon as nobody there is in the way. */
+  private slip(v: number, l: number, t: number, left: number) {
+    const R = this.roads, K = KINDS[this.kind[v]]; this.rolls[v] = l; if (this.eager[v] === l) this.eager[v] = -1; if (left > 2.5 || !this.open_[v] || this.v[v] > 1 || R.against[t] >= 0) return // not there yet, a red light, no room behind the junction
+    if (R.near(t, this.fx[v], this.fz[v]) > 6 || R.ns < .5) return; const L = this.len[v], end = R.len[t], s = Math.min(R.ns + K.L / 2 - K.front, end - .05), off = R.nside
+    for (let e = this.from[t], z = e + this.many[t]; e < z; e++) if (this.who[e] !== v && this.rear[e] <= s + 1.5 && this.front[e] > s + .8) return /* half over the bar: he goes first, and is not told to wait, or each would wait for the other */
+    this.hush(v, t)
+    for (let e = this.from[t], z = e + this.many[t]; e < z; e++) { const o = this.who[e], u = this.v[o]; if (o === v || this.rear[e] > s + 1.5) continue; if (u > .3 && s - L - this.front[e] < 2 + u * 3) return /* still rolling up beside it */ }
+    if (end < 60) for (let q = R.pred0[t]; q < R.pred0[t + 1]; q++) { const b = R.pred[q], c = this.many[b]; if (c) { const e = this.from[b] + c - 1, o = this.who[e], u = this.v[o]; if (o !== v && u > 2 && s - L + R.len[b] - this.front[e] < 2 + u * 3) return } }
+    this.old[v] = l; this.oldBy[v] = s - this.s[v]; this.cut[v] = off - this.lean[v]; const y = this.fy[v]; R.at(t, R.ns); this.cutY[v] = this.rise[v] = y - R.py; this.cutAt[v] = 0; this.cutLen[v] = 16; this.path[v * PATH + NOW] = t; this.s[v] = s; this.seg[v] = -1; this.changed[v] = this.clock; if (this.stopped[v] === l) this.stopped[v] = t; this.slipTo[v] = t; this.slipLeft[v] = L + 3
+  }
   /** the lane on which a bus looks for a gap beside it; on the other side: which bus, where its back is, until when */ private eager = new Int32Array(SLOTS).fill(-1); private beg = new Int32Array(0); private begAt = new Float32Array(0); private begTill = new Float32Array(0)
   /** who has moved over in this very step: lane, metres */ private overs: number[] = []; private overAtTick = -1
   /** Moves over into lane t if there is room there. */
   private shift(v: number, l: number, t: number, d: number, left: number, must: boolean, slow = 0) {
     if (t < 0) return false; const R = this.roads, K = KINDS[this.kind[v]], u = this.v[v], over = K.L / 2 - K.front; const bus = must && this.route[v] > 0; if (u < .8 && !bus || this.s[v] < over + 1) return false; if (R.near(t, this.fx[v], this.fz[v]) > 6 || R.ns < .5) return false
-    const late = false, s = late ? Math.min(R.ns + over, R.len[t] - .3) : R.ns + over, off = R.nside, rear = s - this.len[v]; if (s > R.len[t] - (late ? 0 : bus ? 9 : this.len[v] > 11 ? 45 : 6)) return false; let near = FAR
+    const s = R.ns + over, off = R.nside, rear = s - this.len[v]; if (s > R.len[t] - (bus ? 9 : this.len[v] > 11 ? 45 : 6)) return false; let near = FAR
     if (this.overAtTick !== this.tick) { this.overAtTick = this.tick; this.overs.length = 0 } for (let i = 0; i < this.overs.length; i += 2) if (this.overs[i] === t && Math.abs(this.overs[i + 1] - s) < 30) return false
     for (let e = this.from[t], z = e + this.many[t]; e < z; e++) { const o = this.who[e]; if (o === v) continue; const vo = this.v[o]
       if (this.front[e] >= s) { const g = this.rear[e] - s; if (g < 1.5 + u * (must ? .4 : .7) + Math.max(0, u * u - vo * vo) / 4) return false; if (!must && g < 30 && vo < slow + 1.5) return false }
@@ -476,13 +497,14 @@ export class Sim {
       if (this.old[v] >= 0) { this.cutAt[v] += ds; const f = this.curve(this.cutAt[v], v); this.side[v] = this.lean[v] + this.cut[v] * f; this.rise[v] = this.cutY[v] * f; if (this.cutAt[v] > this.cutLen[v] + this.len[v] * .6) this.old[v] = -1 } else this.side[v] = this.lean[v]
     }
     while (this.s[v] >= R.len[this.path[p]]) { // over the end: the next lane
-      const n = this.path[p + 1]; if (n < 0 || !this.leads(this.path[p], n)) { this.crowd.reroute(v); if (this.path[p + 1] < 0 || !this.leads(this.path[p], this.path[p + 1])) { this.crowd.left(i); return } }
-      if (!this.thin[v]) this.crowd.enters(n); this.s[v] -= R.len[this.path[p]]; this.path.copyWithin(p - NOW, p - NOW + 1, p - NOW + PATH); this.path[p + PATH - NOW - 1] = -1; this.seg[v] = this.stopped[v] = -1; if (this.jn[v * NEXT] === this.path[p]) { for (let c = v * NEXT; c < v * NEXT + NEXT - 1; c++) { this.jn[c] = this.jn[c + 1]; this.jd[c] = this.jd[c + 1] } this.jn[v * NEXT + NEXT - 1] = -1 } this.nn[v] = -1; if (this.old[v] >= 0) { this.old[v] = -1; this.lean[v] = this.side[v]; this.leanV[v] = 0; this.rise[v] = 0 } this.crowd.plan(v)
+      const n = this.path[p + 1]; if (n < 0 || !this.leads(this.path[p], n)) { this.crowd.reroute(v, true); if (this.path[p + 1] < 0 || !this.leads(this.path[p], this.path[p + 1])) { this.crowd.left(i); return } }
+      if (!this.thin[v]) this.crowd.enters(n); const gone = R.len[this.path[p]]; this.s[v] -= gone; this.path.copyWithin(p - NOW, p - NOW + 1, p - NOW + PATH); this.path[p + PATH - NOW - 1] = -1; this.seg[v] = this.stopped[v] = -1; if (this.jn[v * NEXT] === this.path[p]) { for (let c = v * NEXT; c < v * NEXT + NEXT - 1; c++) { this.jn[c] = this.jn[c + 1]; this.jd[c] = this.jd[c + 1] } this.jn[v * NEXT + NEXT - 1] = -1 } this.nn[v] = -1; if (this.old[v] >= 0) { if (this.slipTo[v] >= 0) this.oldBy[v] -= gone /* its rear is still on the lane it stood on */; else { this.old[v] = -1; this.lean[v] = this.side[v]; this.leanV[v] = 0; this.rise[v] = 0 } } this.crowd.plan(v)
     }
+    if (this.slipTo[v] >= 0) if ((this.slipLeft[v] -= ds) > 0) this.hush(v, this.slipTo[v]); else this.slipTo[v] = -1
     if (ds > 0) { this.axles(v, false, ds); const t = this.tail[v]; if (t >= 0) this.pull(v, t, ds); if (this.len[v] > 7) if (this.side[v] > .6 || this.hang[v] < 9) { const e = t < 0 ? v : t, T = KINDS[this.kind[e]], W = t < 0 ? this.base[v] : KINDS[this.kind[v]].joint![1] + T.rear, h = (T.L / 2 - T.rear) / W; R.near(this.path[p], this.rx[e] - (this.fx[e] - this.rx[e]) * h, this.rz[e] - (this.fz[e] - this.rz[e]) * h); this.hang[v] = this.side[v] > .6 || R.nside > .6 ? R.nside : 9 } }
   }
-  /** For the walkers: seconds until someone comes. */
-  private tell() { const g = this.w.gap, R = this.roads; g.clear(); for (let i = 0; i < this.nEtas; i++) { const c = this.etas[i]; g.set(R.crossKey[c], this.eta[c]); this.eta[c] = FAR } this.nEtas = 0 }
+  /** For the walkers: seconds until someone comes; below 0: let him go, he has waited long enough. */
+  private tell() { const g = this.w.gap, R = this.roads; g.clear(); for (let i = 0; i < this.nEtas; i++) { const c = this.etas[i]; g.set(R.crossKey[c], this.eta[c]); this.eta[c] = FAR } this.nEtas = 0; for (let i = this.lets.length; i--;) { const c = this.lets[i]; if (this.let[c] > this.clock) g.set(R.crossKey[c], -1); else { this.let[c] = 0; this.lets.splice(i, 1) } } }
   write(m: Float32Array) {
     if (this.crowd.empty) return
     for (let i = 0; i < this.n; i++) { const v = this.live[i]; this.put(m, v, KINDS[this.kind[v]].rear, this.base[v], this.v[v], this.way[v], this.bits[v]); const t = this.tail[v]; if (t >= 0) { const T = KINDS[this.kind[t]]; this.put(m, t, T.rear, KINDS[this.kind[v]].joint![1] + T.rear, this.v[v], this.way[v], this.bits[v]) } this.bits[v] &= ~FRESH }

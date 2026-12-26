@@ -21,6 +21,7 @@ int ownSlot, ownKind, ownPart, ownMore; bool ownFar; vec3 ownAt /* in the vehicl
 vec3 paintOf(float packed) { int c = int(packed); vec3 s = vec3(c >> 16, c >> 8 & 255, c & 255) / 255.; return mix(s / 12.92, pow((s + .055) / 1.055, vec3(2.4)), step(.04045, s)); }
 vec2 swing(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(v.x * c - v.y * s, v.x * s + v.y * c); } // (y, z) about +x, (x, y) about +z
 vec3 about(vec3 v, vec3 axis, float a) { float c = cos(a), s = sin(a); return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1. - c); }
+#define RAMP_(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0., 1.)
 void vehicle() {
   ownSlot = aPiece & 4095; ownFar = (aPiece & 4096) != 0; int i = (aPiece >> 13) * ${CORNERS} + int(position.x + .5); pose(ownSlot);
   uvec4 w = texelFetch(uKit, ivec2(i % ${WIDE}, i / ${WIDE}), 0); ownKind = int(lifeLook.x + .5);
@@ -30,37 +31,33 @@ void vehicle() {
   vec3 c = vec3(w.w & 255u, w.w >> 8 & 255u, w.w >> 16 & 255u) / 255.; ownColour = mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c));
   vec4 kind = joint(ownKind, 0); ownThings = looks(ownSlot, 2); ownLean = mix(looks(ownSlot, 0), looks(ownSlot, 1), uLifeMix); float open = mix(ownThings.x, ownThings.y, uLifeMix); ownSpin = 0.;
   bool two = kind.x > .5, rolls = bone >= 1 && bone <= 6 || bone == ${BONE.forkWheel};
-  if (rolls) {
-    vec4 axle = joint(ownKind, bone); vec2 a = p.yz - axle.yz; float turn = -lifeWay / axle.w; ownSpin = 1. - smoothstep(.62, .7, length(a) / axle.w);
-    p.yz = swing(a, turn) + axle.yz; n.yz = swing(n.yz, turn); if (bone <= 2) { p.xz -= axle.xz; p.zx = swing(p.zx, ownLean.x); n.zx = swing(n.zx, ownLean.x); p.xz += axle.xz; }
-  }
-  if (bone == ${BONE.fork} || bone == ${BONE.forkWheel}) { vec4 f = joint(ownKind, 7); vec3 axis = vec3(0., cos(f.x), sin(f.x)), at = vec3(0., f.yz); p = about(p - at, axis, ownLean.x * .8) + at; n = about(n, axis, ownLean.x * .8); }
-  if (bone >= ${BONE.crank} && bone <= ${BONE.foot + 1}) { // the crank, the pedals, and legs that reach for them: two bones each, bent at the knee
-    vec4 crank = joint(ownKind, 10), hip = joint(ownKind, 13); float turn = -ownLean.w, side = bone % 2 == 1 ? -1. : 1.; // odd = left
-    if (bone == ${BONE.crank}) { p.yz = swing(p.yz - crank.yz, turn) + crank.yz; n.yz = swing(n.yz, turn); }
-    else {
-      vec2 pedal = crank.yz + swing(vec2(side * crank.x, 0.), turn), ankle = pedal + vec2(.095, .06); float down = side < 0. ? open : 0.; // standing: the left foot on the ground
-      if (bone == ${BONE.pedal} || bone == ${BONE.pedal + 1}) p.yz += pedal;
-      else {
-        ankle = mix(ankle, vec2(.1, hip.z - .12), down); vec2 d = ankle - hip.yz; float far = min(length(d), hip.x + hip.w - .004), bend = acos(clamp((hip.x * hip.x + far * far - hip.w * hip.w) / (2. * hip.x * far), -1., 1.));
-        vec2 to = d / length(d), up = swing(to, bend), knee = hip.yz + up * hip.x, low = normalize(ankle - knee); // the knee points forward
-        vec2 along = bone >= ${BONE.foot} ? vec2(-1., 0.) : bone >= ${BONE.shin} ? low : up, from = bone >= ${BONE.foot} ? ankle : bone >= ${BONE.shin} ? knee : hip.yz, fore = vec2(along.y, -along.x);
-        float out_ = down * side * (bone >= ${BONE.foot} ? .16 : bone >= ${BONE.shin} ? .06 - p.y * .23 : -p.y * .14);
-        p = vec3(p.x + out_, from - along * p.y + fore * p.z); n = vec3(n.x, - along * n.y + fore * n.z);
-      }
-    }
+  // two turns, one after the other, each about an axis through a point: a wheel spins, then it steers. Which ones is all that differs from bone to bone; turned on the spot each, this was a third longer
+  bool drum = bone == ${BONE.drum}, wipes = bone == ${BONE.wiper} || bone == ${BONE.wiper2}; vec3 ax = vec3(1., 0., 0.), at = vec3(0.), ax2 = vec3(0., 1., 0.), at2 = at, by = at; float a1 = 0., a2 = 0.;
+  vec4 j = joint(ownKind, rolls ? bone : bone == ${BONE.crank} ? 10 : drum ? 24 : bone == ${BONE.wiper} ? 22 : 23);
+  if (rolls) { at = j.xyz; a1 = -lifeWay / j.w; ownSpin = RAMP_(.7, .62, length(p.yz - at.yz) / j.w); at2 = at; if (bone <= 2) a2 = ownLean.x; }
+  if (bone == ${BONE.fork} || bone == ${BONE.forkWheel}) { vec4 f = joint(ownKind, 7); ax2 = vec3(0., cos(f.x), sin(f.x)); at2 = vec3(0., f.yz); a2 = ownLean.x * .8; }
+  if (bone == ${BONE.crank}) { at = vec3(0., j.yz); a1 = -ownLean.w; }
+  if (drum) { ax = vec3(0., 0., 1.); a1 = uDayTime * .9 + lifeLook.y; ax2 = vec3(1., 0., 0.); a2 = -j.z; by = vec3(0., j.xy); }
+  if (wipes) { // now and then in drizzle, then without a stop, then fast; those a model does not have of its own are only there in the rain
+    float much = uRain + uSnow * .5, beat = much < .1 ? 5. : much < .5 ? 1.7 : 1., when = mod(uDayTime + lifeLook.y * .618, beat) / min(beat, 1.3), turn = min(when, 1.) * 6.2831853;
+    if (much >= .02) a1 = kind.z < .5 ? .875 - .875 * cos(turn) : .68 * sin(turn) * (bone == ${BONE.wiper} ? 1. : -1.); // side by side; in buses one against the other
+    ax = vec3(0., -joint(ownKind, 23).w, joint(ownKind, 22).w); at = j.xyz; if (a1 != 0.) by = ax * -.02; else if (ownMore > 0 && much < .02) p = at; }
+  p = about(p - at, ax, a1) + at - at2; n = about(about(n, ax, a1), ax2, a2); p = about(p, ax2, a2) + at2 + by;
+  if (bone > ${BONE.crank} && bone <= ${BONE.foot + 1}) { // the pedals, and legs that reach for them: two bones each, bent at the knee. All worked out together and one of them taken: ifs within ifs took three times as long to compile
+    vec4 crank = joint(ownKind, 10), hip = joint(ownKind, 13); float side = bone % 2 == 1 ? -1. : 1., down = side < 0. ? open : 0.; // odd = left; standing: the left foot on the ground
+    bool foot = bone >= ${BONE.foot}, shin = bone >= ${BONE.shin}, pedals = bone <= ${BONE.pedal + 1};
+    vec2 pedal = crank.yz + swing(vec2(side * crank.x, 0.), -ownLean.w), ankle = mix(pedal + vec2(.095, .06), vec2(.1, hip.z - .12), down), d = ankle - hip.yz; float long_ = length(d), far = min(long_, hip.x + hip.w - .004);
+    float c = clamp((hip.x * hip.x + far * far - hip.w * hip.w) / (2. * hip.x * far), -1., 1.); d /= long_; vec2 up = d * c + vec2(-d.y, d.x) * sqrt(1. - c * c), knee = hip.yz + up * hip.x; // the knee points forward
+    vec2 along = foot ? vec2(-1., 0.) : shin ? normalize(ankle - knee) : up, from = foot ? ankle : shin ? knee : hip.yz, fore = vec2(along.y, -along.x);
+    float out_ = down * side * (foot ? .16 : shin ? .06 - p.y * .23 : -p.y * .14);
+    p = pedals ? vec3(p.x, p.yz + pedal) : vec3(p.x + out_, from - along * p.y + fore * p.z); n = pedals ? n : vec3(n.x, - along * n.y + fore * n.z);
   }
   if (bone == ${BONE.fore} || bone == ${BONE.aft}) { p.x += .07 * smoothstep(0., .18, open); p.z += (bone == ${BONE.fore} ? -1. : 1.) * joint(ownKind, 19).x * smoothstep(.12, 1., open); }
-  if (bone == ${BONE.drum}) { vec4 d = joint(ownKind, 24); float a = uDayTime * .9 + lifeLook.y; p.xy = swing(p.xy, a); n.xy = swing(n.xy, a); p.yz = swing(p.yz, -d.z); n.yz = swing(n.yz, -d.z); p.yz += d.xy; }
-  if (bone == ${BONE.wiper} || bone == ${BONE.wiper2}) { // now and then in drizzle, then without a stop, then fast; those a model does not have of its own are only there in the rain
-    float much = uRain + uSnow * .5, beat = much < .1 ? 5. : much < .5 ? 1.7 : 1., when = mod(uDayTime + lifeLook.y * .618, beat) / min(beat, 1.3), turn = min(when, 1.) * 6.2831853, a = much < .02 ? 0. : kind.z < .5 ? .875 - .875 * cos(turn) : .68 * sin(turn) * (bone == ${BONE.wiper} ? 1. : -1.); // side by side; in buses one against the other
-    vec4 l = joint(ownKind, 22), r = joint(ownKind, 23); vec3 at = bone == ${BONE.wiper} ? l.xyz : r.xyz, up = vec3(0., l.w, r.w); if (ownMore > 0 && much < .02) p = at; else if (a != 0.) { p -= at; vec2 q = swing(vec2(p.x, dot(p, up)), a); p = at + vec3(q.x, 0., 0.) + up * q.y + vec3(0., r.w, -l.w) * .02; }
-  }
-  ownAt = p; int wears = int(ownThings.z) / 16; // what only some wear shrinks away; so does what is no part of the far shape
+  ownAt = p; int wears = int(ownThings.z) / 32; // what only some wear shrinks away; so does what is no part of the far shape
   if (two && ownMore > 0 && ownMore < 6 && (wears >> ownMore & 1) == 0) p = ownAt = vec3(0., .4, 0.);
   if (kind.w > .5) p.y *= looks(ownSlot, 4).w;
-  if (two) { p.xy = swing(p.xy, ownLean.y); n.xy = swing(n.xy, ownLean.y); }
-  else if (!rolls) { p.y -= .35; p.xy = swing(p.xy, ownLean.y); n.xy = swing(n.xy, ownLean.y); p.yz = swing(p.yz, ownLean.z); n.yz = swing(n.yz, ownLean.z); p.y += .35; }
+  float roll = two || !rolls ? ownLean.y : 0., pitch = two || rolls ? 0. : ownLean.z, low = two ? 0. : .35; // on two wheels it leans about the ground, on four the body sways above them
+  p.y -= low; p.xy = swing(p.xy, roll); n.xy = swing(n.xy, roll); p.yz = swing(p.yz, pitch); n.yz = swing(n.yz, pitch); p.y += low;
   float size = born(lifeAt) * (1. - smoothstep(uReach * .88, uReach, distance(cameraPosition, lifeAt) * (two ? 2.2 : 1.)));
   ownAll = lifeTurn * (p * size) + lifeAt; ownNormal = lifeTurn * n;
   if (bone == ${BONE.bellows}) { // stretched between the end of the front section and the front of this one

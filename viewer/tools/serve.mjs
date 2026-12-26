@@ -11,8 +11,10 @@ const from = dir => (req, res, next) => {
   res.setHeader('Content-Type', TYPE[f.split('.').pop()] ?? 'application/octet-stream'); res.setHeader('Content-Length', size); createReadStream(f).on('error', () => res.destroy()).pipe(res)
 }
 export const tiles = dir => ({ name: 'tiles', configureServer(s) { s.middlewares.use(from(dir)) }, configurePreviewServer(s) { s.middlewares.use(from(dir)) } })
+/** With VAN_URL set (http://localhost:5199/) that server is used: where the tiles lie in WSL and the browser runs in Windows. */
 export async function serve(root = 'viewer') {
-  const s = await createServer({ root: resolve(top, root), configFile: false, plugins: [tiles(resolve(top, root))], logLevel: 'error', cacheDir: resolve(top, 'data/work/tmp/vite', root.replaceAll('/', '_')), server: { port: 5300 + Math.floor(Math.random() * 600), hmr: false, watch: null, fs: { strict: false } } })
+  if (process.env.VAN_URL) return { url: process.env.VAN_URL, close: async () => {} }
+  const s = await createServer({ root: resolve(top, root), configFile: false, plugins: [tiles(resolve(top, root))], logLevel: 'error', cacheDir: resolve(top, 'data/work/tmp/vite', root.replace(/[\\/:]/g, '_')), server: { port: 5300 + Math.floor(Math.random() * 600), hmr: false, watch: null, fs: { strict: false } } })
   await s.listen(); return { url: s.resolvedUrls.local[0], close: () => s.close() }
 }
 export const VIEWS = { harbour: [491250, 5460700, 520, 180, -24], towers: [491250, 5459250, 90, 150, -8], street: [491120, 5459050, 45, 135, -12], creek: [491600, 5458300, 60, 330, -10], place: [492000, 5459800, 80, 215, -8], spit: [485000, 5456600, 90, 100, -14], south: [492700, 5450000, 900, 0, -22], commercial: [494900, 5456400, 110, 15, -22], houses: [494000, 5453000, 95, 300, -10], whole: [484500, 5455500, 1600, 95, -22] }

@@ -2,14 +2,14 @@ import { DataTexture, FloatType, NearestFilter, RGBAFormat, type Vector3 } from 
 import type { Ctx } from '../../../core/types'
 import type { Fleet } from '../host'
 import { chance } from '../sim/world'
-import { BRAKE, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, BITS, PITCH, RIGHT, ROW, SEED, SLOTS, SPEED, STEP, WAY, WHAT, WRAP, X, Y, YAW, Z } from '../state'
+import { BRAKE, DOORS, FRESH, LEFT, LOOK, MORE, MOVE, BITS, PARKED, PITCH, RIGHT, ROW, SEED, SLOTS, SPEED, STEP, WAY, WHAT, WRAP, X, Y, YAW, Z } from '../state'
 import { WEAR } from './build'
 import { KIND, KINDS } from './kinds'
 /** What the simulation does not say about a vehicle, worked out once a state (10 a second): its colours, who sits on it, and how it leans, steers, dives, pedals and opens its doors, all smoothed.
  *  TEXELS a slot: [steer, lean, dive, crank] before, the same now, [doors before, doors now, flags, paint], [clothes above, below, skin, hair], [helmet, bag, rims, height], how much higher the road is AHEAD metres in front of the bumper before, the same now. Colours are sRGB numbers. */
 export const TEXELS = 7, AHEAD = [4, 9, 16, 25]
 /** Metres from the camera within which lamps light up the road. */ export const POOL = 160
-/** flags: 1 brake, 2 left, 4 right, 8 blue lights, and `wears` times 16: bit WEAR.x */ const WEARS = 16
+/** flags: 1 brake, 2 left, 4 right, 8 blue lights, 16 parked, and `wears` times 32: bit WEAR.x */ const WEARS = 32
 const TWO = new Set(['motorcycle', 'city bike', 'road bike', 'e-bike', 'cargo bike', 'scooter', 'share bike'].map(n => KIND[n])), CYCLE = new Set([...TWO].filter(k => k !== KIND.motorcycle)), BLUE = new Set([KIND.police, KIND.ambulance, KIND['fire engine']])
 const pick = (list: [number, number][], x: number) => { let s = 0; for (const e of list) s += e[1]; x *= s; for (const [v, w] of list) if ((x -= w) < 0) return v; return list[0][0] }
 /** as the parked ones (pipeline/cars/pack.py, layers-lib/life/vehicles/cars.ts) */ const CARS: [number, number][] = [[0xdfe1e2, 27.7], [0x9da1a6, 9.8], [0x5c6066, 19.6], [0x16181c, 20.5], [0x1b3d78, 11.6], [0x981a16, 8], [0x1f4a37, 1.7], [0xa39474, 1.3]]
@@ -30,7 +30,7 @@ export class Looks {
     d[o + 12] = two ? pick(TOPS, c(2)) : pick(name === 'garbage' ? HAUL : name === 'concrete' ? DRUM : BODY, c(2)); d[o + 13] = pick(TROUSERS, c(3)); d[o + 14] = pick(SKINS, c(4)); d[o + 15] = pick(HAIRS, c(5)); d[o + 16] = pick(HELMETS, c(6)); d[o + 17] = pick(BAGS, c(7))
     d[o + 18] = pick([[0xffffff, 6], [0x4a4c50, 3], [0xb0b2b5, 2]], c(8)); d[o + 19] = kind < 5 ? .95 + .1 * c(9) : 1
     let wears = 1 << WEAR.always; if (two) { const safe = motor || c(10) < (kind === KIND['share bike'] || kind === KIND.scooter ? .45 : .82); wears |= safe ? 1 << WEAR.helmet : 1 << WEAR.bare; if (!motor) { if (c(11) < (kind === KIND['road bike'] || kind === KIND['share bike'] ? .04 : .38)) wears |= 1 << WEAR.bag; if (c(12) < .3) wears |= 1 << WEAR.pack; if (c(13) < .32) wears |= 1 << WEAR.long } }
-    this.data[o + 10] = wears * WEARS // the four lamp bits are added below
+    this.data[o + 10] = wears * WEARS // the five lamp bits are added below
   }
   /** Where the light of its lamps falls: the ground, or, on a bridge, straight on. */
   private ahead(i: number, m: number, move: Float32Array, L: number, fresh: boolean, groundAt: Ctx['groundAt']) {
@@ -57,7 +57,7 @@ export class Looks {
       if (groundAt) { const dx = move[m + X] - eye.x, dz = move[m + Z] - eye.z, lit = dx * dx + dz * dz < POOL * POOL; if (lit) this.ahead(i, m, move, K.L, fresh || !this.lit[i], groundAt); this.lit[i] = lit ? 1 : 0 }
       d[o + 8] = d[o + 9]; const open = two ? v < .3 : K.on === 4 && (bits & DOORS) > 0, step = STEP / (two ? .5 : 1.3); d[o + 9] = near(d[o + 9] + (open ? step : -step), 1); if (d[o + 9] < 0) d[o + 9] = 0
       const own = KINDS[kind].name.endsWith('tail') || kind === KIND.trailer ? move[Math.max(0, look[i * LOOK + MORE]) * MOVE + BITS] | bits : bits // what is drawn behind shows the lamps of what pulls it
-      d[o + 10] = Math.floor(d[o + 10] / WEARS) * WEARS + ((own & BRAKE ? 1 : 0) + (own & LEFT ? 2 : 0) + (own & RIGHT ? 4 : 0) + (BLUE.has(kind) && own & DOORS ? 8 : 0))
+      d[o + 10] = Math.floor(d[o + 10] / WEARS) * WEARS + ((own & BRAKE ? 1 : 0) + (own & LEFT ? 2 : 0) + (own & RIGHT ? 4 : 0) + (BLUE.has(kind) && own & DOORS ? 8 : 0) + (own & PARKED ? 16 : 0))
     }
     this.texture.needsUpdate = true
   }

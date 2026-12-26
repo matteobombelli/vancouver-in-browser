@@ -1,6 +1,6 @@
 import { BatchedMesh, Vector4, BufferGeometry, Color, DynamicDrawUsage, Euler, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Quaternion, Sphere, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
-import { hidden, news } from '../core/hidden'
+import { hidden, news, watch } from '../core/hidden'
 import { parts, offsets, type Tile } from '../core/parts'
 import { quality } from '../core/quality'
 import { farModel, model, PAINTS, SHAPE } from '../layers-lib/life/vehicles/cars'
@@ -71,13 +71,14 @@ const make: LayerFactory = async ctx => {
   const span = Math.ceil(FAR / CELL), around: [number, number][] = []
   for (let a = -span; a <= span; a++) for (let b = -span; b <= span; b++) around.push([a, b])
   around.sort((a, b) => a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1])
-  const frustum = new Frustum(), sphere = new Sphere(), vp = new Matrix4(), lastP = new Vector3(1e9, 0, 0), lastQ = new Quaternion()
-  let lastFov = 0, lastKey = '', heard = -1
+  const frustum = new Frustum(), sphere = new Sphere(), vp = new Matrix4(), lastP = new Vector3(1e9, 0, 0), lastQ = new Quaternion(), look = watch(ctx, 1.5, 1) // the 25 m of slack below allow for far more
+  let lastFov = 0, lastKey = '', heard = -1, lastReach = 0
   return {
     name: 'cars',
     busy: source.busy,
     update(_dt, camera) {
-      const cam = camera as PerspectiveCamera, p = cam.position, lens = cam.fov * cam.aspect, changed = source.update(camera), k = quality.range, reach = uReach.value = FAR * k
+      const cam = camera as PerspectiveCamera, p = cam.position, lens = cam.fov * cam.aspect, changed = source.update(camera), k = quality.range, reach = uReach.value = FAR * k; if (!look(changed || reach !== lastReach)) return
+      lastReach = reach
       frustum.setFromProjectionMatrix(vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), cam.coordinateSystem, cam.reversedDepth)
       const ci = Math.floor(p.x / CELL), cj = Math.floor(p.z / CELL), list: Block[] = []; let key = ''
       // 25 m of slack, so turning a little before the next refill shows nothing missing. Asked every frame: hidden() forgets what nobody asks for

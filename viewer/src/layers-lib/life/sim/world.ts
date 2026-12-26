@@ -20,8 +20,8 @@ export const CAR = 6
 /** numbers a person in `folk` */ export const FOLK = 4
 export class World {
   roads = new Net(); walks = new Net(); now!: Now
-  /** Crossings, by key in `walks`. Walkers write how many people are on it or stepping onto it; */ on = new Map<number, number>()
-  /** traffic writes in how many seconds the next vehicle that is not going to stop reaches it (missing = none in sight). */ gap = new Map<number, number>()
+  /** Crossings, by key in `walks`. Walkers write where on it people are or will be within the next seconds, or that somebody waits to cross (all of it): bits of parts(); */ on = new Map<number, number>()
+  /** traffic writes in how many seconds the next vehicle that is not going to stop reaches it (missing = none in sight; below 0: a vehicle has waited long for people, those who are not on it yet let it go). */ gap = new Map<number, number>()
   /** Buses that stand at a stop with open doors, by a key of traffic's own: x, y, z = the front door, at the kerb. Traffic writes; walkers find the stop group (`spot_use` 1) within 25 m of it, and get on and off. */ bus = new Map<number, { slot: number; x: number; y: number; z: number; yaw: number; long: boolean; since: number }>()
   /** Vehicles on a crossing or with less than 6 m to go to one on their way, and every vehicle within 15 m of somebody in `folk`, CAR numbers each: x, z, yaw, half length, half width, speed (m/s). Traffic empties and fills it every step (more than fit: the nearest to the eye); walkers read it.
    *  A trailer and the back half of a long bus are entries of their own. */ cars = new Float32Array(CAR * 512); nCars = 0
@@ -29,6 +29,8 @@ export class World {
   /** Level crossings of the railways (tiles/rides/all.bin, comes once, may come late or never): `gate` x, z in cm; crossing i is closed from second shut[2k] to shut[2k + 1] of the hour (`now.time`) for k = shut0[i] .. shut0[i + 1] - 1, from 25 s before the train until 4 s after it. */
   rails?: { gate: Int32Array; shut0: Uint32Array; shut: Uint16Array }
 }
+/** The 32nds of a crossing `len` metres long that lie from a to b metres after its start, as bits. */
+export const parts = (len: number, a: number, b: number) => { const k = 32 / Math.max(len, .1), i = Math.max(Math.floor(a * k), 0), j = Math.min(Math.floor(b * k), 31); return i > j ? 0 : 0xffffffff >>> 31 - j + i << i }
 /** Where something that lives gets its place in the arrays: the same slot until it goes. */
 export class Slots {
   free: number[] = []; top = 0; count = 0

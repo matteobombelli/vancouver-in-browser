@@ -1,10 +1,11 @@
-import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, RedFormat, RepeatWrapping, Texture, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
+import { AdditiveBlending, BatchedMesh, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, CustomBlending, OneFactor, OneMinusDstColorFactor, DataTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, RedFormat, RepeatWrapping, Texture, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, MeshStandardMaterial, Points, ShaderMaterial, UniformsLib, UniformsUtils, Vector2, Vector3, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { shared } from '../core/files'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { ORIGIN, type LayerFactory } from '../core/types'
 import { day } from '../core/day'
-import { hidden } from '../core/hidden'
+import { hidden, watch } from '../core/hidden'
+import { still } from '../core/bundle'
 
 // Night: invented lights over the built-up land (main streets on an 800 m grid, scattered ones between), ski runs on
 // Grouse, and the streaks all shore lights leave on the water (the city's from the real lamp positions). Seeded, so always alike.
@@ -122,48 +123,51 @@ void main() {
   }))
 }
 
-/** Reflections: a strip of water from each light towards us, broken up by the waves. */
+/** Reflections: a strip of water from each light towards us, broken up by the waves. Across the harbour a short thin one; from a boat or the shore (`close`) long and soft, from the quay to our feet. */
 function streaks(data: number[]) {
   const n = data.length / 5, lamp = new Float32Array(n * 4), power = new Float32Array(n)
   for (let i = 0; i < n; i++) { lamp.set(data.slice(i * 5, i * 5 + 4), i * 4); power[i] = data[i * 5 + 4] }
   const geo = new InstancedBufferGeometry()
   geo.setAttribute('position', new BufferAttribute(new Float32Array([-1, 0, 0, 1, 0, 0, 1, 1, 0, -1, 1, 0]), 3)); geo.setIndex([0, 1, 2, 0, 2, 3])
   geo.setAttribute('lamp', new InstancedBufferAttribute(lamp, 4)); geo.setAttribute('power', new InstancedBufferAttribute(power, 1)); geo.instanceCount = n
+  // a row of lamps lies one strip over the other: each lights only what the others have left dark, so that they never add up to white
   return new Mesh(geo, new ShaderMaterial({
-    uniforms: uniforms(), fog: true, transparent: true, depthWrite: false, blending: AdditiveBlending, side: 2,
+    uniforms: uniforms(), fog: true, transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneMinusDstColorFactor, blendDst: OneFactor, side: 2,
     vertexShader: /* glsl */`
 #include <fog_pars_vertex>
 attribute vec4 lamp; attribute float power; uniform vec2 screen; uniform float night;
-varying vec3 colour; varying float across, along, height, mid, spread, seed;
+varying vec2 from; flat varying vec3 colour; flat varying vec2 dir, reach; flat varying float far, height, mid, close, seed, pixel;
 void main() {
-  vec2 to = lamp.xz - cameraPosition.xz; float D = length(to); vec2 dir = to / D;
-  height = cameraPosition.y - ${SEA};
-  // angles below the eye: of the flat-water mirror image, and of the near and far ends the waves stretch it to
-  mid = atan((height + lamp.y - ${SEA}) / D);
-  spread = .03 + .1 * mid;
-  float nearD = height / tan(min(mid + spread, 1.5)), farD = height / tan(max(mid - spread, atan(height / D)));
-  along = mix(nearD, farD, position.y); across = position.x;
+  vec2 to = lamp.xz - cameraPosition.xz; far = length(to); dir = to / far; pixel = 2. / (projectionMatrix[1][1] * screen.y);
+  height = cameraPosition.y - ${SEA}; close = (1. - smoothstep(400., 1200., far)) * (1. - smoothstep(20., 80., height));
+  // angles below the eye: of the flat-water mirror image, and how far from there the waves stretch it, up and down. Close by it is long and narrow, all the way from the shore
+  mid = atan((height + lamp.y - ${SEA}) / far);
+  reach = mix(vec2(.03 + .1 * mid), vec2(.85 * mid, .06 + .5 * mid), close);
+  float nearD = height / tan(min(mid + reach.y * 1.3, 1.5)), farD = height / tan(max(mid - reach.x * 1.3, atan(height / far))), along = mix(nearD, farD, position.y);
   seed = fract(dot(lamp.xz, vec2(.1031, .11369)));
-  float wide = max(.8, 1.5 * length(vec2(along, height)) * 2. / (projectionMatrix[1][1] * screen.y));
-  vec2 at = cameraPosition.xz + dir * along + vec2(-dir.y, dir.x) * position.x * wide;
-  vec4 mvPosition = viewMatrix * vec4(at.x, ${SEA} + .03 + along * 3e-5, at.y, 1.);
-  colour = mix(vec3(1., .86, .66), vec3(1., .5, .13), lamp.w) * power * night * exp(-D / 9000.);
+  float d = length(vec2(along, height)); from = dir * along + vec2(-dir.y, dir.x) * position.x * d * max(.8 / d * (1. - close), max(3. * pixel, .16 * close * height / d));
+  vec4 mvPosition = viewMatrix * vec4(cameraPosition.x + from.x, ${SEA} + .03 + along * 3e-5, cameraPosition.z + from.y, 1.);
+  colour = mix(vec3(1., .86, .66), vec3(1., .5, .13), lamp.w) * power * night * exp(-far / 9000.);
   gl_Position = height > 1. ? projectionMatrix * mvPosition : vec4(0., 0., 0., 0.);
   #include <fog_vertex>
 }`,
     fragmentShader: /* glsl */`
 #include <fog_pars_fragment>
 uniform float time;
-varying vec3 colour; varying float across, along, height, mid, spread, seed;
+varying vec2 from; flat varying vec3 colour; flat varying vec2 dir, reach; flat varying float far, height, mid, close, seed, pixel;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+/** one crest after the other, each with its own pace: how much it throws back, and how far to the side it lies */
+vec2 crest(float i) { float h = hash(vec2(i, seed)); return vec2(.5 + .5 * sin(time * (1.1 + 1.7 * h) + 40. * h), hash(vec2(i, seed + 1.)) - .5); }
+vec2 crests(float q) { float i = floor(q), f = q - i; return mix(crest(i), crest(i + 1.), f * f * (3. - 2. * f)); }
 void main() {
-  float e = atan(height / along), t = (e - mid) / spread;
-  // dashes about three pixels tall that come and go; averaged out where they would get finer than that
-  float k = e * 330. + seed * 57. + time * 1.1, f = fract(k); f = f * f * (3. - 2. * f);
-  float wave = mix(hash(vec2(floor(k), seed)), hash(vec2(floor(k) + 1., seed)), f);
-  wave = mix(smoothstep(.38, .8, wave), .3, smoothstep(.35, 1., fwidth(k)));
-  float x = across + (hash(vec2(floor(k * .5), seed + 1.)) - .5) * .5;
-  gl_FragColor = vec4(colour * wave * exp(-2.2 * t * t - 3. * x * x), 1.);
+  float along = dot(from, dir), side = dot(from, vec2(-dir.y, dir.x)), d = length(vec2(along, height)), e = atan(height / along), t = (e - mid) / (e < mid ? reach.x : reach.y);
+  // close by: the crests lie still on the water while we move; never thinner than three pixels, or they would shimmer
+  float size = log2(max(3. * pixel * d * d / height, .4)), s = exp2(floor(size)); vec2 w = mix(crests((far - along) / s), crests((far - along) / s * .5), size - floor(size));
+  // far off: dashes about three pixels tall that come and go; averaged out where they would get finer than that
+  float k = e * 330. + seed * 57. + time * 1.1, f = fract(k); f = f * f * (3. - 2. * f); float wave = mix(hash(vec2(floor(k), seed)), hash(vec2(floor(k) + 1., seed)), f); wave = mix(smoothstep(.38, .8, wave), .3, smoothstep(.35, 1., fwidth(k)));
+  float x = side / d / max(mix(.8 / d, .07 * height / d, close), 1.5 * pixel) + mix((hash(vec2(floor(k * .5), seed + 1.)) - .5) * .5, w.y * 1.1, close);
+  float mirrors = mix(1., .06 + .94 * pow(1. - min(height / d, 1.), 5.), close); // steeply from above water throws back little
+  gl_FragColor = vec4(colour * mirrors * mix(wave, mix(.3, 1., smoothstep(.35, .85, w.x)), close) * exp(-2.2 * t * t - mix(3., 1.6, close) * x * x - (uAir.x + uAir.y) * uAir.w * max(far - d, 0.)), 1.); // fog takes its share on the whole way from the lamp, not only from the water to us
   ${TONE}
 }`,
   }))
@@ -181,7 +185,7 @@ function blocks(root: Object3D, mat: MeshStandardMaterial) {
       parts.push(new BufferGeometry().setIndex(new BufferAttribute(new Uint32Array(index), 1)).setAttribute('position', new BufferAttribute(pos, 3)).setAttribute('normal', new BufferAttribute(nor, 4, true))); verts += at.size; idx += index.length
     }
   })
-  const out = new BatchedMesh(parts.length, verts, idx, mat); out.name = 'backdrop'; out.frustumCulled = out.sortObjects = false; const boxes = parts.map(g => { const id = out.addInstance(out.addGeometry(g)); g.computeBoundingBox(); const { min, max } = g.boundingBox!; return { id, on: true, box: [min.x, min.y, min.z, max.x, max.y, max.z] } }); return { out, boxes }
+  const out = new BatchedMesh(parts.length, verts, idx, mat); out.name = 'backdrop'; still(out); out.frustumCulled = out.sortObjects = false; const boxes = parts.map(g => { const id = out.addInstance(out.addGeometry(g)); g.computeBoundingBox(); const { min, max } = g.boundingBox!; return { id, key: 'backdrop/' + id, on: true, box: [min.x, min.y, min.z, max.x, max.y, max.z] } }); return { out, boxes }
 }
 const BOX = [461000, 5488000, 61000, 1525] as const // the picture of pipeline/backdrop/cover.py: its west and north edge, metres across, pixels
 const DOTS = 512, DOT = 3, CROWN = 3 // the spots: pixels of their picture, metres a pixel, pixels from one crown (or roof) to the next
@@ -245,7 +249,7 @@ void dullSun(const in IncidentLight l, const in vec3 p, const in vec3 n, const i
   }
   let busy = true, look = () => {}, night: (Points<BufferGeometry, ShaderMaterial> | Mesh<InstancedBufferGeometry, ShaderMaterial>)[] = []
   shared(new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), '/tiles/backdrop/backdrop.glb').then(g => {
-    const { out, boxes } = blocks(g.scene, mat); ctx.scene.add(out); look = () => { for (const b of boxes) { const on = !hidden(ctx, 'backdrop/' + b.id, b.box); if (on !== b.on) out.setVisibleAt(b.id, b.on = on) } }
+    const { out, boxes } = blocks(g.scene, mat); ctx.scene.add(out); const moved = watch(ctx, 4, 1); look = () => { if (moved()) for (const b of boxes) { const on = !hidden(ctx, b.key, b.box); if (on !== b.on) out.setVisibleAt(b.id, b.on = on) } }
     return city().then(({ shore: near, detailed }) => {
       const { lights, shore } = scatter(survey(g.scene, detailed))
       night = [dots(lights), streaks(shore.concat(near))]

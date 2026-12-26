@@ -1,9 +1,10 @@
 // node data/work/S13/check.mjs   (dev server on 5199). Time-of-day panel: drag, keys, focus, address, clock, sizes.
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
-const out = new URL('../../data/work/S13/', import.meta.url).pathname, errs = [], fails = []
+import { fileURLToPath } from 'node:url'
+const out = fileURLToPath(new URL('../../data/work/S13/', import.meta.url)), errs = [], fails = []
 const ok = (name, v, info = '') => { console.log(v ? 'ok  ' : 'FAIL', name, info); if (!v) fails.push(name) }
-const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] }))
+const b = (await turn(), await launch())
 // loads only what the panel needs; add --pictures for whole-city screenshots (slow); --part keys | wide | small runs a third of it, so that three can run at once
 const part = process.argv[process.argv.indexOf('--part') + 1] ?? '', only = process.argv.includes('--part') ? part : ''
 const full = process.argv.includes('--pictures'); let page

@@ -1,5 +1,5 @@
 // Drives the moving city without a page over real tiles and counts what may never happen. Two places at a time.
-// usage: node viewer/tools/life.mjs [--at E,N[,eye height[,heading]];...] [--hour 8,17] [--minutes 5] [--only traffic|people] [--foot] [--fly m/s] [--toy] [--range 1] [--rain .25] [--snow .4] [--tiles FOLDER]
+// usage: node viewer/tools/life.mjs [--at E,N[,eye height[,heading]];...] [--hour 8,17] [--minutes 5] [--only traffic|people] [--foot] [--fly m/s] [--toy] [--range 1] [--rain .25] [--snow .4] [--tiles FOLDER] [--list 4]   how many places of each fault to name
 //        [--plot OUT.png [--plot-from s] [--plot-gap s] [--plots 6] [--plot-size m]]   pictures from straight above, side by side (one place only)
 import { rolldown } from 'rolldown'
 import { spawn } from 'node:child_process'
@@ -14,7 +14,8 @@ if (!has('one')) {
   let bad = 0; await Promise.all([0, 1].map(async () => { for (let j; (j = jobs.shift());) bad += await new Promise(r => { let s = ''; const c = spawn(process.execPath, [fileURLToPath(import.meta.url), '--one', out, '--at', j[0], '--hour', j[1], ...rest], { stdio: ['ignore', 'pipe', 'inherit'] }); c.stdout.on('data', d => s += d); c.on('close', e => { console.log(s); r(e) }) }) }))
   process.exit(bad ? 1 : 0)
 }
-const run = await import(pathToFileURL(opt('one'))), [e, n, h = 60, hd = 0] = opt('at').split(',').map(Number), x = e - 491000, z = 5456000 - n, rad = hd * Math.PI / 180, fly = +opt('fly', 0), index = { roads: [], walks: [] }, toy = has('toy') && run.toy(), toyWalks = toy && run.toyWalks(toy.data)
+const run = await import(pathToFileURL(opt('one'))); run.Faults.most = +opt('list', 4)
+const [e, n, h = 60, hd = 0] = opt('at').split(',').map(Number), x = e - 491000, z = 5456000 - n, rad = hd * Math.PI / 180, fly = +opt('fly', 0), index = { roads: [], walks: [] }, toy = has('toy') && run.toy(), toyWalks = toy && run.toyWalks(toy.data)
 if (toy) { index.roads.push({ name: 'toy', x: 0, z: 0, note: toy.note }); index.walks.push({ name: 'toy', x: 0, z: 0, note: toyWalks.note }) }
 else for (const l of ['roads', 'walks']) if (existsSync(new URL(`${l}/index.json`, root))) for (const [name, note] of Object.entries(JSON.parse(readFileSync(new URL(`${l}/index.json`, root))).tiles)) { const [e, n] = name.split('_').map(Number); index[l].push({ name, x: e - 491000 + 750, z: 5456000 - n - 750, note }) }
 const plot = opt('plot'), shots = [], from = +opt('plot-from', 60), gap = +opt('plot-gap', 5), most = +opt('plots', 6), size = +opt('plot-size', 120), t0 = performance.now()

@@ -13,6 +13,8 @@ class Kit {
     this.info.push(o.tint ?? 0, o.glow ?? 0, o.part ?? -1, o.rough ?? .65)
   }
   quad(q: C[][], n: number[], colour: number, o: Look = {}) { const c = new Color(colour); for (const i of [0, 1, 2, 0, 2, 3]) this.push(q[i], n, c, o) }
+  /** A thin sheet, seen from both sides: its back is made of triangles too, so that it shares the program of the other shapes. */
+  sheet(q: C[][], n: number[], colour: number, o: Look = {}) { this.quad(q, n, colour, o); this.quad([...q].reverse(), n.map(v => -v), colour, o) }
   /** A box; the face against the wall is left out. */
   box(x0: C, x1: C, y0: C, y1: C, z0: C, z1: C, colour: number, o: Look = {}) {
     this.quad([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1], colour, o)
@@ -39,8 +41,8 @@ function box() { const k = new Kit(); k.box(L(), R(), M(-.5), M(.5), M(0, 0), M(
 /** A sloped sheet, high at the wall (y = H), low at depth D (y = 0), closed sides. */
 function awning() {
   const k = new Kit(), o = tinted, a: C[] = [L(), T(), Z(0)], b: C[] = [R(), T(), Z(0)], c: C[] = [R(), Z(0), D()], d: C[] = [L(), Z(0), D()]
-  k.quad([a, d, c, b], [0, .707, .707], WHITE, o)
-  k.quad([[L(), Z(0), Z(0)], d, a, a], [-1, 0, 0], WHITE, o); k.quad([c, [R(), Z(0), Z(0)], b, b], [1, 0, 0], WHITE, o)
+  k.sheet([a, d, c, b], [0, .707, .707], WHITE, o)
+  k.sheet([[L(), Z(0), Z(0)], d, a, a], [-1, 0, 0], WHITE, o); k.sheet([c, [R(), Z(0), Z(0)], b, b], [1, 0, 0], WHITE, o)
   return k.geometry()
 }
 /** Frame, recessed-looking glass leaf (two if part 0), handle, transom light, kick rail, doormat (part 1). */

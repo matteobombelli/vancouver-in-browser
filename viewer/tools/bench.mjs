@@ -1,7 +1,7 @@
 // Repeatable speed test against a production build served on its own port, in headless Chrome.
 // usage: node viewer/tools/bench.mjs [--compare old.json] [--only load,flight,layers,memory] [--out name] [--cold] [--root FOLDER: test this copy of viewer/ instead] [--zip: files as tools/publish.mjs stores them]
 // writes data/work/V7/<name>.json (default bench-<time>) and prints the table (also saved beside it as .txt)
-import { chromium } from 'playwright-core'
+import { launch, load } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { COLD } from './cold.mjs'
 import { build, preview } from 'vite'
@@ -16,7 +16,7 @@ const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k)
 const root = resolve(opt('root', fileURLToPath(new URL('..', import.meta.url)))), work = fileURLToPath(new URL('../../data/work/V7/', import.meta.url)), outDir = work + 'dist'
 const parts = opt('only', 'load,flight,layers,memory').split(','), stamp = new Date().toISOString().slice(0, 19).replace(/:/g, '')
 const sleep = ms => new Promise(r => setTimeout(r, ms))
-const loadavg = () => +os.loadavg()[0].toFixed(1)
+const loadavg = () => +load().toFixed(1)
 const sorted = x => [...x].sort((p, q) => p - q)
 const pct = (x, p) => +(sorted(x)[Math.min(x.length - 1, Math.floor(p * x.length))] ?? 0).toFixed(2)
 const best = x => +Math.min(...x).toFixed(2), median = x => pct(x, .5)
@@ -106,7 +106,7 @@ function probe() {
   requestAnimationFrame(watch)
 }
 
-const chrome = free => turn(true).then(() => chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', ...(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [])] }))
+const chrome = free => turn(true).then(() => launch(free ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : []))
 async function open(browser, srv, query = '') {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } }), page = await context.newPage(), errors = []
   page.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errors.push(m.text().slice(0, 200))); page.on('pageerror', e => errors.push(String(e)))

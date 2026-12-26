@@ -1,9 +1,10 @@
 // The city's trees. Each frame the camera moves, the trees within 165 m are sorted by shape into full and simple models, tree by tree; beyond that ready-made
 // records are copied into one buffer of cards from 250 m cells (a thinned prefix; none while they are hidden), and past 2 km groves of the far file from 500 m cells.
 // Full models turn into simple ones spray by spray, those into cards by dots, so nothing jumps. Shapes: layers-lib/trees/geometry.ts, kinds: species.ts.
-import { DoubleSide, DynamicDrawUsage, Frustum, InstancedBufferAttribute, Matrix4, Mesh, MeshBasicMaterial, Sphere, Vector3, type InstancedBufferGeometry, type PerspectiveCamera } from 'three'
+import { DoubleSide, DynamicDrawUsage, Frustum, InstancedBufferAttribute, Mesh, MeshBasicMaterial, Sphere, Vector3, type InstancedBufferGeometry } from 'three'
+import { shadowOnly } from '../core/bundle'
 import { day } from '../core/day'
-import { hidden } from '../core/hidden'
+import { around, hidden, watch } from '../core/hidden'
 import { parts, type Tile } from '../core/parts'
 import { quality } from '../core/quality'
 import type { LayerFactory } from '../core/types'
@@ -32,10 +33,10 @@ const make: LayerFactory = async ctx => {
     const caster = level === CASTER || level === SOLID, material = treeMaterial(level, u, clump, twiggy), mesh = new Mesh(geometry, caster ? unseen : material)
     const attach = () => { attribute = new InstancedBufferAttribute(data, 4); attribute.setUsage(DynamicDrawUsage); geometry.setAttribute('aTree', attribute) }
     const room = (more: number) => { if (n + more <= data.length / 4) return; const was = data; data = new Int32Array(Math.max(was.length * 2, (n + more) * 4)); data.set(was.subarray(0, n * 4)); geometry.dispose(); attach() }
-    attach(); mesh.name = 'trees'; mesh.frustumCulled = false; mesh.receiveShadow = !caster; mesh.visible = false
+    attach(); mesh.name = 'trees'; mesh.frustumCulled = false; mesh.receiveShadow = !caster; mesh.visible = false; mesh.matrixAutoUpdate = false
     if (caster) { // seen only by the shadow pass: no instances for the camera
       mesh.customDepthMaterial = material; mesh.castShadow = true
-      mesh.onBeforeShadow = () => { geometry.instanceCount = n }; mesh.onAfterShadow = () => { geometry.instanceCount = 0 }
+      mesh.onBeforeShadow = () => { geometry.instanceCount = n }; mesh.onAfterShadow = () => { geometry.instanceCount = 0 }; shadowOnly(ctx, mesh)
     }
     ctx.scene.add(mesh)
     return {
@@ -57,7 +58,7 @@ const make: LayerFactory = async ctx => {
 
   const [trees, distant] = await lists
 
-  const frustum = new Frustum(), matrix = new Matrix4(), last = new Matrix4(), ball = new Sphere(), stood = new Vector3(1e9, 0, 0), sub = CELL / SUB
+  const frustum = new Frustum(), SLACK = 3, look = watch(ctx, 1, 1, false), high = watch(ctx, SLACK, 1, false) /* well above the trees */, ball = new Sphere(), stood = new Vector3(1e9, 0, 0), sub = CELL / SUB
   const visible = (x: number, y: number, z: number, r: number) => {
     ball.center.set(x, y, z)
     for (let i = 0; i < 4; i++) if (frustum.planes[i].distanceToPoint(ball.center) < -r) return false // sides only
@@ -94,7 +95,7 @@ const make: LayerFactory = async ctx => {
       const d = distance(c, CELL, p) / Q; if (d > CARD_END[1] || !visible(c.x + CELL / 2, (c.lo + c.hi) / 2, c.z + CELL / 2, Math.hypot(CELL * .71, (c.hi - c.lo) / 2) + 12)) continue
       if (d * Q > BEHIND && behind(c, CELL, 'trees ')) continue
       // the prefix by rank that the cell's nearest tree could need
-      if (farthest(c, CELL, p) / Q > BAND[1][0]) far.push(c.far, 0, c.upto[Math.ceil(Math.max(KEEP, Math.min(1, (THIN / d) ** 1.5)) * RANKS)])
+      if (farthest(c, CELL, p) / Q > BAND[1][0]) far.push(c.far, 0, c.upto[Math.ceil(Math.max(KEEP, Math.min(1, (THIN / Math.max(d - SLACK, 1)) ** 1.5)) * RANKS)])
       if (d < BAND[1][1]) each(c, p, BAND[1][1] * Q, (i, at) => {
         const d = at / Q
         const a = c.near, q = a[i * 4 + 2], h = (q >> 8 & 255) * .5, r = (q & 255) * .1
@@ -107,7 +108,7 @@ const make: LayerFactory = async ctx => {
     }
     for (const c of clumps.values()) {
       const d = distance(c, GROVES, p) / Q; if (d > CLUMP_END[1] || !c.alone && farthest(c, GROVES, p) / Q < CARD_END[0] || !visible(c.x + GROVES / 2, (c.lo + c.hi) / 2, c.z + GROVES / 2, GROVES * .75) || behind(c, GROVES, 'groves ')) continue
-      clump.push(c.data, 0, c.upto[Math.ceil(Math.max(CLUMP_KEEP, Math.min(1, (CLUMP_THIN / Math.max(d, 1)) ** 1.5)) * RANKS)])
+      clump.push(c.data, 0, c.upto[Math.ceil(Math.max(CLUMP_KEEP, Math.min(1, (CLUMP_THIN / Math.max(d - SLACK, 1)) ** 1.5)) * RANKS)])
     }
     for (const d of seen) d.send()
   }
@@ -118,15 +119,14 @@ const make: LayerFactory = async ctx => {
     day.shadows++
   }
 
-  const changed = (a: typeof asked[number]) => gone(a.key, a.box) !== a.hides
+  let turn = 0; const changed = (a: typeof asked[number]) => gone(a.key, a.box) !== a.hides
   return {
     name: 'trees',
     busy: () => trees.busy() || distant.busy(),
     update(_dt, camera) {
       const p = camera.position, more = trees.update(camera), farther = distant.update(p)
-      matrix.multiplyMatrices((camera as PerspectiveCamera).projectionMatrix, camera.matrixWorldInverse)
-      if (!more && !farther && matrix.equals(last) && u.uRange.value === quality.range && !asked.some(changed)) return
-      u.uRange.value = quality.range; last.copy(matrix); frustum.setFromProjectionMatrix(matrix, camera.coordinateSystem, camera.reversedDepth); u.uEye.value.copy(p)
+      u.uEye.value.copy(p); if (!(p.y - (ctx.groundAt(p.x, p.z) ?? 0) > 70 ? high : look)(more || farther || u.uRange.value !== quality.range) && ((turn = turn + 1 & 3) || !asked.some(changed))) return
+      u.uRange.value = quality.range; around(ctx, frustum, SLACK)
       select(p)
       if (more || p.distanceTo(stood) > 25) { stood.copy(p); shadows(p) }
     },

@@ -1,6 +1,6 @@
 import { ACT } from '../people/kinds'
 import { table } from '../table'
-import { pack } from './toy'
+import { LANE, pack } from './toy'
 /** The made-up town of toy.ts for those on foot, in the format of tiles/walks (docs/LIFE.md): sidewalks with poles and doors, crossings of every kind, kerbs, bus stops, a park with benches, stairs, a gap one has to walk through in single file, a pier, a seawall. A test: everything is where one would expect it, so whatever goes wrong here is the simulation's fault. */
 type P = [number, number]
 interface Way { pts: P[]; band: P[]; y: (p: P, i: number) => number; kind: number; crowd: number; rhythm: number; guard: number; sig: number[]; link: [number[], number[]]; ends: [string, string] }
@@ -15,13 +15,15 @@ export function toyWalks(roads: ArrayBuffer): { data: ArrayBuffer; note: any } {
   }
   const corner = (ix: number, iz: number, sx: number, sz: number): P => [AT[ix] + sx * (half(1, ix) + OFF), AT[iz] + sz * (half(0, iz) + OFF)], S = [-1, 1]
   /** doors every 11 m on the side away from the street, now and then a pole at the kerb */
-  const front = (w: number, side: number) => { const { pts, band } = ways[w], L = dist(pts[0], pts.at(-1)!), dx = (pts.at(-1)![0] - pts[0][0]) / L, dz = (pts.at(-1)![1] - pts[0][1]) / L; for (let s = 9; s < L - 9; s += 11) { const p = mix(pts[0], pts.at(-1)!, s / L); doors.push({ w, at: s, p: [p[0] - dz * side * 2.6, p[1] + dx * side * 2.6] }) } band.forEach((b, i) => { if (i % 3 === 1) b[side > 0 ? 0 : 1] = -side * .7 }) }
+  const front = (w: number, side: number, corners = [true, true]) => { const { pts, band } = ways[w], L = dist(pts[0], pts.at(-1)!), dx = (pts.at(-1)![0] - pts[0][0]) / L, dz = (pts.at(-1)![1] - pts[0][1]) / L; for (let s = 9; s < L - 9; s += 11) { const p = mix(pts[0], pts.at(-1)!, s / L); doors.push({ w, at: s, p: [p[0] - dz * side * 2.6, p[1] + dx * side * 2.6] }) } band.forEach((b, i) => { if (i % 3 === 1) b[side > 0 ? 0 : 1] = -side * .7; if (!i && corners[0] || i === band.length - 1 && corners[1]) b[side > 0 ? 0 : 1] = 0 /* not on the very corner, which those who turn cut */ }) }; let mouth = -1
   for (let i = 0; i < 3; i++) for (const s of S) for (let k = -1; k < 3; k++) { // along the i-th street of each direction, side s, from crossing street k to the next
     const busy = (axis: number) => ({ crowd: i === 1 ? 100 : axis ? 10 : 40 })
-    { const a: P = k < 0 ? [-EDGE, corner(0, i, 1, s)[1]] : corner(k, i, 1, s), b: P = k === 2 ? [EDGE, a[1]] : corner(k + 1, i, -1, s); front(add([k < 0 ? `x${i}${s}-` : `${k}${i}1${s}`, k === 2 ? `x${i}${s}+` : `${k + 1}${i}-1${s}`], a, b, -1.7, 1.7, busy(0)), s) }
+    { const a: P = k < 0 ? [-EDGE, corner(0, i, 1, s)[1]] : corner(k, i, 1, s), b: P = k === 2 ? [EDGE, a[1]] : corner(k + 1, i, -1, s), ends = [k < 0 ? `x${i}${s}-` : `${k}${i}1${s}`, k === 2 ? `x${i}${s}+` : `${k + 1}${i}-1${s}`] as [string, string]
+      if (i === 1 && s < 0 && k === 1) { const c: P = [LANE - 3.3, a[1]], e: P = [LANE + 3.3, a[1]]; front(add([ends[0], 'lane-'], a, c, -1.7, 1.7, busy(0)), s, [true, false]); front(add(['lane+', ends[1]], e, b, -1.7, 1.7, busy(0)), s, [false, true]); mouth = add(['lane-', 'lane+'], c, e, -1.7, 1.7, { kind: 3, guard: 2, ...busy(0) }) } // over the back lane
+      else front(add(ends, a, b, -1.7, 1.7, busy(0)), s) }
     { const a: P = k < 0 ? [corner(i, 0, s, 1)[0], -EDGE] : corner(i, k, s, 1), b: P = k === 2 ? [a[0], EDGE] : corner(i, k + 1, s, -1); front(add([k < 0 ? `z${i}${s}-` : `${i}${k}${s}1`, k === 2 ? `z${i}${s}+` : `${i}${k + 1}${s}-1`], a, b, -1.7, 1.7, busy(1)), -s) }
   }
-  const crossing: number[] = []
+  const crossing = [mouth]
   for (let ix = 0; ix < 3; ix++) for (let iz = 0; iz < 3; iz++) {
     const big = [num(0, iz), num(1, ix)], signal = big[0] + big[1] >= 3 && ix < 2, sig = [(ix * 13 + iz * 21) % 60, 0, 2], crowd = 60
     for (const s of S) for (const over of [0, 1]) { // over the street along x (0) or z (1), on side s of the junction

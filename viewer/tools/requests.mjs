@@ -1,11 +1,11 @@
 // What does a view download, per layer and level? `mirror` = asked for by the small city in the window panes (layers-lib/sky/city.ts); `again` = a file that had come before (from the browser's cache, once online); `zipped` = MB as tools/publish.mjs stores them. usage: node viewer/tools/requests.mjs [E,N,height,heading,pitch] [WxH] [folder to serve, e.g. data/work/P1/base]
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { serve } from './serve.mjs'
 import { gzipSync } from 'node:zlib'
 const zipped = (u, d) => { if (!/\.(glb|bin|json|js|wasm)$/.test(u)) return d.length; const n = gzipSync(d, { level: 9 }).length; return n < d.length * .9 ? n : d.length }
 const [at = '491250,5460700,520,180,-24', size = '1600x900', root] = process.argv.slice(2), own = root && await serve(root), [width, height] = size.split('x').map(Number)
-const b = (await turn(), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), sum = {}
+const b = (await turn(), await launch()), sum = {}
 try {
   const p = await b.newPage({ viewport: { width, height } }); await p.routeWebSocket(/./, () => {})
   const cdp = await p.context().newCDPSession(p), mirror = new Set(), had = new Set(); await cdp.send('Network.enable'); await cdp.send('Debugger.enable'); await cdp.send('Debugger.setAsyncCallStackDepth', { maxDepth: 12 })

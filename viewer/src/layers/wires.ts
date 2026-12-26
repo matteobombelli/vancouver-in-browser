@@ -1,7 +1,7 @@
 import { BufferAttribute, Color, Frustum, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, ShaderMaterial, Vector2, Vector3 } from 'three'
 import type { LayerFactory } from '../core/types'
-import { AIR, air, DAY, day } from '../core/day'
-import { hidden, news, sees } from '../core/hidden'
+import { AIR, airUniforms, DAY, day } from '../core/day'
+import { hidden, news, sees, watch } from '../core/hidden'
 import { parts, type Tile } from '../core/parts'
 import { quality } from '../core/quality'
 import { kit } from '../layers-lib/things/kit'
@@ -67,7 +67,7 @@ const make: LayerFactory = async ctx => {
   const view = { value: new Vector2(1600, 900) }, uFar = { value: FAR }
   const wires = new Mesh(ribbon, new ShaderMaterial({
     transparent: true, depthWrite: false,
-    uniforms: { ...day.u, uAir: { value: air.low }, uAirUp: { value: air.up }, view, uFar, widths: { value: WIDTH }, colours: { value: COLOUR } },
+    uniforms: { ...day.u, ...airUniforms, view, uFar, widths: { value: WIDTH }, colours: { value: COLOUR } },
     vertexShader: DAY + AIR + /* glsl */`
       attribute vec3 from, to; attribute float kind; uniform vec2 view; uniform float uFar; uniform float widths[6]; uniform vec3 colours[6];
       varying vec3 vColour; varying float vAlpha, vAcross, vHalf;
@@ -99,7 +99,7 @@ const make: LayerFactory = async ctx => {
   }))
   wires.frustumCulled = false; wires.visible = false; ctx.scene.add(wires)
 
-  let last = '', heard = -1; const frustum = new Frustum(), vp = new Matrix4(), wide = [0, 0, 0, 0, 0, 0]
+  const look = watch(ctx, 1.5, 1); let seen = -1, range = 0, last = '', heard = -1; const frustum = new Frustum(), vp = new Matrix4(), wide = [0, 0, 0, 0, 0, 0]
   const used = (a: InstancedBufferAttribute, n: number) => { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true }
   return {
     name: 'wires',
@@ -107,7 +107,8 @@ const make: LayerFactory = async ctx => {
     update(_dt, camera) {
       stream.update(camera); poles.update(camera)
       ctx.renderer.getDrawingBufferSize(view.value)
-      const p = camera.position, reach = uFar.value = FAR * quality.range, near: [number, Cell][] = []
+      const p = camera.position, reach = uFar.value = FAR * quality.range, near: [number, Cell][] = []; if (!look(version !== seen || reach !== range)) return
+      seen = version; range = reach
       for (const l of cells.values()) for (const c of l.values()) { const b = c.box, d = Math.hypot(Math.max(b[0] - p.x, 0, p.x - b[3]), Math.max(b[1] - p.y, 0, p.y - b[4]), Math.max(b[2] - p.z, 0, p.z - b[5])); if (d < reach) near.push([d, c]) }
       frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth)
       const list = near.filter(([d, c]) => { const s = 3 + d * .06; for (let i = 0; i < 6; i++) wide[i] = c.box[i] + (i < 3 ? -s : s); return d < 5 || sees(frustum, wide) && !(d > 30 && hidden(ctx, c.key, c.box)) }).sort((a, b) => a[0] - b[0])

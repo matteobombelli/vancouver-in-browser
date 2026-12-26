@@ -4,15 +4,14 @@ import { CLASSES, classUniforms } from './classes'
 /** The alpha of the vertex colour says what it is (pipeline/streets/pack.py): the same kinds as the ground picture. */
 const MATERIALS = /* glsl */`
 vec3 gStreetDetail(vec3 c, int k, vec3 dx, vec3 dy) {
-  if (abs(vStreetN.y) < .5) {                                        // upright: kerb face, riser, cheek; cast in 3 m lengths, grimy at the foot
-    vec2 along = normalize(vec2(-vStreetN.z, vStreetN.x)), m = vec2(dot(vStreet.xz, along), vStreet.y), mx = vec2(dot(dx.xz, along), dx.y), my = vec2(dot(dy.xz, along), dy.y); float px = max(abs(mx.x) + abs(my.x), 1e-4);
-    vec3 tint; vec4 t = surfGrad(SURF_CONCRETE, m, mx, my, tint); gRough = mix(1., t.w, gNear);
-    return c * mix(vec3(1), tint * (1. - (k == K_KERB ? .4 : 0.) * gLine(mod(m.x, 3.) - 1.5, .015, px)) * (1. + .25 * gNoise(vec2(m.x * 2.3, m.y * 9.))), gNear);
+  bool up = abs(vStreetN.y) < .5; float joint = 1.; if (k > 254) k = gGuess(c);   // a tile packed before the kinds were in it
+  if (up) {                                                          // upright: kerb face, riser, cheek; cast in 3 m lengths, grimy at the foot
+    vec2 along = normalize(vec2(-vStreetN.z, vStreetN.x)), m = vec2(dot(vStreet.xz, along), vStreet.y), mx = vec2(dot(dx.xz, along), dx.y), my = vec2(dot(dy.xz, along), dy.y);
+    joint = (1. - (k == K_KERB ? .4 : 0.) * gLine(mod(m.x, 3.) - 1.5, .015, max(abs(mx.x) + abs(my.x), 1e-4))) * (1. + .25 * gNoise(vec2(m.x * 2.3, m.y * 9.))); gPlane(m, mx, my); k = K_FACE;
   }
-  if (k > 254) k = gGuess(c);                                        // a tile packed before the kinds were in it
-  vec3 m = gMaterial(k);
-  if (k == K_WHITE || k == K_YELLOW || k == K_GREEN) return mix(c, mix(vec3(.17) * m, c * .93, gWear()), gNear * (k == K_GREEN ? .5 : 1.));
-  return c * mix(vec3(1), m, gNear);
+  vec3 m = gMaterial(k) * joint; if (up) gSlope = vec2(0);
+  bool paint = k == K_WHITE || k == K_YELLOW || k == K_GREEN;
+  return mix(c, paint ? mix(vec3(.17) * m, c * .93, gWear()) : c * m, gNear * (k == K_GREEN ? .5 : 1.));
 }
 `
 /** Asphalt, concrete and paint up close, on what lies flat and what stands upright. `street`: fades out from 250 to 400 m, wears like the ground picture below it, and carries its kinds; otherwise (bridge decks) the colour tells paving and paint, and the rest stays plain. */

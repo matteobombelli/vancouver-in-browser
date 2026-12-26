@@ -1,8 +1,9 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, CircleGeometry, ConeGeometry, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Points, PointsMaterial, Sphere, Vector3 } from 'three'
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, CircleGeometry, ConeGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, PlaneGeometry, Points, PointsMaterial, Sphere, Vector3 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { LayerFactory } from '../core/types'
 import { streamTiles } from '../core/tileset'
-import { day, share } from '../core/day'
+import { day } from '../core/day'
+import { fittingMaterial, WHAT } from '../layers-lib/fittings'
 // Roof units and parapets from pipeline/rooftops/pack.py. Each 500 m leaf is one mesh: its parapet tile with the leaf's units baked in, ordered
 // plain units, plain big things, parapets, big things, units, small things, so that every distance draws one stretch of it.
 const BIG = 1300, MID = 650, SMALL = 250, PLAIN = 350, RIM = 650, LEAF = 500 // PLAIN: from here a unit is only a box; RIM: parapets, thinner than a pixel from 400 m
@@ -57,14 +58,9 @@ const make: LayerFactory = async ctx => {
   }
   const models = Object.fromEntries(Object.entries(MODELS).map(([k, f]) => [k, f()])), plain = Object.fromEntries(Object.keys(MODELS).map(k => [k, PLAINLY[k]?.() ?? models[k]]))
 
-  const mat = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: .68, metalness: .12 })
-  mat.onBeforeCompile = s => {   // each unit shrinks into its own foot toward its draw distance
-    s.vertexShader = 'attribute vec4 aFade;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w * .75, aFade.w, distance(cameraPosition, (modelMatrix * vec4(aFade.xyz, 1.)).xyz)));`)
-  }
-  mat.customProgramCacheKey = () => 'rooftops'
+  const mat = fittingMaterial(WHAT.unit, 0) // each unit shrinks into its own foot toward its draw distance
 
-  const leaves = new Set<Mesh>(), m = new Matrix4(), v = new Vector3()
+  const leaves = new Set<InstancedMesh>(), m = new Matrix4(), v = new Vector3()
   function* bake(mesh: Mesh, name: string) {
     const [e, n] = name.split('_').map(Number), ox = e - 491000, oz = 5456000 - n
     mesh.updateWorldMatrix(true, false)
@@ -96,19 +92,22 @@ if (aFade.w > 0.) transformed = mix(transformed, aFade.xyz, smoothstep(aFade.w *
     end.push(t)
     for (const f of [BIG, MID, SMALL]) { for (const u of list) if (u.fade === f) { put(u, models[u.kind]); if (!(++puts % 40)) yield } end.push(t) }
     const out = new BufferGeometry().setIndex(new BufferAttribute(index, 1))
-    out.setAttribute('position', new BufferAttribute(pos, 3)); out.setAttribute('color', new BufferAttribute(col, 3)); out.setAttribute('aFade', new BufferAttribute(fade, 4))
+    out.setAttribute('position', new BufferAttribute(pos, 3)); out.setAttribute('color', new BufferAttribute(col, 3)); out.setAttribute('aInfo', new BufferAttribute(fade, 4))
+    out.setAttribute('normal', new InstancedBufferAttribute(new Float32Array([0, 1, 0]), 3)) // one for all: the shader takes the real one from the triangle
     if (!rim.boundingBox) rim.computeBoundingBox(); out.boundingBox = rim.boundingBox!.clone().applyMatrix4(mesh.matrixWorld).translate(v.set(-ox, 0, -oz)); for (const u of list) for (const s of [-4, 4]) out.boundingBox.expandByPoint(v.set(u.x - ox + s, u.y + (s > 0 ? u.h : 0), u.z - oz + s))
     out.boundingSphere = out.boundingBox.getBoundingSphere(new Sphere())
     // the mesh now holds world axes about the leaf's corner
     mesh.parent!.updateWorldMatrix(true, false)
     m.copy(mesh.parent!.matrixWorld).invert().multiply(new Matrix4().makeTranslation(ox, 0, oz)).decompose(mesh.position, mesh.quaternion, mesh.scale)
-    mesh.geometry = out; mesh.userData = { end, offset: new Vector3(ox, 0, oz) }; leaves.add(mesh)
+    // one instance, so that it can share the program of layers-lib/fittings.ts
+    const own = new InstancedMesh(out, mesh.material, 1); own.setMatrixAt(0, new Matrix4()); own.name = mesh.name; own.position.copy(mesh.position); own.quaternion.copy(mesh.quaternion); own.scale.copy(mesh.scale)
+    own.userData = { end, offset: new Vector3(ox, 0, oz) }; mesh.parent!.add(own); mesh.removeFromParent(); rim.dispose(); leaves.add(own)
   }
 
   const s = streamTiles(ctx, 'rooftops', () => mat, 6, false, function* (scene, uri) {
     const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) }); for (const o of found) yield* bake(o, uri.split('/').pop()!.replace('.glb', ''))
   })
-  s.tiles.addEventListener('dispose-model', (e: any) => e.scene.traverse((o: any) => { if (leaves.delete(o)) o.geometry.dispose() }))
+  s.tiles.addEventListener('dispose-model', (e: any) => e.scene.traverse((o: any) => { if (leaves.delete(o)) { o.geometry.dispose(); o.dispose() } }))
 
   // red aircraft-warning lights on the tallest towers: steady, three pixels, night only
   const red = new PointsMaterial({ color: new Color(1, .01, 0), toneMapped: false, size: 3.5 * ctx.renderer.getPixelRatio(), sizeAttenuation: false, transparent: true })

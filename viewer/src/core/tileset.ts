@@ -3,8 +3,9 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Ctx } from './types'
 import { share } from './day'
-import { fading, kind, prime as primeFade } from './fade'
-import { hidden, news, sees } from './hidden'
+import { bundle, unbundle } from './bundle'
+import { fade, kind } from './fade'
+import { around, hidden, sees, watch } from './hidden'
 import { quality } from './quality'
 import { build } from './warm'
 // Streams /tiles/<layer>/tileset.json (written by pipeline/common/tiles.py). How it works:
@@ -19,7 +20,7 @@ type Box = [number, number, number, number, number, number] // x0 y0 z0 x1 y1 z1
 export interface Cell { box: Box; name: string; path: File[]; reach: number; shown?: File; old?: File; fade?: Fade; seen: boolean; hold: number }
 export interface Fade { from: number; at: number; slot: number }
 interface Sheet { mesh: Mesh; base: Material; starts?: Uint32Array; runs: Mesh[] }
-interface File { layer: Layer; uri: string; box: Box; range: number; split: boolean; cells: Cell[]; state: 'away' | 'coming' | 'here' | 'failed'; tile: any; scene?: Object3D; sheets: Sheet[]; bytes: number; extra: number; used: number; d: number; ahead: number; stamp: number; score: number; tries: number }
+interface File { layer: Layer; uri: string; /** its name for core/hidden.ts */ key: string; box: Box; range: number; split: boolean; cells: Cell[]; state: 'away' | 'coming' | 'here' | 'failed'; tile: any; scene?: Object3D; sheets: Sheet[]; bytes: number; extra: number; used: number; d: number; ahead: number; stamp: number; score: number; tries: number }
 /** `list`: its own file of names, not fetched yet. `far`: the one file that shows all of it from afar. calm: it is that far off, and all of it shows this file, or nothing. */
 interface Block { box: Box; reach: number; cells: Cell[]; list?: string; far?: File; calm: boolean; seen?: boolean }
 interface Layer { name: string; files: File[]; cells: Cell[]; blocks: Block[]; lists: number; wanted: Set<File>; now: number; on: boolean; prepare?: (scene: Object3D, uri: string) => Iterator<unknown>; install(f: File, scene: Object3D): void; drop(f: File): void; dirty(): void }
@@ -44,6 +45,8 @@ export function crest(x0: number, z0: number, x1: number, z1: number, side = 300
   }
   return top
 }
+/** Of the files wanted for what is in view now: how many are here (or cannot be had), and how many there are. */
+export function streamed(): [here: number, all: number] { let here = 0, all = 0; for (const l of layers) for (const f of l.wanted) if (f.score < LATER) { all++; if (f.state === 'here' || f.state === 'failed') here++ } return [here, all] }
 let saw: (() => void) | undefined
 /** Kept when, for the first time, nothing in view lacks its coarsest shape: what the first picture does not need waits for it. */
 export const seen = new Promise<void>(ok => { saw = ok })
@@ -97,7 +100,7 @@ export type Tiles = ReturnType<typeof streamTiles>['tiles']
 export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: string) => Material, errorTarget = 6, prime = false, prepare?: Layer['prepare']) {
   const ev = events(), group = new Group() as Group & { tilesRenderer: unknown }, eyes: Camera[] = [], prepared = new Map<string, Promise<unknown>>(), stats = { queued: 0, downloading: 0, parsing: 0 }
   const lens = () => Math.tan(ctx.camera.fov * Math.PI / 360), usual = lens()
-  let state: 'list' | 'prime' | 'on' = 'list', dirty = true, waiting = 0, fades: Fade[] = [], last = 0
+  let state: 'list' | 'prime' | 'on' = 'list', dirty = true, waiting = 0, fading = false, fades: Fade[] = [], last = 0
   const layer: Layer = { name, files: [], cells: [], blocks: [], lists: 0, wanted: new Set(), now: 0, on: false, prepare, install, drop, dirty: () => { dirty = true } }; layers.push(layer)
   const tiles = {
     group, cells: layer.cells, /** Goes up whenever some leaf shows something else, or fades. */ version: 0, /** Something else stands there until a leaf's own level has come: no coarser one is fetched first. */ standIn: false, rootURL: `/tiles/${name}/tileset.json`, stats, addEventListener: ev.on, removeEventListener: ev.off, setResolution() {}, setCamera(c: Camera) { if (c !== ctx.camera && !eyes.includes(c)) { eyes.push(c); dirty = true } },
@@ -111,7 +114,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
   // ---- the tree -> cells and files ----
   const range = (n: any) => n.geometricError * 450 / usual / errorTarget
   const boxOf = (n: any): Box => { const b = n.boundingVolume.box; return [b[0] - b[3], b[1] - b[7], b[2] - b[11], b[0] + b[3], b[1] + b[7], b[2] + b[11]] }
-  const file = (n: any): File => { const f: File = { layer, uri: n.content.uri, box: boxOf(n), range: range(n), split: name === 'terrain' || !!n.extras?.cells, cells: [], state: 'away', tile: { content: n.content }, sheets: [], bytes: 0, extra: 0, used: 0, d: 0, ahead: 0, stamp: -1, score: 0, tries: 0 }; f.tile.file = f; layer.files.push(f); for (const t of told) if (t.layer === name) t.f(f.uri); return f }
+  const file = (n: any): File => { const f: File = { layer, uri: n.content.uri, key: `${name}/${n.content.uri}`, box: boxOf(n), range: range(n), split: name === 'terrain' || !!n.extras?.cells, cells: [], state: 'away', tile: { content: n.content }, sheets: [], bytes: 0, extra: 0, used: 0, d: 0, ahead: 0, stamp: -1, score: 0, tries: 0 }; f.tile.file = f; layer.files.push(f); for (const t of told) if (t.layer === name) t.f(f.uri); return f }
   function walk(b: Block, n: any, reach: number, path: File[]) {
     const kids = n.children ?? [], own = n.content?.uri && file(n), swap = own && n.refine !== 'ADD' && kids.length
     if (swap) return kids.forEach((k: any) => walk(b, k, reach, [...path, own])) // the children take over from it
@@ -136,13 +139,14 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     if (prime && nearest[0]?.cells.length) {
       state = 'prime'; const f = nearest[0].cells[0].path[0], { scene } = await loader.loadAsync(`/tiles/${name}/${f.uri}`), found: Mesh[] = []; scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) })
       if (prepare) for (const w = prepare(scene, f.uri); !w.next().done;);
-      for (const o of found) { (o.material as Material).dispose(); o.material = share(material(o, f.uri)); o.receiveShadow = true; o.visible = false; o.userData.prime = true; ctx.scene.add(o); primeFade(ctx, o, o.material as Material) }
+      for (const o of found) { (o.material as Material).dispose(); o.material = share(material(o, f.uri)); o.receiveShadow = true; o.visible = false; o.userData.prime = true; ctx.scene.add(o) }
     }
   }).catch(e => { console.error('tile list failed', name, e); ev.fire('load-error', { url: tiles.rootURL, error: e }) }).finally(() => { state = 'on'; layer.on = dirty = true })
 
   // ---- files come and go ----
   function install(f: File, scene: Object3D) {
-    const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { if ((o as Mesh).isMesh) found.push(o as Mesh) }); f.scene = scene; f.bytes = 0
+    const found: Mesh[] = []; scene.updateMatrixWorld(true); scene.traverse(o => { o.matrixAutoUpdate = false; if ((o as Mesh).isMesh) found.push(o as Mesh) }); f.scene = scene; f.bytes = 0
+    scene.updateMatrixWorld = () => {} // a tile never moves
     for (const mesh of found) {
       const named = mesh.userData.cells ?? mesh.parent?.userData.cells, starts = f.cells.length > 1 ? slice(mesh, f.cells, named) : undefined
       ;(mesh.material as Material).dispose(); const base = mesh.material = share(material(mesh, f.uri)); mesh.receiveShadow = true; f.sheets.push({ mesh, base, starts, runs: [] })
@@ -151,27 +155,31 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     const wait: Promise<unknown>[] = []
     for (const { mesh, base } of f.sheets) {
       const g = mesh.geometry as BufferGeometry; for (const a of [...Object.values(g.attributes), g.index]) if (a) f.bytes += ((a as any).data ?? a).array.byteLength
+      join(f, mesh, base)
       // the first of each kind of material stays away until its shader is built in the background; otherwise the flight stalls for 150 ms
-      const key = kind(base); if (!prepared.has(key)) prepared.set(key, build(ctx, mesh).then(() => { prepared.set(key, Promise.resolve(0)); primeFade(ctx, mesh, base) }))
+      const key = kind(base); if (!prepared.has(key)) prepared.set(key, build(ctx, mesh).then(() => { prepared.set(key, Promise.resolve(0)) }))
       wait.push(prepared.get(key)!)
     }
     dirty = true; waiting++; f.used = Infinity // not to be dropped while it waits
     Promise.all(wait).then(() => { waiting--; f.used = layer.now; f.tile.ready = true; dirty = true })
   }
+  const join = (f: File, o: Mesh, base: Material) => bundle(ctx, o, f.scene, base.userData.own && kind(base))
   function drop(f: File) {
-    for (const s of f.sheets) { for (const r of s.runs) { r.removeFromParent(); r.geometry.dispose() } s.mesh.material = s.base; (s.base.userData.fades as Material[] | undefined)?.forEach(m => m.dispose()) }
+    for (const s of f.sheets) { unbundle(s.mesh); for (const r of s.runs) { unbundle(r); r.removeFromParent(); r.geometry.dispose() } }
     f.scene!.removeFromParent(); ev.fire('dispose-model', { scene: f.scene, tile: f.tile, url: `/tiles/${name}/${f.uri}` })
     for (const s of f.sheets) s.mesh.geometry.dispose()
     f.scene = undefined; f.sheets = []; f.tile.ready = false; for (const c of f.cells) { if (c.shown === f) c.shown = undefined; if (c.old === f) c.old = undefined }
   }
 
   // ---- who shows what ----
-  const view = new Frustum(), lights: Frustum[] = [], m = new Matrix4(), was = new Matrix4(), p = new Vector3(), ahead = new Vector3(), before = new Vector3(), speed = new Vector3(), ready = (f: File) => f.tile.ready === true
+  // The cells are chosen anew for every 1.5 m or degree the camera moves, for a picture that much larger; what is outside the real one is left out by core/bundle.ts
+  const SLACK = 1.5, moved = watch(ctx, SLACK, 1)
+  const view = new Frustum(), lights: Frustum[] = [], m = new Matrix4(), p = new Vector3(), ahead = new Vector3(), before = new Vector3(), speed = new Vector3(), ready = (f: File) => f.tile.ready === true
   const measure = (f: File) => { if (f.stamp !== stamp) { f.stamp = stamp; f.d = flat(f.box, p); f.ahead = speed.lengthSq() > 25 ? flat(f.box, ahead) : f.d } return f }
   /** What decides whether a cell goes past level i: the place of the next file, or of this one if its triangles are not sorted by leaf (then all its cells go together). */
   const near = (c: Cell, i: number) => measure(c.path[i].split ? c.path[i + 1] : c.path[i])
   /** Behind other blocks? Asked per leaf nearby, farther off per source tile. */
-  const hides = (c: Cell, d: number) => { const f = d > 1500 ? c.path.find(f => f.cells.length <= 9) : undefined; return f ? hidden(ctx, `${name}/${f.uri}`, f.box) : hidden(ctx, `${name}/${c.path[c.path.length - 1].uri}`, c.box) }
+  const hides = (c: Cell, d: number) => { const f = d > 1500 ? c.path.find(f => f.cells.length <= 9) : undefined; return f ? hidden(ctx, f.key, f.box) : hidden(ctx, c.path[c.path.length - 1].key, c.box) }
   function choose(now: number) {
     layer.wanted.clear(); stamp++; layer.now = now; const k = reach * usual / lens(); let slot: Fade | undefined, missing = 0
     const want = (f: File, score: number) => { f.used = now; if (f.state === 'here' || f.state === 'failed') return; f.score = layer.wanted.has(f) ? Math.min(f.score, score) : score; layer.wanted.add(f) }
@@ -181,7 +189,7 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
       if (b.list && d < b.reach * k + EARLY) open(b)
       if (out && b.calm) {
         if (!b.far) continue
-        const inView = sees(view, b.box), seen = inView && !hidden(ctx, `${name}/${b.far.uri}`, b.box) || lights.some(l => sees(l, b.box)); b.far.used = now
+        const inView = sees(view, b.box), seen = inView && !hidden(ctx, b.far.key, b.box) || lights.some(l => sees(l, b.box)); b.far.used = now
         if (seen !== b.seen) { b.seen = seen; for (const c of b.cells) c.seen = seen }
         if (b.cells[0].shown || !inView) continue // or it has yet to come
       }
@@ -219,9 +227,9 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
       const put = () => {
         if (to < from) return
         let o = n ? s.runs[n - 1] : s.mesh
-        if (!o) { const g = s.mesh.geometry.clone(); g.index = s.mesh.geometry.index; for (const k in s.mesh.geometry.attributes) g.attributes[k] = s.mesh.geometry.attributes[k]; o = new Mesh(g, s.base); o.matrixAutoUpdate = false; o.matrix.copy(s.mesh.matrix); s.runs.push(o); s.mesh.parent!.add(o); o.updateMatrixWorld(true) }
-        if (n) { o.castShadow = s.mesh.castShadow; o.receiveShadow = s.mesh.receiveShadow; o.renderOrder = s.mesh.renderOrder }
-        o.visible = true; o.material = mode ? fading(s.base, mode.slot, out, mode.at) : s.base
+        if (!o) { const g = s.mesh.geometry.clone(); g.index = s.mesh.geometry.index; for (const k in s.mesh.geometry.attributes) g.attributes[k] = s.mesh.geometry.attributes[k]; o = new Mesh(g, s.base); o.matrixAutoUpdate = false; o.matrix.copy(s.mesh.matrix); s.runs.push(o); s.mesh.parent!.add(o); o.updateMatrixWorld(true); o.receiveShadow = s.mesh.receiveShadow; o.renderOrder = s.mesh.renderOrder; join(f, o, s.base) }
+        if (n) o.castShadow = s.mesh.castShadow
+        o.visible = true; fade(o, mode?.at, out)
         if (s.starts) {
           const a = s.starts[from * 2], b = s.starts[to * 2] + s.starts[to * 2 + 1], g = o.geometry; if (g.drawRange.start !== a || g.drawRange.count !== b - a) {
             g.setDrawRange(a, b - a); if (!g.boundingSphere) g.computeBoundingSphere()
@@ -244,20 +252,20 @@ export function streamTiles(ctx: Ctx, name: string, material: (m: Mesh, uri: str
     }
     if (any) { if (f.scene!.parent !== group) group.add(f.scene!) } else if (f.scene!.parent) f.scene!.removeFromParent()
   }
-  let lacking = 0, lit = 0, reach = 1, heard = 0
+  let lacking = 0, lit = 0, reach = 1
   function update() {
     if (state === 'on') {
-      const cam = ctx.camera as PerspectiveCamera, now = performance.now(); m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
+      const cam = ctx.camera as PerspectiveCamera, now = performance.now()
       const dt = (now - last) / 1000; if (dt > .05) { cam.getWorldPosition(p); speed.lerp(ahead.subVectors(p, before).divideScalar(dt), dt > 1 ? 0 : .4); if (dt > 1 || speed.length() > 4000) speed.set(0, 0, 0); before.copy(p); last = now }
-      if (fades.length) { for (const f of fades) f.at = Math.min((now - f.from) / FADE, 1); const done = fades.filter(f => f.at >= 1); if (done.length) { fades = fades.filter(f => f.at < 1); for (const b of layer.blocks) if (!b.calm) for (const c of b.cells) if (c.fade && c.fade.at >= 1) c.fade = c.old = undefined } dirty = true }
+      if (fades.length) { for (const f of fades) f.at = Math.min((now - f.from) / FADE, 1); const done = fades.filter(f => f.at >= 1); if (done.length) { fades = fades.filter(f => f.at < 1); for (const b of layer.blocks) if (!b.calm) for (const c of b.cells) if (c.fade && c.fade.at >= 1) c.fade = c.old = undefined; dirty = true } fading = true }
       if (eyes.length) { let sum = 0; for (const e of eyes) for (const x of [e.projectionMatrix.elements, e.matrixWorldInverse.elements]) for (let i = 0; i < 16; i++) sum = sum * 1.1 + x[i]; if (sum !== lit) { lit = sum; dirty = true } }
       const slack = quality.range * (1 - .2 * Math.min(Math.max(speed.length() - 30, 0) / 120, 1)); if (Math.abs(slack - reach) > .02) { reach = slack; dirty = true } // in fast flight detail comes a little later
-      if (heard !== news()) { heard = news(); dirty = true }
-      if (dirty || !m.equals(was)) {
-        was.copy(m); dirty = false; cam.getWorldPosition(p); ahead.copy(p).addScaledVector(speed, 1.2); view.setFromProjectionMatrix(m, cam.coordinateSystem, cam.reversedDepth)
-        eyes.forEach((e, i) => { (lights[i] ??= new Frustum()).setFromProjectionMatrix(m.multiplyMatrices(e.projectionMatrix, e.matrixWorldInverse), e.coordinateSystem) }); lacking = choose(now); tiles.version++
-        for (const f of here) if (f.layer === layer && ready(f)) draw(f)
+      if (moved(dirty)) {
+        dirty = false; fading = true; cam.getWorldPosition(p); ahead.copy(p).addScaledVector(speed, 1.2)
+        around(ctx, view, SLACK)
+        eyes.forEach((e, i) => { (lights[i] ??= new Frustum()).setFromProjectionMatrix(m.multiplyMatrices(e.projectionMatrix, e.matrixWorldInverse), e.coordinateSystem) }); lacking = choose(now)
       }
+      if (fading) { fading = false; tiles.version++; for (const f of here) if (f.layer === layer && ready(f)) draw(f) }
       stats.queued = 0; for (const f of layer.wanted) if (f.state === 'away' && f.score < LATER) stats.queued++
       stats.downloading = layer.wanted.size - stats.queued
     }

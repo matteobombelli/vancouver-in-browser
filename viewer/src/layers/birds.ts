@@ -1,4 +1,4 @@
-import { Mesh, MeshStandardMaterial, DataTexture, DoubleSide, FloatType, NearestFilter, RGBAFormat, Vector2, Vector3, Vector4, type InstancedBufferAttribute } from 'three'
+import { BufferAttribute, CustomBlending, DataTexture, DoubleSide, FloatType, GLSL3, InstancedBufferGeometry, Mesh, MeshStandardMaterial, NearestFilter, OneFactor, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, Vector2, Vector3, Vector4, WebGLRenderTarget, ZeroFactor, type InstancedBufferAttribute } from 'three'
 import type { LayerFactory } from '../core/types'
 import { day, share } from '../core/day'
 import { parts, type Tile } from '../core/parts'
@@ -8,10 +8,10 @@ import { walker } from '../core/solid'
 import { weather } from '../core/weather'
 import { table } from '../layers-lib/life/table'
 import { COATS, KINDS, MINDS, builds, coats } from '../layers-lib/life/birds/kinds'
-import { DO, MOTION, RADII, chance, lasts, outing } from '../layers-lib/life/birds/motion'
+import { DO, LIVE, MOTION, POSE, RADII, WIDTH, chance, lasts, outing } from '../layers-lib/life/birds/motion'
 import { shapes } from '../layers-lib/life/birds/shape'
 import { voices, type Flock, type Passing } from '../layers-lib/life/birds/voice'
-/** Birds and other animals (pipeline/life/nature.py says where). This file only picks who is near enough to be drawn and in which of three shapes; how each moves, frame by frame, is worked out on the graphics chip (layers-lib/life/birds/motion.ts). */
+/** Birds and other animals (pipeline/life/nature.py says where). This file only picks who is near enough to be drawn and in which of three shapes; how each moves, frame by frame, is worked out on the graphics chip: once for each animal into a small picture, which the shapes then read (layers-lib/life/birds/motion.ts). */
 const NEAR = 24, MIDDLE = 75, MOST = [66, 240, 860] as const, REACH = 900, ROWS = 48 // metres; animals; metres; rows of the table of ways
 const NONE = 65535, WHEN = { day: 0, roost: 1, gulls: 2, night: 3, dusk: 4, always: 5 }
 interface Way { kind: number; when: number; gap: number; flocks: number; birds: number; turns: number; long: number; at: [number, number, number][] }
@@ -23,15 +23,16 @@ const about = (h: number, to: number[]) => {
 }
 /** How bad the weather is for a bird: 0 as in 'fair' (then all is as without weather) .. 1 a downpour or half a storm. */
 const roughness = () => { const w = weather.now; return Math.min(1, Math.max(0, w.rain * 2.2, w.snow * 1.5, (w.wind - 4) / 6, (900 - w.sight) / 1400)) }
-function plumage(u: Record<string, { value: unknown }>, depthWrite: boolean, fine: number) {
-  const m = new MeshStandardMaterial({ side: DoubleSide, forceSinglePass: true, transparent: !depthWrite, depthWrite, roughness: .8 }) // the near ones are solid, so what they hide costs nothing
+/** One program for all three shapes: what is solid is drawn with the others' shader and a blend that changes nothing, for three.js would build another one for a material without any. */
+function plumage(u: Record<string, { value: unknown }>, depthWrite: boolean) {
+  const m = new MeshStandardMaterial({ side: DoubleSide, forceSinglePass: true, transparent: !depthWrite, depthWrite, roughness: .8, ...depthWrite && { blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor } }) // the near ones are solid, so what they hide costs nothing
   m.onBeforeCompile = s => {
-    Object.assign(s.uniforms, u, { uFine: { value: fine } })
+    Object.assign(s.uniforms, u, { uSolid: { value: +depthWrite } })
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + MOTION).replace('#include <beginnormal_vertex>', 'animal(); vec3 objectNormal = bN;').replace('#include <begin_vertex>', 'vec3 transformed = bP;')
       .replace('#include <project_vertex>', `#include <project_vertex>
   if (vShow <= 0.) gl_Position = vec4(2., 2., 2., 1.); else if (vPart > 3.5 && vPart < 4.5) { mvPosition.xyz *= .988; gl_Position = projectionMatrix * mvPosition; } // the ground is drawn a few centimetres off here and there`)
     s.fragmentShader = s.fragmentShader.replace('#include <common>', /* glsl */`#include <common>
-uniform mediump sampler2DArray uCoats; varying vec2 vAt; varying float vShow; flat varying float vPart, vPage, vOpen; flat varying vec3 vTint; flat varying vec4 vEye; varying vec3 vEyeAt; float aGloss = .1;`)
+uniform mediump sampler2DArray uCoats; uniform float uSolid; varying vec2 vAt; varying float vShow; flat varying float vPart, vPage, vOpen; flat varying vec3 vTint; flat varying vec4 vEye; varying vec3 vEyeAt; float aGloss = .1;`)
       .replace('#include <color_fragment>', /* glsl */`
   if (vPart > 3.5 && vPart < 4.5) { float r = 1. - dot(vAt, vAt); if (r < .02) discard; diffuseColor = vec4(0., 0., 0., vShow * r * (1.7 - .7 * r)); }
   else {
@@ -41,19 +42,25 @@ uniform mediump sampler2DArray uCoats; varying vec2 vAt; varying float vShow; fl
       if (page > .5 && page < 2.5 && vOpen > 1.05) { float o = (vAt.x - .74) / .26, f = abs(fract(vAt.y * 5. + .5) - .5); if (o > 0. && f < .3 * (vOpen - 1.) * sqrt(o)) discard; } // the last feathers stand apart like fingers
       if (vPart < .5) { float e = length(vEyeAt) / vEye.w; if (e < 1.) { diffuseColor.rgb = mix(vec3(.004), vEye.rgb, step(.55, e) * (1. - step(.9, e))); aGloss = 1.; } }
     }
-    ${depthWrite ? 'if (vShow < .996 && vShow < fract(52.983 * fract(dot(gl_FragCoord.xy, vec2(.06711, .00584))))) discard;' : 'diffuseColor.a = vShow;'}
+    if (uSolid < .5) diffuseColor.a = vShow; else if (vShow < .996 && vShow < fract(52.983 * fract(dot(gl_FragCoord.xy, vec2(.06711, .00584))))) discard;
   }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = 1. - .72 * aGloss;')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  if (vPart > .5 && vPart < 1.5 && vOpen > .5) totalEmissiveRadiance += diffuseColor.rgb * directionalLights[0].color * .14 * max(-dot(normal, directionalLights[0].direction), 0.); // the sun shines through feathers')
   }
-  m.customProgramCacheKey = () => 'birds' + depthWrite; return share(m)
+  m.customProgramCacheKey = () => 'birds'; return share(m)
 }
 const make: LayerFactory = async ctx => {
   const lines = new Float32Array(64 * ROWS * 4), ways = new DataTexture(lines, 64, ROWS, RGBAFormat, FloatType); ways.minFilter = ways.magFilter = NearestFilter
   const here = Array<number>(6).fill(0), clock = new Vector2(), foot = new Vector4(), px = { value: .001 }, footY = { value: 0 }, first = new Float32Array(32), minds = new Float32Array(32), rough = { value: 0 }; COATS.forEach((c, i) => { first[i] = c.first; minds[i] = MINDS[KINDS[i].name] ?? 0 })
-  const u = { uBuild: { value: builds() }, uWays: { value: ways }, uCoats: { value: coats() }, uClock: { value: clock }, uPx: px, uAbout: { value: here }, uFoot: { value: foot }, uFootY: footY, uFirst: { value: first }, uMinds: { value: minds }, uRough: rough }, paint = [plumage(u, true, 2), plumage(u, true, 1), plumage(u, false, 0)]
+  const total = MOST.reduce((a, b) => a + b, 0), poses = new WebGLRenderTarget(WIDTH, total, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false, generateMipmaps: false }), eye = new Vector3()
+  const u = { uBuild: { value: builds() }, uWays: { value: ways }, uCoats: { value: coats() }, uClock: { value: clock }, uPx: px, uAbout: { value: here }, uFoot: { value: foot }, uFootY: footY, uFirst: { value: first }, uMinds: { value: minds }, uRough: rough }, own = MOST.map((_, i) => ({ uBase: { value: MOST.slice(0, i).reduce((a, b) => a + b, 0) }, uFine: { value: 2 - i } })), paint = own.map((o, i) => plumage({ ...u, ...o, uPose: { value: poses.texture } }, i < 2))
   const meshes = shapes([...MOST]).map((g, i) => { const m = new Mesh(g, paint[i]); m.name = 'birds ' + ['close', 'middle', 'far'][i]; m.frustumCulled = false; m.castShadow = false; m.receiveShadow = i < 2; m.renderOrder = i < 2 ? 5 : 4; m.matrixAutoUpdate = false; ctx.scene.add(m); return m })
   const put = meshes.map(m => ['iAt', 'iWho', 'iDo', 'iFly'].map(n => m.geometry.getAttribute(n) as InstancedBufferAttribute)), used = [0, 0, 0]
+  // the pass that works out what each does in this frame: a row an animal
+  const stage = new Scene(), flat = new OrthographicCamera(), corners = new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), 3); stage.matrixWorldAutoUpdate = false; let ready = false
+  const strips = put.map((p, i) => { const g = new InstancedBufferGeometry(); g.setAttribute('position', corners); g.setIndex([0, 1, 2, 0, 2, 3]); ['iAt', 'iWho', 'iDo', 'iFly'].forEach((n, k) => g.setAttribute(n, p[k])); g.instanceCount = 0; const m = new Mesh(g, new ShaderMaterial({ glslVersion: GLSL3, uniforms: { ...u, ...own[i], uRows: { value: total }, uEye: { value: eye } }, vertexShader: LIVE, fragmentShader: POSE, depthTest: false, depthWrite: false })); m.frustumCulled = false; stage.add(m); return g })
+  const pass = <T>(f: () => T) => { const r = ctx.renderer, was = r.getRenderTarget(); r.setRenderTarget(poses); const x = f(); r.setRenderTarget(was); return x }
+  pass(() => ctx.renderer.compileAsync(stage, flat)).catch(() => {}).finally(() => { ready = true })
   const tiles = new Map<string, Flock[]>(), rows: (string | null)[] = Array(ROWS).fill(null); let lead: Way[] = []
   const span = KINDS.map(k => k.wing ? k.wing.half * 2 : k.rings[0][0] - k.rings[13][0] + .2), tall = KINDS.map(k => Math.hypot(k.rings[0][0] - k.rings[13][0], k.rings[0][1] - k.rings[13][1]) * (k.name === 'squirrel' ? 1.4 : 1)), numbered = new Map<string, number>()
   const calm = (kind: number) => minds[kind] ? 1 - .8 * rough.value : 1 // they go up less often
@@ -147,7 +154,7 @@ const make: LayerFactory = async ctx => {
       if (s < 2 && (f.what === DO.walk || f.what === DO.track)) add(2, b[i], b[i + 1], b[i + 2], own, f.kind, f.what, f.when, f.turns || b[i + 3], f.id, b[i + 4], b[i + 5], b[i + 6], f.turns || loop, c ? c.at : -1, c?.rounds ?? f.likely, c?.loop ?? f.high, j, true)
     }
     for (const q of passing) if (q.d >= 120) q.draw?.()
-    meshes.forEach((m, s) => { m.position.copy(o); m.updateMatrix(); (m.geometry as any).instanceCount = used[s]; m.visible = used[s] > 0; for (const a of put[s]) { a.clearUpdateRanges(); a.addUpdateRange(0, used[s] * 4); a.needsUpdate = used[s] > 0 } })
+    meshes.forEach((m, s) => { m.position.copy(o); m.updateMatrix(); strips[s].instanceCount = (m.geometry as any).instanceCount = used[s]; m.visible = used[s] > 0; for (const a of put[s]) { a.clearUpdateRanges(); a.addUpdateRange(0, used[s] * 4); a.needsUpdate = used[s] > 0 } })
   }
   /** Someone on foot comes too close: the flock goes up, all but at once, and does not come down while he stands there. */
   function scare() {
@@ -168,12 +175,13 @@ const make: LayerFactory = async ctx => {
     return changed
   }
   heard('birds', voices({ get now() { return now }, get filled() { return filled }, get hour() { return day.hour }, get rough() { return rough.value }, eye: ctx.camera.position, flocks: tiles, passing, there: (f, own) => chance(own, 19) < here[f.when] && stays(f, own) }))
-  return { name: 'birds', busy: () => things.busy(), update(dt, camera) {
+  return { name: 'birds', busy: () => things.busy() || !ready, update(dt, camera) {
     now = day.u.uDayTime.value; clock.set(Math.floor(now), now - Math.floor(now)); about(day.hour, here); rough.value = roughness(); ctx.renderer.getDrawingBufferSize(screen); px.value = 2 * Math.tan(ctx.camera.fov * Math.PI / 360) / screen.y
     if (walker.on) { const v = Math.hypot(walker.x - was.x, walker.z - was.z) / Math.max(dt, .001); speed += (Math.min(v, 12) - speed) * Math.min(dt * 5, 1); was.set(walker.x, 0, walker.z) } else speed = 0
     let changed = things.update(camera); if (scare()) changed = true
     camera.getWorldDirection(look); if (changed || Math.abs(now - filled) > (stream ? .5 : 4) || Math.abs(day.hour - hour) > .02 || last.distanceTo(camera.position) > 3 || looked.dot(look) < .994) { last.copy(camera.position); looked.copy(look); filled = now; hour = day.hour; fill(camera.position) }
     foot.set(walker.x - o.x, walker.z - o.z, Math.min(Math.max(foot.z + (walker.on ? dt : -dt) * 2, 0), 1), speed); footY.value = walker.y - o.y
+    if (ready && used.some(n => n)) { eye.copy(camera.position).sub(o); const r = ctx.renderer, auto = r.autoClear; r.autoClear = true; pass(() => r.render(stage, flat)); r.autoClear = auto }
   } }
 }
 export default make

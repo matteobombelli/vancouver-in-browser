@@ -2,7 +2,7 @@
 // usage: node viewer/tools/cost.mjs [--without cars]   everything vs everything minus these layers
 //        node viewer/tools/cost.mjs --base [--only terrain,streets]   working copy vs the frozen version on port 5198 (same layers in both)
 //        [--at E,N,height,heading,pitch] [--size 2560x1440] [--hour 21]
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { readdirSync } from 'node:fs'
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i < 0 ? d : a[i + 1] }, base = a.includes('--base'), [w, h] = opt('size', '2560x1440').split('x').map(Number)
@@ -10,7 +10,7 @@ const names = d => readdirSync(new URL(d, import.meta.url)).filter(f => f.endsWi
 const all = opt('only')?.split(',') ?? names('../src/layers/'), cut = (opt('without') ?? '').split(',')
 const url = (port, only) => `http://localhost:${port}/?at=${opt('at', '491120,5459050,45,135,-12')}&only=${only}${opt('hour') ? '&hour=' + opt('hour') : ''}`
 const pair = base ? [url(5198, all), url(5199, all)] : [url(5199, all.filter(n => !cut.includes(n))), url(5199, all)]
-const b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), errs = []
+const b = (await turn(true), await launch()), errs = []
 try {
   const pages = []; for (const u of pair) { // one after the other: a page left in the background stops drawing
     const p = await b.newPage({ viewport: { width: w, height: h } }); p.on('console', m => (m.type() === 'error' || /^(\[\.)?WebGL(?!.*GPU stall)/.test(m.text())) && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)))

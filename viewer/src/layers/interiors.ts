@@ -51,12 +51,12 @@ const make: LayerFactory = async ctx => {
 
   // ---- what is drawn: one mesh for all rooms, one for their covers
   const words = lettering(renderer), blank = geometry({ pos: new Int16Array(12), nor: new Int8Array(12), col: new Uint8Array(12), info: new Uint8Array(12), uv: new Int16Array(6), index: new Uint16Array([0, 1, 2]), fine: false })
-  const [plain, corner] = [false, true].map(two => roomMaterial(words.tex, renderer.capabilities.reversedDepthBuffer, two)), mesh = new BatchedMesh(CHUNKS, CHUNKS * VERTS, CHUNKS * INDICES, plain), spare: number[] = []
+  const paint = roomMaterial(words.tex, renderer.capabilities.reversedDepthBuffer), mesh = new BatchedMesh(CHUNKS, CHUNKS * VERTS, CHUNKS * INDICES, paint), spare: number[] = []
   for (let i = 0; i < CHUNKS; i++) { mesh.addInstance(mesh.addGeometry(blank, VERTS, INDICES)); mesh.setVisibleAt(i, false); spare.push(CHUNKS - 1 - i) }
   mesh.name = 'interiors'; mesh.perObjectFrustumCulled = mesh.sortObjects = mesh.frustumCulled = false; mesh.renderOrder = -20; mesh.raycast = () => { } // zooming picks the wall, not what lies behind it
   const at = new Float32Array(ROOMS * QUADS * 12), index = new Uint16Array(ROOMS * QUADS * 6), cover = new BufferGeometry(), corners = new BufferAttribute(at, 3); for (let i = 0; i < ROOMS * QUADS; i++) index.set([0, 1, 2, 0, 2, 3].map(k => i * 4 + k), i * 6)
   cover.setAttribute('position', corners); cover.setIndex(new BufferAttribute(index, 1)); const covers = new Mesh(cover, coverMaterial()); covers.name = 'interiors covers'; covers.frustumCulled = false; covers.renderOrder = -19; covers.raycast = () => { }
-  const first = new BatchedMesh(1, 3, 3, corner); first.addInstance(first.addGeometry(blank)); first.userData.prime = true // its shader is made while the page loads
+  const first = new BatchedMesh(1, 3, 3, paint); first.addInstance(first.addGeometry(blank)); first.userData.prime = true // its shader is made while the page loads
   scene.add(mesh, covers, first); mesh.visible = covers.visible = first.visible = false
 
   const slots: (Slot | undefined)[] = Array(ROOMS).fill(undefined), size = 24
@@ -144,19 +144,19 @@ const make: LayerFactory = async ctx => {
     name: 'interiors', busy: () => source.busy() || slots.some(s => s && s.far < 40 && s.base.state !== 'yes'),
     update(step) {
       const dt = Math.max(step, 0); p.copy(cam.position); source.update(cam); if ((choose -= dt) <= 0) { choose = .15; pick() }
-      let any = false, close = false, two = false; view.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), cam.coordinateSystem, cam.reversedDepth)
+      let any = false, close = false; view.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse), cam.coordinateSystem, cam.reversedDepth)
       for (const s of slots) if (s) {
         s.far = away(s.rec); if (s.fine.state === 'yes' && s.far > FAR) drop(s.fine); if (s.base.state !== 'yes') continue
         const { rec: r } = s, [x, d, y] = local(r), k = r.door, inDoor = k.kind > 0 && Math.abs(x - k.x) < k.w / 2 && y < k.h, was = s.inside
         const within = x > 0 && x < r.W && d < r.D && d > (inDoor ? -.12 : was ? -.02 : .01), g = within && !walker.on && y > -.3 && y < r.H + 4 ? ctx.groundAt(p.x, p.z) : null, led = g !== null && Math.abs(p.y - g - 1.7) < .06 // the hill behind a shop can be higher than its floor: who flies at eye height over it is led in here
         s.inside = within && (led || y > -.3 && y < r.H); s.fade = s.inside ? 1 : Math.min(1, s.fade + dt / FADE); if (led) { p.y = cam.position.y = r.y + 1.7; cam.updateMatrixWorld() }
         const want = k.kind && Math.hypot(x - k.x, d) < DOOR && y > -1 && y < 3.5 ? 1 : 0; s.open += Math.min(Math.max(want - s.open, -dt / .7), dt / .5)
-        ball.center.set(r.x + r.c * r.W / 2 - r.s * r.D / 2, r.y + r.H / 2, r.z - r.s * r.W / 2 - r.c * r.D / 2); ball.radius = Math.hypot(r.W, r.D, r.H) / 2; s.seen = s.far > 6 && hidden(ctx, s.key, s.box) ? s.seen - dt : 1; const show = (s.inside || before(r, x, d) && s.seen > 0) && view.intersectsSphere(ball); any ||= show; two ||= show && !!r.side; close ||= s.far < 3
+        ball.center.set(r.x + r.c * r.W / 2 - r.s * r.D / 2, r.y + r.H / 2, r.z - r.s * r.W / 2 - r.c * r.D / 2); ball.radius = Math.hypot(r.W, r.D, r.H) / 2; s.seen = s.far > 6 && hidden(ctx, s.key, s.box) ? s.seen - dt : 1; const show = (s.inside || before(r, x, d) && s.seen > 0) && view.intersectsSphere(ball); any ||= show; close ||= s.far < 3
         for (const id of s.base.ids) if (mesh.getVisibleAt(id) !== show) mesh.setVisibleAt(id, show); for (const id of s.fine.ids) { const on = show && s.fine.state === 'yes'; if (mesh.getVisibleAt(id) !== on) mesh.setVisibleAt(id, on) }
         write(s); openDoors.value[s.i].set(r.x + r.c * k.x, r.y, r.z - r.s * k.x, k.kind ? s.fade + (k.kind < 3 ? 2 : 0) : 0)
         if (s.far < WALK && !s.solid) (s.solid = [solid(s), ...flight(s.rec)]).forEach(q => rooms.add(q)); else if (s.far > WALK + 5 && s.solid) { s.solid.forEach(q => rooms.delete(q)); s.solid = undefined }
       }
-      roomTex.needsUpdate = true; mesh.visible = covers.visible = any; mesh.material = two ? corner : plain
+      roomTex.needsUpdate = true; mesh.visible = covers.visible = any
       if (close && cam.near > .08) { cam.near = .08; cam.updateProjectionMatrix() }
       build(performance.now() + SLICE)
     },

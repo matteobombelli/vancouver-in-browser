@@ -1,13 +1,13 @@
 // What makes single frames slow? Flies the bench path on the dev server under the CPU profiler and explains the longest frames. About 45 s.
 // usage: node viewer/tools/hitch.mjs [count] [--cold] [--root FOLDER: serve this copy of viewer/ instead]
-import { chromium } from 'playwright-core'
+import { launch } from './browser.mjs'
 import { turn } from './turn.mjs'
 import { readFileSync } from 'node:fs'
 import { COLD } from './cold.mjs'
 import { serve } from './serve.mjs'
-const src = readFileSync(new URL('./bench.mjs', import.meta.url), 'utf8'), PATH = eval(src.match(/const PATH = (\[[\s\S]*?\n\])/)[1]), POSE = eval(src.match(/const POSE = (`[\s\S]*?`)\n/)[1])
+const src = readFileSync(new URL('./bench.mjs', import.meta.url), 'utf8'), PATH = eval(src.match(/const PATH = (\[[\s\S]*?\n\])/)[1]), POSE = eval(src.match(/const POSE = (`[\s\S]*?`)\r?\n/)[1])
 const at = process.argv.indexOf('--root'), own = at > 0 && await serve(process.argv[at + 1])
-const b = (await turn(true), await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu'] })), p = await b.newPage({ viewport: { width: 1600, height: 900 } })
+const b = (await turn(true), await launch()), p = await b.newPage({ viewport: { width: 1600, height: 900 } })
 if (process.argv.includes('--cold')) await p.addInitScript(COLD); await p.routeWebSocket(/./, () => {}); await p.goto(own?.url ?? 'http://localhost:5199/'); await p.waitForFunction('window.van', null, { timeout: 20000 }); await p.evaluate(POSE); await p.evaluate('__pose(0)')
 const t0 = Date.now(); for (let n = 0, i = 0; i < 160 && n < 6; i++) { n = await p.evaluate('van.idle()') ? n + 1 : 0; await p.waitForTimeout(250) }
 console.log('ready after', Date.now() - t0, 'ms'); const c = await p.context().newCDPSession(p); await c.send('Profiler.enable'); await c.send('Profiler.setSamplingInterval', { interval: 250 }); await c.send('Profiler.start')

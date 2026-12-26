@@ -149,8 +149,14 @@ export class Crowd {
   /** Its way has come to an end: live[i] is out of the area, or at the end of what is loaded. */
   left(i: number) { this.s.remove(i) }
   // ---------------------------------------------------------------- the way
-  /** Forgets the way ahead and looks for another from the lane it is on. */
-  reroute(v: number) { const p = v * PATH + NOW, S = this.s; this.hurry = 5 * Math.max(S.roads.len[S.path[p]] - S.s[v], .1); S.path.fill(-1, p + 1, p + PATH - NOW); if (S.route[v] >= 0 && S.roads.busRow(S.path[p], S.route[v]) < 0 && S.roads.kind[S.path[p]] !== 1) this.idle(v); this.plan(v, false); this.hurry = 0 }
+  /** Forgets the way ahead and looks for another from the lane it is on. `over`: it is at the very end, so a bus whose line does not go on from here has lost it. */
+  reroute(v: number, over = false) { const p = v * PATH + NOW, S = this.s; this.hurry = 5 * Math.max(S.roads.len[S.path[p]] - S.s[v], .1); S.path.fill(-1, p + 1, p + PATH - NOW); if (S.route[v] >= 0 && S.roads.kind[S.path[p]] !== 1 && (over || S.roads.busRow(S.path[p], S.route[v]) < 0)) this.idle(v); this.plan(v, false); this.hurry = 0 }
+  /** Stands at the end of its lane and can't get into the narrow street behind the junction, because who comes out of it wants to go where this one stands: takes another way out of the junction. */
+  detour(v: number) {
+    const S = this.s, R = S.roads, p = v * PATH + NOW, l = S.path[p], was = S.path[p + 1]; if (S.route[v] >= 0 || v === S.call || R.kind[l] === 1 || was < 0) return false; let best = .02, to = -1
+    for (let q = R.next0[l]; q < R.next0[l + 1]; q++) if (R.next[q] >= 0 && R.next[q] !== was) { const w = this.weigh(v, q); if (w > best) { best = w; to = R.next[q] } }
+    if (to < 0) return false; S.path.fill(-1, p + 1, p + PATH - NOW); S.path[p + 1] = to; this.plan(v, false); return true
+  }
   /** "Not in service" from now on. */
   private idle(v: number) { const S = this.s; S.route[v] = -1; S.look[v * 4 + 2] = 0; S.news = true }
   /** Decides on the lanes to come, some 150 m ahead. */
@@ -168,7 +174,7 @@ export class Crowd {
     if (R.end[x] === 5 && R.kind[x] === 1) return .0001 // leads nowhere
     if (K.on === 8 && R.blind[n] < 150) return .001
     if (K.on === 8) return R.kind[x] === 5 || R.kind[n] === 5 ? 900 : w * (R.flow[x] >= 500 ? .03 : R.flow[x] > 300 ? .3 : 1)
-    if (R.turn[n] && K.L > 8) w *= K.tail ? .15 : .5; if (K.L > 8 && R.against[x] >= 0) w *= K.L > 10 ? .02 : .2; if (R.turn[n] === 3) w *= K.L > 5.5 ? 0 : .3; if (R.end[x] === 5) w *= this.hidden(R.midX[x], R.midZ[x]) ? .7 : .05
+    if (R.turn[n] && K.L > 8) w *= K.tail ? .15 : .5; if (K.L > 8 && R.against[x] >= 0) w *= K.L > 10 ? .02 : .2; if (R.turn[n] === 3) w *= K.L > 5.5 ? 0 : .3; if (R.end[x] === 5) w *= this.hidden(R.midX[x], R.midZ[x]) ? .7 : .004 /* it would stand at the end for all to see */
     if (v === S.call) { const e = R.first[x + 1] - 1, { x: a, z: b } = this.at; w *= (Math.hypot(R.x[e] - a, R.z[e] - b) < Math.hypot(S.fx[v] - a, S.fz[v] - b) ? 5 : 1) * (R.flow[x] > 250 ? 3 : 1) }
     return w * Math.max(.03, Math.min(4, (R.flow[x] * this.traffic / 6 + .3) / (this.lately(x) + .3))) * Math.max(.25, Math.min(1.5, (this.cars[x] * this.traffic + 1.5) / (S.many[x] + 1))) // so that every street gets the traffic that belongs there
   }
@@ -185,10 +191,11 @@ export class Crowd {
   private next(v: number, l: number, over: boolean) {
     const S = this.s, R = S.roads, r = S.route[v]
     if (r >= 0) {
-      let i = R.busRow(l, r), c = l; if (i >= 0 && over) for (let j = i + 1; j < R.bus0[l + 1]; j++) if (R.busRoute[j] === r && this.r() < .35) i = j // its ways part here
-      for (let k = 0; k < 4 && i >= 0; k++) { const n = R.busNext[i]; if (n < 0 || n !== R.left[c] && n !== R.right[c]) { if (n < 0 && l === S.path[v * PATH + NOW] && !S.stopOn(v, l, S.s[v], 999)) { this.idle(v); return this.draw(v, l) } /* the end of the line */ if (n < 0 || over || c === l) return n < 0 ? n : this.early(l, n, r); break } c = n; i = R.busRow(n, r) } // where the line goes on in the lane beside: what comes after that; it changes lanes in time
+      let i = R.busRow(l, r), c = l, bar = -1; if (i >= 0 && over) for (let j = i + 1; j < R.bus0[l + 1]; j++) if (R.busRoute[j] === r && this.r() < .35) i = j // its ways part here
+      for (let k = 0; k < 4 && i >= 0; k++) { const n = R.busNext[i]; if (n < 0 || n !== R.left[c] && n !== R.right[c]) { if (n < 0 && l === S.path[v * PATH + NOW] && !S.stopOn(v, l, S.s[v], 999)) { this.idle(v); return this.draw(v, l) } /* the end of the line */ if (n < 0 || over || c === l) return n < 0 ? n : this.early(l, n, r); bar = n; break } c = n; i = R.busRow(n, r) } // where the line goes on in the lane beside: what comes after that; it changes lanes in time
       for (let q = R.next0[l]; q < R.next0[l + 1]; q++) if (R.next[q] >= 0 && this.along(R.next[q], r)) return R.next[q] // it is in the lane beside its line, at a stop: straight on there
       if (R.kind[l] === 1) { for (let q = R.next0[l]; q < R.next0[l + 1]; q++) if (R.next[q] >= 0) return R.next[q]; return -1 }
+      if (bar >= 0) return bar // too late to move over: from the bar straight on by the way of the lane beside (Sim.slip)
       for (const b of [R.left[l], R.right[l]]) if (b >= 0 && over && (i = R.busRow(b, r)) >= 0) return R.busNext[i]; this.idle(v)
     }
     if (over && KINDS[S.kind[v]].on !== 8) for (const b of [R.left[l], R.right[l]]) if (b >= 0 && R.allow[b] & KINDS[S.kind[v]].on) { // a turning pocket takes its share; else now and then someone turns from the lane beside

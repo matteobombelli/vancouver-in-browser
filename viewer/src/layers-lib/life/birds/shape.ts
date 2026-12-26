@@ -35,7 +35,7 @@ class Pen {
     }
   }
   done(most: number) {
-    const g = new InstancedBufferGeometry(); const at = new BufferAttribute(new Float32Array(this.at), 3); g.setAttribute('position', at); g.setAttribute('normal', at); /* unused, but without one three.js shades facets */ g.setAttribute('part', new BufferAttribute(new Uint8Array(this.part), 1)); g.setIndex(this.index)
+    const g = new InstancedBufferGeometry(); const at = new BufferAttribute(new Float32Array(this.at), 3); g.setAttribute('position', at); g.setAttribute('normal', at); /* unused, but without one three.js shades facets */ g.setAttribute('part', new BufferAttribute(new Float32Array(this.part), 1)) /* a byte would make Direct3D build the whole shader a second time at the first draw */; g.setIndex(this.index)
     for (const n of ['iAt', 'iWho', 'iDo', 'iFly']) g.setAttribute(n, new InstancedBufferAttribute(new Float32Array(most * 4), 4).setUsage(DynamicDrawUsage)); g.instanceCount = 0; return g
   }
 }
