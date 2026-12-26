@@ -161,3 +161,24 @@ What the user asked for: less detail far away; faster at the same look; insides 
 **Planted ground** (`ground/paint.py` `wild()`): the worldwide "forest" shape is coarse, so it counts as woodland only where Metro Vancouver's own 5 m land cover agrees. Ground that no map names takes its look from the same land cover (`seen_as()`): grass where it saw lawn, shrubs or trees, dirt where it saw bare soil, paved otherwise.
 
 **Things over water**: no small boats within 45 m of a landmark that floats (`shoreworks/pack.py`), no walls in a lake over 2 ha (stumps on the bed of a drawn-down reservoir).
+
+## Speed phase (25 December 2026): fast in Firefox too
+Measure with `viewer/tools/perf.mjs before=URL after=URL`: the same tests in Firefox and Edge, for two versions, one after the other. Judge by Firefox: it is the slowest there is on Windows, and it hides nothing.
+
+**What Firefox on Windows does not do.** It keeps no shaders between visits, so every visit builds all of them, one after another. It has no `KHR_parallel_shader_compile`, no `WEBGL_multi_draw` and no timer for the graphics card. Every question to the graphics card (`getQueryParameter`, `getProgramParameter`, `readPixels`, `getError`) waits for another process, .06 ms at best and as long as a shader takes at worst. A fence (`fenceSync`) is reported 1.15 s late.
+- So: never ask the card anything in a frame. No occlusion queries: `core/hidden.ts` shrinks the depth of the last picture, fetches it without waiting and tests boxes in script.
+- To know when the graphics process has got somewhere, use `mark()` in `core/mark.ts`: a worker asks and waits in the page's stead.
+- Large work (a program, a texture, a big buffer) while the cover stands goes through `built.turn()` in `core/gate.ts`. Firefox's line to the graphics process is short: with many large things in it, the next small call stands still for up to 55 s.
+
+**What makes a shader slow to build** (Direct3D's compiler, the same in every browser). Not its length. It is the number of variables a branch may change, times the number of branches. A chain of 25 ifs that each set 5 to 20 variables cost 2.4 s; the same as a table read costs nothing. Time grows faster than size, too: three parts that took 1.0 s alone took 1.8 s as one.
+- Looks go into a table (a uniform array or a small picture) that one piece of code reads. One `gMaterial(kind)`, not one branch for each material.
+- Noise comes from a small repeating picture, never from a hash worked out for each pixel.
+- One program for things that differ in a number: pass the number as a uniform or an attribute. `#define` only for what must not be there at all. Two sides, one side and shadows are programs of their own in three.js.
+- A picture read inside an if needs `textureGrad` or `textureLod` with slopes worked out outside.
+- Budget: 150 ms for a new material on the shared light, 1 s for the largest (`ground`, `facade`). All of it now: 90 programs, about 11 s of building in a load of 14.7 s.
+
+**What costs script time.** three.js sets up every object by itself: about 40 calls each. Meshes of one material go into a `bundle()` (`core/bundle.ts`), and lists of what is in view are made anew only when `watch()` (`core/hidden.ts`) says so, with some slack round the picture.
+
+**Never run ahead of the card.** `ahead()` in `core/mark.ts` leaves a turn out when three pictures are still waiting to be drawn; without it a weak card in Edge stops for 40 to 130 ms now and then. Call `van.turn()` in tests of motion, `van.frame()` to draw one picture whatever happens.
+
+**The cover** (`core/cover.ts`, `index.html`) stands until every shader is built and every file of the first view is there. Nothing is drawn behind it. A layer that builds shaders or loads files at its start needs to do nothing for that; `busy()` keeps the cover up.

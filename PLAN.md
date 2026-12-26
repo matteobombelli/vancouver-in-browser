@@ -2,9 +2,33 @@
 
 **Goal:** Vancouver and its neighbours at true scale (1 unit = 1 metre), in a browser tab, to fly over, walk through and look into, with traffic, people, trains, boats, birds and weather.
 
-**In progress:** the life of the city (traffic, people, trains, boats, birds, weather, sounds) is built but not finished everywhere. What is left, and in which order, is in [NEXT.md](NEXT.md). The figures below were measured before it.
+**The life of the city** (traffic, people, trains, boats, birds, weather, sounds) runs in the whole region since 25 December 2026. Known faults and what is left are in [NEXT.md](NEXT.md).
 
-## Status, 24 December 2026: Burnaby, New Westminster and West Vancouver are in
+## Status, 25 December 2026: the whole region built anew on the Windows PC
+
+All 266 tiles were built from newly downloaded sources with one version of the code, and everything that moves runs in all of them (`docs/notes/from_zero.md`). 25,639 files, 2.4 GB; the published copy has 1.8 GB. To open it on that PC: `Open Vancouver.cmd`.
+
+- *Traffic:* 137 bus lines run on lanes without a gap for 99.7 % of their way.
+- *On foot:* 9,882 km of ways with 42,913 crossings.
+- *Trains, boats, aircraft:* 97 trains, 368 boats that move, 22 flights an hour; people get on and off at the stations and the SeaBus.
+- *Checks:* every layer passes in as many tiles as before or more (the list is in `NEXT.md`). 303,508 buildings: no broken outline, none on a street.
+
+| Measured on the Windows PC (i5-14500, RTX 3070), all layers and everything that moves on | Result | Budget |
+|---|---|---|
+| Frame, 18 views by day, 1600x900 | 2.9 to 6.4 ms | 10 ms |
+| Same at night | 3.4 to 6.8 ms | 10 ms |
+| Same by day at 2560x1440 | 4.1 to 8.0 ms | 16 ms |
+| Test flight on the published files: typical / slowest 1% / worst frame | 11 / 20 / 32 ms | 33 ms worst |
+| Same on a first visit, before the browser has kept any shaders | two frames of 260 to 310 ms, the others under 41 | 50 ms |
+| Traffic, people, trains and birds together | 0.7 ms at Main Street, 1.1 ms downtown | - |
+| First view, published copy | 26.4 MB | 25 MB |
+| Something of everything in view / all of it, at 50 Mbit/s | 3.2 s / 7.5 s | 5 s |
+
+The two slow frames of a first visit are the graphics driver building the programs for buildings that fade in and out (`core/fade.ts`, `core/warm.ts` does not reach them in time). They come once for each browser. (Gone since the evening of that day: every program is built behind the loading bar. New figures, in Firefox too: `NEXT.md`, "Speed".)
+
+## Before that, 24 December 2026: Burnaby, New Westminster and West Vancouver are in
+
+The figures of this section were measured on the Mac, with the tiles built there and before traffic, people, trains and boats were in.
 
 266 tiles, about 600 km²: the City of Vancouver (84), West Vancouver (52), Burnaby (46), North Vancouver (36), Richmond down to the airport (30), New Westminster (9) and UBC (9). To open it: `cd viewer && npm run dev`, then http://localhost:5199. To put it on a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files that need no server settings. The sections further down are the original plan, kept as written; where they differ, this one is right.
 

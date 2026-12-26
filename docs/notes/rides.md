@@ -1,32 +1,46 @@
-# Rides: where it stands (24 December, stopped at the user's word)
+# Rides: where it stands (25 December, 13:55)
 
-Type check clean. The published table (`viewer/public/tiles/rides`, 15:28, 226 KB, before that 211 KB) fits the code in the viewer and the pipeline files. The one before is kept in `data/work/life/rides/before/` (`all.1427.bin`, `index.1427.json`).
-Scripts in `data/work/life/rides/`, run with `PYTHONPATH=. .venv/bin/python -W ignore`. Never two browsers at once.
+People get on and off SkyTrain, the Canada Line, the West Coast Express (at Waterfront) and the SeaBus. The table in the viewer (`viewer/public/tiles/rides`, 25 December 13:41, 2,743 s with other work going on) is the real one, made from the finished region with all stations: 127 trains, 367 boats, 22 flights an hour, 77 level crossings, 80 platform sides at 37 stations (the 8 of the SeaBus among them), 266 KB (the plan was 200). Every side in it has a train and a way out, and no way ends in the open.
 
-## Boats: the fuller harbour is published
-- 97 trains, 367 boats, 6 kinds of flight, waiting passengers. `rides_check` passed: no trains and no boats touch each other, nothing jumps; 6 of 500 boat courses come up to 0.8 m into something drawn (3 m raster). Aircraft: least room 540 m aside with 139 m in height.
-- `harb.py` (strict count: about 13 pixels high or 19 long), 10 and 14 h: 7 of 23 places still fall under 6 at some moment. The lead's view has 4 at the least, 6 on average (was 2 and 3); CRAB Park the same; Coal Harbour quay 1 to 2 at the least, 4 on average.
-- Pictures looked at: `pic/k3.jpg` (Canada Place, lead's view, English Bay; its CRAB Park camera stands under a container crane, move it to about 492640,5459300) and `pic/k4.jpg` (marinas).
-- Best three marinas, right for this table (a new boat search shifts the times, look again then): Coal Harbour `?at=490861,5459856,18,15,-11&hour=14`, Burrard Bridge `?at=490048,5457899,18,15,-11&hour=14`, False Creek at Creekside `?at=492343,5457750,18,315,-11&hour=14`.
-- Container train: `?at=508245,5450235,16,300,-8&hour=11`, 1 to 3 min after opening. SeaBus: `?at=492960,5460420,30,16,-8&hour=14`.
-- Open: marinas in rain and at night, platforms at 3 h. Milltown still has moments without a boat under way.
+## To run again, in this order (all of it has run)
+1. First the tiles of the region: bridges with their pack and seams, streets, terrain, buildings, shoreworks, the airfield, and the water masks (`data/work/water`, all 266). Rails cross 70 tiles.
+2. All landmarks written, after the bridges: `landmarks/skytrain-stations/build.py`, `landmarks/canada-line-stations/build.py` and `landmarks/yvr-terminal/station.py` (or `landmarks/writeall.py`, which runs them all). Without them the old stairs stay shut and the doors in the cards (`exits`) lead nowhere. Then `node viewer/tools/far.mjs`.
+3. `.venv/bin/python -m pipeline.life.rides` (21 minutes on 25 December in the morning, 46 at noon with the new ways out and other work going on; the boats are looked for in several processes). It reads the walkways of `tiles/walks`: run it again when they change.
+4. `.venv/bin/python -m pipeline.life.rides_check`: everything (8 minutes, with other work going on). Only who gets on and off, one hour of the day at a time: `.venv/bin/python -m pipeline.life.rides_check boarding 8` (then 13, 17, 23).
 
-## Boarding: taken back, nobody boards in the viewer
-- `boarding.sh` (read through and corrected) was applied once: type check clean, never seen running, then taken back. The files from before are in `before/*.1530`.
-- To go on: run it, add `from pipeline.life.rides_folk import FLOATS` to `rides_water.py`, then `bt1.py` (20 min), `fk.py`, `sv1.py gates` together: the SeaBus gets doors and new berths in the table.
-- `folk.pk` was made with the new SeaBus places: without boarding run `fk.py` again before `sv1.py`.
-- Then a check without pictures (every edge, one hour: distance between people, closed doors, time per frame), two boardings from close up (above ground, SeaBus), and the cost again with `cost.mjs` (limit 0.2 ms; before boarding 0.04 to 0.07 ms).
+## What rides_check says of this table
+- It passes: 0 faults (210 s). 112 of 97,504 places under people's feet are not on a drawn floor, 1,270 have something in the way, 1.4% together (allowed: 1.5%).
+- 8, 13 and 23 h: 2,990 openings of doors, 20,410 get off, 25,465 on (89% of those wanted). Never closer than 0.47 m, nobody through a closed door or past the edge. Of 99 ways out 37 end behind a dark door, 62 go on along the street to the door of a house.
+- Trains: none touch or come nearer than 1 m, none jumps when the hour wraps, no building in the way. 97.5 % of the places over drawn rails lie within 5 cm of them. At 225 stretches it says up to 0.9 m; two of them were looked at with a train on them (Millennium 499829,5457069 and West Coast Express 500701,5460176) and the train stands right, the others were not.
+- A bridge or landmark reaches into the train's room at 48 stretches, not looked into. Two trees do, at 496111,5454953 and 507476,5450923.
+- Boats: none touch each other, one pair comes nearer than 1 m. 14 of 501 courses come up to 0.9 m into something drawn (allowed: 1 m). The SeaBus in its slip at Waterfront is one of them: seen from the water, from the platform and from above it fits, and one sees nothing touch. The chart has cells of 1 m and the slip is only as wide as the boat needs. The two tenders (480257,5467071 and 489672,5447601) pass close along a dock and a bank; nothing odd to see.
+- Aircraft: least room 540 m aside with 139 m in height.
 
-## Stations (only after the lead's word that the big run is over)
-- Seven new ones are written in `new_stations.py`, dry pictures looked at: insert before `ALL` in `landmarks/skytrain-stations/build.py`, give `expo()` a parameter `low=False` with `s.guideway(low=low, walk=False)`, extend `ALL`, then build the slugs stadium-, main-street-, commercial-, commercial-millennium-, 29th-avenue-, vcc-clark- and marine-drive-station.
-- Canada Line platforms to rail + .81, edge 1.4 m from the track's centre: Aberdeen is 0.32 m and Lansdowne 0.25 m too low.
-- Horseshoe Bay: take the big ship out of `landmarks/horseshoe-bay-terminal/build.py` (keep `A`, `T`, `f`, `slim`); the Nanaimo ferry then sails by itself.
-- Recheck the decks with `d6.py`; level-0 subway drawn as a deck at 504636 to 505003, 5455735 to 5455742 (`decks.py`).
-- Last: `python -m pipeline.life.rides` (15 to 20 min), all checks.
-- Until then `footprints.py`, `reconstruct.py`, `decks.py`, `cuts.py` and `levels.json` stay as they are.
+## Boarding
+- `rides_folk.py` finds on the drawn platforms (`rides_ways.py`: floors, stairs, what stands in the way) a lane along each edge, places to wait, and up to three ways out. `board.ts` works out from the clock who walks where; nothing is kept but plans that could be made again. `folk.ts` gives them bodies within 250 m. New stations need nothing but their landmark.
+- Nobody comes into being or vanishes before one's eyes. A way out ends in one of two ways: behind a dark door that the station's card names under `exits`, or it goes on as a "tail": over the floor to the nearest walkway of `tiles/walks` and along it to the door of a shop or a house, up to three different ones for each way out (`rides_street.py`). Nobody crosses a roadway on a tail, because drivers only stop for the people of the walkways. The walkways and doors are real as far as `walks.py` has them; who goes where is invented.
+- What is left is held by a rule in `folk.ts`: a body appears or goes away only inside a train or the SeaBus, behind a door, out of the picture, or more than 60 m from the camera. If someone's way ends elsewhere and he is being looked at, he stays there with his phone until nobody looks. The rule is off for a moment when the clock is set or the camera flies (faster than 15 m/s), or a platform would be empty on arrival.
+- Tails are only drawn, they are not part of the plans: everybody on them has the same pace, so those of one way keep their distance. Not looked after: they do not know the other people of the walkways, so now and then two walk through each other.
+- For the models: a stair or a hall needs an opening of 1.8 m to a floor from which a walkway can be reached, no step higher than .4 m, or else a dark door. `rides_folk` says for every platform side how its ways end ("seen from 25 m" = in the open, and from how far away one sees it); `rides_check boarding` counts them.
+- Waterfront, Expo Line: trains come out of the tunnel on the two sides of the platform in turn, wait 100 s and go back into it, by the timetable (every 2 minutes in the busy hour, 6 in 12 minutes: 4 to King George, 1 to Production Way, 1 to Braid). Real: the times and where they go. Invented: which side a train takes. They are runs of their own (`kga`, `kgb`, `pwb`, `bda`); in the tunnel nobody sees that they are not the trains that pass Stadium. The front of the platform under Granville Square is walled off, so people use 40 m of it.
+- Waterfront, West Coast Express (its only stop in the drawn city): the train stops with its front at the end of the track, 177 m long, once an hour in the hours of the timetable (6 to 8, 15 to 18 h), and stands for 4 minutes. In the morning people only get off, after noon only on. They use the middle 95 m of the platform, that is 4 of the 6 cars; the table has no room for a longer edge.
+- Ways out: down or up a stair, or through a doorway that a station's card names under `exits` (a place before it and one behind it, in the dark). They keep .6 m from the platform's edge, .35 where there is no other way, and off the tracks at the platform's height; a line that passes over or under does not matter (Commercial).
+- `platforms()` in `rides_rail.py` no longer takes the raised walk between two tracks for a platform: at Marine Drive it was as high and as long as the platform, and the doors would have opened on the wrong side.
+- Looked at in simulation (`folk.ts` in node, the real table): a camera 14 m before each end of a way, 100 of them, 5 minutes at 8 h: 4,151 times somebody came into being or went away in the picture, always inside a train or behind a door. The same with the trial table before, at 8 and 17 h.
+- What still stands in the way of people is mostly the railing of stairs 1.5 m wide, where two walk abreast and come nearer to it than .35 m. Largest groups: Waterfront (117 places, all three sides together), 22nd Street (76), Sapperton (75), Joyce and Stadium (71 each), Nanaimo (66).
+- Cost: the part for passengers was measured without a page (`folk.ts` in node, one hour at 8 h, 30 frames a second): .004 to .02 ms a frame with 15 to 64 bodies, tails included. The whole layer in the page while the city was being built: 0.19 to 0.29 ms a frame on the platform at Joyce, 0.21 to 0.27 ms at 280 m from it, where no passenger is drawn, so it is at or over its limit of 0.2 ms (0.04 to 0.07 ms on the Mac before); measure again when the machine is idle. With the real table of 13:41, at 13 places in stations: .16 to .30 ms a frame, 8 of them over .2. With the trial table before, in the hall of Commercial, .5 ms. Plans: 2 to 3 ms each, spread over frames, 1.2 ms a frame at most (3.5 ms just after the clock was set).
+- The SeaBus: berths and gates in `landmarks/seabus-terminal/berths.py`, used by both terminals; three boats, 15 minutes across with the time at the dock. One gets off on the outer side, then on from the platform between the slips. That the outer arms are for getting off is taken from the shape of the terminals; how many doors a boat has (4 a side) is invented.
+- Seen in the viewer with the table of 13:41, at 8 h: Waterfront (Expo platform with a train; West Coast Express, people getting off), Metrotown, Joyce, Production Way, Braid, 22nd Street, Marine Drive (people going out onto the street and along it), the SeaBus at Lonsdale (waiting, getting on, going out through the doors). With the trial table: the doors of the concourse at Waterfront, YVR, Sapperton, 29th Avenue, Holdom, Gilmore, Commercial. With the table of the morning: Stadium (both stairs, train at the platform), Metrotown, Main Street, Commercial (Expo and Millennium), Bridgeport, the SeaBus at Lonsdale (waiting, then getting on) and in its slip at Waterfront. Before that with the test table: Patterson, Brentwood, Joyce, Sea Island Centre, and the SeaBus's lamps at night. Elsewhere: West Coast Express on the inlet, a container train west of Braid station, the Millennium line, Aquabus, SeaBus under way, dragon boat, yacht, tug, Queensborough ferry, Horseshoe Bay.
 
-## The two rail steps (found by the lead, not looked at by me)
-After the lead's word run `data/work/life/lead/seams.py` again first (10 s); some of the files compared are older than the corrections. Mend what is left for cls 'rail', so that trains and track run through on one height:
-- 494273,5457000: 13.56 m in 493500_5455500, 7.28 m in 493500_5457000
-- 492080,5458500: 13.63 m in 492000_5457000, 10.94 m in 492000_5458500
-- small: 507000,5455379: 55.36 and 55.25 m
+## Still wrong
+- Lougheed: from the Expo platform only one of its two stairs is used, the way to the other leads too close along the edge.
+- The Nanaimo ferry sails since the table of 25 December, 08:42. Its berth lies 6 m further out and 1.5 m to the east of the mapped one, turned by half a degree: there the hull (width along its length as in `shapes.ts`) has 0.9 m of room everywhere, looked at in cells of 1 m. In the mapped place its end would stand 1.5 m in the wing walls. The table of 13:41 has it too.
+- Waterfront: the south track of the Expo Line dips by .25 m around 491877 5459246, just past the platform's end, because the rails drawn with the streets do; the trains follow them.
+- YVR-Airport: a car was seen half inside the wall beside the stair (486980 5449070); a lane of the roads seems to run through the station's wall there.
+- 23 boats are left out, because no free time was found for them.
+
+## Boats and aircraft
+- 31 marinas have boats that come and go. 13 points of the boats' courses do not lie in open water (up to 220 m off); the way goes past the nearest open water instead.
+- Harbour, 10 and 14 h, with the table from the Mac: 7 of 23 places fell under 6 boats at some moment. The times are others now: look for good views again.
+- Lamps now fade with the height of the fog too, like those of the vehicles.
+- Open: marinas in rain and at night, platforms at 3 h; the time the layer takes, on an idle machine.

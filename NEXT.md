@@ -1,84 +1,85 @@
-# What is left to finish the city
+# What is left
 
-Written 24 December 2026, about 15:45, when all work was stopped. Nothing is running. `PLAN.md` says what the city is, `docs/LIFE.md` how everything that moves fits together, `docs/notes/` holds each part's own detailed notes.
+Written 25 December 2026. `PLAN.md` says what the city is, `docs/LIFE.md` how everything that moves fits together, `docs/notes/` holds each part's own detailed notes, `docs/notes/from_zero.md` how the whole region was built from nothing on the Windows PC.
 
-**This repository holds the code only.** The built tiles (`viewer/public/tiles/`, 2.3 GB) and the sources and working files (`data/`, 156 GB) are not in git. They are on Matteo's Mac, and every path below that starts with `data/` exists only there. `python` below means `.venv/bin/python`, run from the project's folder. A fresh clone does not show a city until its tiles are copied in or built again.
+**All 266 tiles are built with one version of the code, and everything that moves runs in all of them.** The steps of the list of 24 December are done. What follows are known faults and wishes, none of which keeps the city from being used.
 
-To look at it on that Mac: `cd viewer && npm run dev`, then http://localhost:5199. R changes the weather, M the sound.
+**This repository holds the code only.** The built tiles (`viewer/public/tiles/`) and the sources and working files (`data/`) are not in git. They are on the Windows PC, in WSL under `~/dev/vancouver-in-browser`; the finished copy to open is `dist/` in the clone on `D:`. The tiles on Matteo's Mac are older and a mix of two versions: copy the ones from the PC there rather than going on with them.
+
+## To open it
+- Windows PC: double-click `Open Vancouver.cmd` (a small server on http://localhost:5200, no internet needed).
+- For work on the code: `cd viewer && npm run dev` in WSL, then http://localhost:5199. R changes the weather, M the sound.
+- For a web host: `node viewer/tools/publish.mjs FOLDER` makes plain, zipped files.
 
 ## Where it stands
-
 | Part | State |
 |---|---|
-| Ground, buildings, streets, 266 tiles | Complete, but 110 tiles are being built again for better bridge ends, and that is 25 % done. Those tiles are a mix of old and new parts until it is finished |
-| Traffic lanes, signals, bus routes | Published for the first 15 of 266 tiles only (downtown and around it), in an older version. **Most of the city has no moving traffic yet** |
-| Walkways for pedestrians | 90 tiles final, 66 to build, 110 waiting for the rebuilt ground |
-| Cars, buses, bicycles | Drive, stop, turn and follow the timetable. Still hit people, and some buses leave their line |
-| Pedestrians | Walk, wait, sit, use crossings and umbrellas |
-| Trains, SeaBus, ferries, boats, aircraft | Published for the whole region (97 trains, 367 boats). Nobody gets on or off yet |
-| Birds | In. Six tiles to repeat (step 9) |
-| Weather | In: rain, wet streets, snow, fog, clouds |
+| Ground, buildings, streets, bridges, gardens, parked cars, birds | All 266 tiles |
+| Traffic lanes, signals, bus routes | All tiles that have streets (234); 137 bus lines: 99.7 % of their way runs on lanes without a gap, 99.2 % of the stops are served |
+| Walkways | All tiles where one can walk (254); 9,882 km with 42,913 crossings; 0.007 % lies on a roadway. 120 tiles keep every strict limit of `walks_check`, 135 miss at least one |
+| Cars, buses, bicycles, pedestrians | Everywhere. In 18 runs of ten minutes in busy places, 38 vehicles stood for more than 3 minutes (85 before the round of the afternoon of 25 December; `docs/notes/traffic.md`) |
+| Trains, SeaBus, ferries, boats, aircraft | Whole region; people get on and off SkyTrain, the Canada Line, the West Coast Express at Waterfront and the SeaBus; all 80 platform sides have trains and a way out |
+| Weather, day and night | In; looked at in 28 places from Horseshoe Bay to New Westminster |
 | Sounds | In, all made in code. **Nobody has listened to them yet**, they were only measured |
 
-## Steps, in this order
+## Only Matteo can do
+- **Listen to the sounds** (M).
+- **Decide on Surrey and White Rock:** 192 more tiles, about 37 GB of laser scan to download. Not started. What to settle before is under "Next" in `PLAN.md`.
+- **The Mac:** speed and pictures there with the new tiles (`viewer/tools/views.mjs`, `bench.mjs`), and one look at the people (their bone shader is new).
 
-Steps 1 to 6 build on each other. Step 7 can run beside them.
+## Known faults, the ones one notices first
+Mended on the afternoon of 25 December and no longer in this list: lanes that lay on each other (Stewardson Way, Commissioner Street, Willingdon, Pacific Boulevard, Main at Kingsway), people who vanished in the open at Metrotown, Joyce, Production Way, Braid, 22nd Street and Marine Drive, Waterfront without platforms, 345 bus stops without a pole, cars that waited on crossings, the slit in Granville Bridge, cars standing with their lights on at the end of a dead-end street, pale jagged plates along the shores of ponds.
 
-### 1. Finish the ground (3 to 4 hours of computing)
-```
-data/work/life/lead/big.sh -j 5
-```
-Without `--from` it takes up what is missing (2,229 of 2,766 jobs). Progress: `.venv/bin/python data/work/life/lead/progress.py`. The 110 tiles are in `docs/notes/tiles_rebuild_110.txt`. Do not change `pipeline/` code that it uses while it runs, and start it only once.
+**On the road**
+- Cars still touch people on foot: 239 times in 18 runs of ten minutes in the busiest places (383 before), and vehicles overlap 643 times (1,765 before). Places: `docs/notes/traffic.md`.
+- Red lights are run at one junction, 489440,5456800 (43 times in 30 simulated minutes, 26 before): the lane that carries the light is 3.6 m long, shorter than a car. The region has 487 lit lanes under 6 m; elsewhere it is rare.
+- 371 lanes in 253 places still let the waiting car stand on a crossing (4,218 before). Of the painted stop bars 2,644 lie on a crossing and 635 beyond it: cars stop before them.
+- The paint on the road still shows lanes that were taken out because there is no room for them.
+- Two lanes lie on each other for 39 m on Highway 1 at Taylor Way (493339,5464357).
+- Phibbs Exchange: the northern way out is missing in the map, so some bus lines have a gap there. Lonsdale Quay's bus loop is covered by a building, so nobody waits there.
+- Ironworkers bridge: at its north end one lane runs beside the drawn deck for 22 m (498061,5461182). Four bicycle paths run in the air beside a bridge (`docs/notes/roads.md`).
+- 2 of 4,186 bus stops have no pole: 59315 (505955,5455673) and 59990 (491324,5463790).
 
-Then:
-1. `python -m pipeline.bridges.seams`, and `python -m pipeline.bridges.pack SRC` for each tile it prints. It closes 14 height steps where one bridge lies in two tiles. Tested on the numbers, not yet built.
-2. `python -m pipeline.follow` with `--after` for the far trees, far ground, landmarks, far view, backdrop and place names.
-3. Look at: Granville Bridge at both ends, Cambie, Willingdon, Anderson, the Commercial Drive cut, the rails in New Westminster, and Waterfront Station from the harbour.
+**On foot**
+- 135 of 255 tiles with walkways miss at least one of the strict limits of `walks_check`; 8.4 of 9,882 km of walkway lie in the way of a traffic lane (55 tiles), and there are 34 jumps in height. In the hills the network falls into pieces (as little as 24 % in one piece near Horseshoe Bay): people walk there, but not far.
+- Granville Bridge, west side: about 40 m without a sidewalk at the south end.
 
-### 2. SkyTrain stations and tracks (`docs/notes/stations.md`)
-- Seven new stations are drafted, but do not match the laser scan closely enough. The measured corrections are in the notes.
-- Aberdeen and Lansdowne platforms are 0.32 and 0.25 m too low. Horseshoe Bay has a fixed ferry that should go, since the real one sails now.
-- Two track steps at tile borders: at 494273,5457000 the right height is 13.56 m, at 492080,5458500 about 10.3 m. Both lie inside new stations (VCC-Clark, Stadium).
+**Stations and water**
+- Invented, because the scan sees only roofs: the Expo Line's platform at Waterfront, entrances, stairs and tunnel mouths at the stations.
+- Main Street's west stair and Lougheed's east hall lead nowhere; people take the other stair. Nobody can walk the walkway from Waterfront to the SeaBus.
+- The south track at Waterfront dips by 0.26 m just past the platform (491877,5459246). At YVR-Airport a car was seen half inside the station's wall (486980,5449070).
+- Production Way: ground comes through the outdoor steps near 505920,5455650. Lonsdale: the terminal's ceiling near 493935,5461908 looks crumpled. On narrow stairs people pass close to the railing.
+- Some of the invented boats are left out, because no free time was found for them.
+- Pond shores step in cells of 2.5 m where the bank is steep.
 
-### 3. Traffic lanes for all 266 tiles (`docs/notes/roads.md`)
-1. `bash data/work/life/roads/run.sh first` (16 tiles). The script has never run: try it on two tiles without bridges first.
-2. Look at the pictures of lanes beyond islands and of turning lanes without a light, and mend what the check shows.
-3. `bash data/work/life/roads/run.sh all 5`, then publish as one set: `python -m pipeline.life.roads --publish`.
-4. Anderson Street bridge: its bicycle lanes leave cars only 2.1 m for both directions together.
+**Drawn city**
+- Tiles that pass the check of their layer, of 266 (in brackets the build on the Mac): bridges 266, lamps' light 266, balconies 266 (266), wires 265 (265), rooftops 265 (264), cars 264 (264), covers 261 (261), trees 258 (258; the other 8 have none), interiors 257 (257), pylons 265 (265), shops 250 (249), names 246 (246), gardens 243 (243), furniture 241 (240), birds 261. What fails is small: a door 6 to 80 cm off its step or wall, fence ends that meet nothing, files over their size, few lamps or doors in the hills and in industrial areas.
+- The roof of Marine Drive station glows at night. Tunnel mouth at Citrus Wynd rises 2 m; lumpy ground in places; ferry berths at Horseshoe Bay are simplified.
+- Shop signs drawn on Windows use Windows' fonts and differ a little from those made on the Mac. House numbers are invented and are not the ones of the Mac's build.
 
-### 4. Lane lines on bridges (`docs/notes/deck_lines.md`)
-Every wide bridge has two yellow lines down the middle and no lane lines, so cars drive on the paint. `pipeline/life/deck_lines.py` is designed but not written. `pipeline/bridges/pack.py` then has to draw its lines, and the bridge tiles are packed once more.
+**Speed** (25 December, evening; `viewer/tools/perf.mjs`, 2560x1440, RTX 3070, screen at 180 a second, in real windows)
+| | Firefox before | Firefox now | Edge before | Edge now |
+|---|---|---|---|---|
+| first visit, all there | 66 s | 14.7 s | 25 s | 6.6 s |
+| next visit, all there | 58 s | 14.8 s | 14 s | 4.8 s |
+| flight along the streets, frames a second | 13 | 174 | 163 | 179 |
+| turning on the spot | 16 | 173 | 169 | 180 |
+| flight over downtown | 143 | 178 | 180 | 180 |
+- A loading bar covers the first load; when it goes, all of the first view is there. On a next visit in Edge the city shows 1.2 s later than before for that (4.8 instead of 3.6 s), but complete.
+- What is left of the load is nearly all Direct3D's compiler: 90 shaders, one after another in Firefox. During it the page stands still for up to 1.7 s at a time in Firefox.
+- What is left of a frame: about 50 materials set up by three.js, 1 to 1.5 ms. Fewer materials would help most.
+- Rules that keep it fast: `docs/CONTRACTS.md`, "Speed phase".
+- The first view is 1.4 MB over its budget, and at 50 Mbit/s everything in view takes 7.5 s instead of 5 (measured before the evening's work). From this PC's own disk neither matters.
 
-### 5. Walkways (`docs/notes/walks.md`)
-1. `python -m pipeline.city life.walks $(cat docs/notes/tiles_walks_66.txt) -j 4`. These do not need step 1.
-2. After step 1, the 110 tiles the same way. Delete their `data/work/life/walks/raw/SRC.pkl` first.
-3. After step 3, `python -m pipeline.life.walks --over` for all 266, then `python -m pipeline.life.walks_check`.
-4. Four dense tiles are 137 to 157 KB, over the 130 KB limit. Two ways to save 11 % together are in the notes.
+**Not looked at:** an awning in the rain, the sea wall round the Convention Centre with people on it, a flight with cold weather, the pictures on Apple's GPU.
 
-### 6. Parked cars out of the lanes
-`pipeline/cars/clear.py` for real, once the lanes are final.
-
-### 7. Things that move
-- **Traffic** (`docs/notes/traffic.md`): buses must go straight on from a stop in a right-turn lane (R5 at 491738,5459170, also 7, 14, 16, 20 and 22). Bicycles must give way to people at lane mouths. The check for red lights counts some right turns wrongly.
-- **People hit by vehicles** (`docs/notes/walkers.md`): 81, 10 and 46 in ten minutes at three places at 17 h. 59 of the 137 are people walking into standing vehicles, about 20 of them at one lane mouth (491299,5458911).
-- **Passengers** (`docs/notes/rides.md`): the code to board trains and the SeaBus is written in `data/work/life/rides/boarding.sh`, passes the type check, and has never been seen running.
-- **Cost of crowds** (`docs/notes/figures.md`): 800 people took 1.9 to 3.0 ms a frame on a busy computer. The budget is 0.6 ms. A normal street with about 150 people has not been measured.
-- **Weather** (`docs/notes/weather.md`): small waves close by and softer sun in fog are ready in a working copy, to be looked at and installed. Lights mirrored in False Creek at dusk are too bright. Vehicle lights show through thick fog. Fair weather may cost up to about 0.3 to 0.6 ms over open water; the last measurements were too noisy to tell.
-
-### 8. Put the new steps into the pipeline
-Add ramps, roads, walks, `--over`, clear, rides, sounds and timetable to `pipeline/follow.py`, so that a changed tile rebuilds its life too. Only while no build is running.
-
-### 9. Check everything
-- Birds again for 490500_5451000, 492000_5454000, 493500_5461500, 501000_5457000, 505500_5449500 and 480000_5463000.
-- Speed on a quiet computer, against the budgets in `docs/LIFE.md`: views by day and night, a flight, a first visit, 2560x1440. Also landmarks, whose walls are drawn from both sides now.
-- Look at every town by day, at night and in rain. Listen to the sounds.
-- An error "computeBoundingSphere: radius is NaN" was seen once; its source is unknown.
-- Then update `PLAN.md` and `docs/CREDITS.md` and commit.
+## Good to know before changing something
+- `follow` goes by dates, not by code (`docs/notes/from_zero.md`). After a change to lanes or walkways: all tiles whose lanes changed and those around them, then `life.publish` once for the region, then `life.over`.
+- `cars.clear` keeps the cars as they were in `data/work/cars/whole`, and lanes built again later go by those.
+- `bridges.pack` runs twice, as `bridges.build` (`--decks`) and `bridges.pack` (`--lines`), with `bridges.seams` in between: only then do decks meet at the tiles' edges. Beyond its own edge a tile takes over the heights of its neighbour's deck, since its own fit dips where its scan ends.
+- The test tools look for tiles in their own clone. `VAN_URL=http://localhost:5199/` makes them use a running server instead.
 
 ## Rules that stay
 - Never commit `data/`, the Mapillary token (`data/mapillary.token`) or TransLink's timetable file. TransLink's required notice stays at the top of the credits, and none of its logos or marks are used.
 - Sounds and models are made in code. A new download source needs Matteo's yes first.
 - Lanes, signals, stops, routes, timetable and tracks come from data. How many people and vehicles there are, who they are and what they do is invented.
-
-## Waiting for a decision
-- **Surrey and White Rock:** 192 more tiles, about 37 GB of laser scan to download. Not started.
