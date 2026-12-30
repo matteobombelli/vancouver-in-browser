@@ -8,7 +8,7 @@ const STEP = .05, REACH = { walks: 300, b: 750, far: 750 } // s between two look
 type Tile = { layer: 'walks' | 'b' | 'far'; name: string; url: string; x: number; z: number; half: number; asked: number }
 export class Player {
   scene: Scene | undefined; /** for tests: every block as it is sent */ tap?: (block: Float64Array, room: [number, number, number], at: number) => void; heard: Heard | undefined; ms = 0
-  private volume = 0; private left = 0; private sleeps = 0; private tiles: Tile[] = []; private at = [1e9, 1e9]; private room = ''; private last = 0
+  private volume = 0; private risen = 0; private left = 0; private sleeps = 0; private tiles: Tile[] = []; private at = [1e9, 1e9]; private room = ''; private last = 0
   static async make(ctx: Ctx) {
     const audio = new AudioContext({ sampleRate: 48000, latencyHint: 'balanced' }); await audio.audioWorklet.addModule(mixer)
     const node = new AudioWorkletNode(audio, 'city', { numberOfInputs: 0, outputChannelCount: [2] }); node.connect(audio.destination); return new Player(ctx, audio, node)
@@ -32,13 +32,14 @@ export class Player {
     const want = this.tiles.filter(t => t.asked < 0 && Math.hypot(Math.max(Math.abs(t.x - x) - t.half, 0), Math.max(Math.abs(t.z - z) - t.half, 0)) < REACH[t.layer]); for (const t of this.tiles) if (t.asked >= 0 && Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) > t.half + 2500) t.asked = -1 // the worker forgets the oldest: ask again when one comes back
     this.say({ type: 'around', x, z }); await Promise.all(want.map(async t => { t.asked = 1; const r = await fetch(t.url); if (!r.ok) return; const data = await r.arrayBuffer(); this.say({ type: 'tile', layer: t.layer, name: t.name, data }, [data]) })).catch(e => console.error('sound tile', e)); if (want.length) this.say({ type: 'around', x, z })
   }
-  loud(v: number) { this.volume = v * v * 2.6; this.rest() }
+  /** The middle of the slider is what mixer.ts is made for, its end is 10 dB louder; a new visitor starts 3 dB below the middle (button.ts). */ loud(v: number) { this.volume = (v * 2) ** 1.66; this.rest() }
   /** Asleep when hidden, and half a second after it was turned off. */
   private rest() { clearTimeout(this.sleeps); if (document.hidden) this.audio.suspend(); else if (this.volume) this.audio.resume(); else { this.node.port.postMessage({ room: [0, 20, 0] }); this.room = ''; this.sleeps = window.setTimeout(() => this.audio.suspend(), 500) } }
   update(dt: number) {
     this.last += dt; if (!this.scene || !this.volume || this.audio.state !== 'running' || (this.left -= dt) > 0) return
     const t = performance.now(), { x, z } = this.ctx.camera.position, since = this.last; this.left = Math.max(this.left + STEP, 0); this.last = 0; if (this.tiles.length && Math.hypot(x - this.at[0], z - this.at[1]) > 48) { this.at = [x, z]; this.near(x, z) }
-    const now = this.audio.currentTime, late = Math.min(this.audio.outputLatency || .02, .2), block = this.scene.tick(Math.max(since, .001), now, late), room: [number, number, number] = [this.volume, this.scene.wide, this.scene.back], key = room.map(v => v.toFixed(2)).join()
+    this.risen = Math.min(this.risen + since / 6, 1) // it comes up over six seconds, never with a start
+    const now = this.audio.currentTime, late = Math.min(this.audio.outputLatency || .02, .2), block = this.scene.tick(Math.max(since, .001), now, late), room: [number, number, number] = [this.volume * this.risen ** 2, this.scene.wide, this.scene.back], key = room.map(v => v.toFixed(3)).join()
     this.node.port.postMessage({ voices: block }); if (key !== this.room) { this.room = key; this.node.port.postMessage({ room }) } this.tap?.(block, room, now); this.ms += performance.now() - t
   }
 }

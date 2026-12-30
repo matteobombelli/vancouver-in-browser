@@ -17,13 +17,13 @@ const CSS = `
 `
 /** `on` is called with the loudness, 0 = off, at once and with every change. */
 export function button(hud: Element, canvas: HTMLElement, on: (loud: number) => void) {
-  let kept: string | null = null; try { kept = localStorage.getItem('sound') } catch { /* private window */ }
-  let loud = Math.min(Math.abs(parseFloat(kept ?? '.7')) || .7, 1), off = !!kept?.startsWith('-')
+  let kept: string | null = null; try { kept = localStorage.getItem('loudness') ?? (localStorage.getItem('sound')?.startsWith('-') ? '-.4' : null) /* the older one, of the days when everything was far louder: only its off still counts */ } catch { /* private window */ }
+  let loud = Math.min(Math.abs(parseFloat(kept ?? '.4')) || .4, 1), off = !!kept?.startsWith('-')
   const css = document.createElement('style'); css.textContent = CSS; document.head.append(css)
   const box = document.createElement('div'); box.className = 'pill sound'; box.role = 'group'; box.ariaLabel = 'Sound'
   box.innerHTML = '<button type="button" aria-label="Sound" title="Sound (M)"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 7h3l4-3.5v11L5 11H2z"/><path class="waves" d="M11.8 6.4a4 4 0 0 1 0 5.2M14 4.2a7 7 0 0 1 0 9.6"/><path class="cross" d="M12 7l4 4M16 7l-4 4"/></svg></button><input type="range" min="0" max="100" aria-label="Loudness">'
   const b = box.querySelector('button')!, s = box.querySelector('input')!
-  const show = () => { b.ariaPressed = String(!off); s.value = String(off ? 0 : Math.round(loud * 100)); try { localStorage.setItem('sound', (off ? '-' : '') + loud.toFixed(2)) } catch { /* not kept then */ } on(off ? 0 : loud) }
+  const show = () => { b.ariaPressed = String(!off); s.value = String(off ? 0 : Math.round(loud * 100)); try { localStorage.setItem('loudness', (off ? '-' : '') + loud.toFixed(2)) } catch { /* not kept then */ } on(off ? 0 : loud) }
   const turn = () => { off = !off; show() }
   b.addEventListener('click', e => { turn(); if (e.detail) canvas.focus() }) // by pointer: back to flying; by keyboard: stay
   s.addEventListener('input', () => { off = +s.value === 0; if (!off) loud = +s.value / 100; show() }); s.addEventListener('pointerup', () => canvas.focus())
