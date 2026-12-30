@@ -72,3 +72,7 @@ node viewer/tools/publish.mjs OUTPUT_FOLDER
 Open data from Metro Vancouver, the cities of Vancouver and Burnaby, the District of North Vancouver, UBC, British Columbia, and Canada; © OpenStreetMap contributors; Overture Maps; Mapillary contributors. [Every source and licence](docs/CREDITS.md).
 
 Route and arrival data used in this product or service is provided by permission of TransLink. TransLink assumes no responsibility for the accuracy or currency of the Data used in this product or service.
+
+## Licence
+
+The code is [MIT](LICENSE) licensed. The data and the third-party files in this repo keep their own licences, listed in [CREDITS.md](docs/CREDITS.md).
