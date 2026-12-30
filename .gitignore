@@ -8,3 +8,4 @@ __pycache__/
 viewer/public/tiles/
 tools/bin/
 roofer.log.json
+.wrangler/

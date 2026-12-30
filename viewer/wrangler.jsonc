@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Files only: no script runs on Cloudflare, so requests are free and unlimited.
+  "name": "vancouver-in-browser",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "apps.matteob.dev/projects/vancouver-in-browser*", "zone_name": "matteob.dev" }
+  ],
+  "assets": {
+    // Made by tools/web.mjs. 25,700 files: more than the 20,000 a Worker may hold on the free plan (100,000 on the paid one).
+    "directory": "../data/work/web",
+    "not_found_handling": "none"
+  }
+}

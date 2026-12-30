@@ -1,7 +1,7 @@
 // Shows a published city on this computer only, without vite or WSL. usage: node viewer/tools/host.mjs [FOLDER=dist] [PORT=5200] [--open]
 import { createServer } from 'node:http'; import { createReadStream, existsSync, statSync } from 'node:fs'; import { extname, join, resolve, sep } from 'node:path'; import { fileURLToPath } from 'node:url'; import { exec } from 'node:child_process'
 const open = process.argv.includes('--open'), [dir = fileURLToPath(new URL('../../dist', import.meta.url)), port = 5200] = process.argv.slice(2).filter(a => a !== '--open'), root = resolve(dir), url = `http://localhost:${port}/`
-if (!existsSync(join(root, 'index.html'))) { console.error(`${root} holds no published city yet: node viewer/tools/publish.mjs dist`); process.exit(1) }
+if (!existsSync(join(root, 'index.html')) && !existsSync(join(root, '_headers')) /* laid out for the web, web.mjs */) { console.error(`${root} holds no published city yet: node viewer/tools/publish.mjs dist`); process.exit(1) }
 const TYPE = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' }
 const show = () => open && exec(process.platform === 'win32' ? `start "" "${url}"` : `${process.platform === 'darwin' ? 'open' : 'xdg-open'} "${url}"`)
 createServer((q, r) => {
