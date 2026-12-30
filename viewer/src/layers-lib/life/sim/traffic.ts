@@ -429,7 +429,7 @@ export class Sim {
     if (this.bits[v] & DOORS) { this.bits[v] &= ~DOORS; for (const [k, q] of this.w.bus) if (q.slot === v) this.w.bus.delete(k); this.out[v] = this.clock }
     if (this.clock - this.out[v] < 1.6) return false
     const R = this.roads, s = this.s[v] - this.len[v], pushy = this.clock - this.out[v] > 5, over = this.lean[v] > .5
-    for (let e = this.from[l], z = e + this.many[l]; e < z; e++) { const o = this.who[e]; if (o === v || this.front[e] > this.s[v] + 1) continue; const g = s - this.front[e], u = this.v[o]; if (g > 0 && (!over || u < .3)) continue; if (g > 0 ? g < 2 + u * (pushy ? 1.4 : 3) : u > .5 || over && Math.abs(this.off[e]) < 1.5) return false }
+    for (let e = this.from[l], z = e + this.many[l]; e < z; e++) { const o = this.who[e]; if (o === v || this.front[e] > this.s[v] + 1) continue; const g = s - this.front[e], u = this.v[o]; if (g > 0 && (!over || u < .3)) continue; if (g > -5 && u < .1 && this.clock - this.out[v] > 12) continue /* it stands half beside the bus's tail and waits for the bus: only the bus can end that */; if (g > 0 ? g < 2 + u * (pushy ? 1.4 : 3) : u > .5 || over && Math.abs(this.off[e]) < 1.5) return false }
     if (s < 0 && over) { const b = this.path[v * PATH + NOW - 1]; if (b >= 0 && this.many[b]) { const e = this.from[b] + this.many[b] - 1, o = this.who[e]; if (o !== v && R.len[b] - this.front[e] < this.v[o] * 2) return false } }
     return true
   }

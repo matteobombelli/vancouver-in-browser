@@ -17,7 +17,7 @@ export class Ways {
     const x = this.x = f(), y = this.y = f(), z = this.z = f(), l = this.l = f(), r = this.r = f(), at = this.at = f(), nx = this.nx = f(), nz = this.nz = f()
     this.len = new Float32Array(n); this.left = new Float32Array(n); this.right = new Float32Array(n); this.local = new Int32Array(n).fill(-1)
     this.kind = t.kind.data as Uint8Array; this.link0 = t.link0.data as Uint32Array; this.link = t.link.data as Uint32Array; this.crowd = t.crowd.data as Uint8Array; this.rhythm = t.rhythm.data as Uint8Array; this.guard = t.guard.data as Uint8Array; this.sig = t.sig.data as Uint8Array; this.road = (t.road?.data as Uint8Array) ?? new Uint8Array(n)
-    for (let i = 0; i < m; i++) { const k = keep.pts[i]; x[i] = tile.x + q[2 * k] * .05; z[i] = tile.z + q[2 * k + 1] * .05; y[i] = h[k] * .025 - 50; l[i] = b[2 * k] * .1; r[i] = b[2 * k + 1] * .1; if (l[i] > r[i]) l[i] = r[i] = (l[i] + r[i]) / 2; const thin = Math.min(Math.max(.8 - r[i] + l[i], 0) / 2, .18); l[i] -= thin; r[i] += thin } // where it is narrow one turns sideways: 0.2 m of the 0.25 to spare
+    for (let i = 0; i < m; i++) { const k = keep.pts[i]; x[i] = tile.x + q[2 * k] * .05; z[i] = tile.z + q[2 * k + 1] * .05; y[i] = h[k] * .025 - 50; l[i] = b[2 * k] * .1; r[i] = b[2 * k + 1] * .1; if (l[i] > r[i]) l[i] = r[i] = (l[i] + r[i]) / 2; const thin = Math.min(Math.max(.8 - r[i] + l[i], 0) / 2, .1); l[i] -= thin; r[i] += thin } // where it is narrow one turns sideways, but never sets a foot over the kerb: that is 0.35 m from the band
     // a few points that lie a storey lower or higher than those before and after them (under the edge of a bridge): straight over
     for (let w = 0; w < n; w++) for (let i = first[w], e = first[w + 1] - 1; i < e - 1; i++) if (Math.abs(y[i + 1] - y[i]) > 1.5 && Math.abs(y[i + 1] - y[i]) > 1.5 * Math.hypot(x[i + 1] - x[i], z[i + 1] - z[i])) {
       let L = Math.hypot(x[i + 1] - x[i], z[i + 1] - z[i]), j = i + 2; for (; j <= e; j++) { L += Math.hypot(x[j] - x[j - 1], z[j] - z[j - 1]); if (L > 8 || Math.abs(y[j] - y[i]) < 1) break }
@@ -26,10 +26,10 @@ export class Ways {
     // a short piece without a signal between two crossings that never have green together is an island: one waits there
     this.kind = this.kind.slice(); const axes = (e: number) => { let had = 0; for (let j = this.link0[e]; j < this.link0[e + 1]; j++) { const v = this.link[j], c = v >> 1; if (v < 1 << 24 && c < n && this.guard[c] === 1 && t.kind.data[c] === CROSSING) had |= 1 << this.sig[3 * c + 1] } return had }
     for (let w = 0; w < n; w++) if (t.kind.data[w] === CROSSING && this.guard[w] !== 1) { const p = first[w], e = first[w + 1] - 1, A = axes(2 * w), B = axes(2 * w + 1); if (A && B && !(A & B) && Math.hypot(x[e] - x[p], z[e] - z[p]) < 6) this.kind[w] = 0 }
-    // where a walkway meets a crossing the kerb is lowered and kept free: at least 1.8 m, whatever the map says
+    // where a walkway meets a crossing there is always room for two, if hardly more: the band there ends at the kerb already
     for (let w = 0; w < n; w++) if (this.kind[w] !== CROSSING) { const a = first[w], e = first[w + 1] - 1; let L = 0; for (let i = a; i < e; i++) L += Math.hypot(x[i + 1] - x[i], z[i + 1] - z[i])
       for (let k = 0; k < 2; k++) { let meets = false; for (let j = this.link0[2 * w + k]; j < this.link0[2 * w + k + 1]; j++) { const v = this.link[j]; if (v < 1 << 24 && v >> 1 < n && this.kind[v >> 1] === CROSSING) meets = true } if (!meets) continue
-        for (let i = k ? e : a, D = k ? -1 : 1, d = 0; i >= a && i <= e && (d < 1.3 || L < 3); i += D) { l[i] = Math.min(l[i], -.9); r[i] = Math.max(r[i], .9); if (i + D >= a && i + D <= e) d += Math.hypot(x[i + D] - x[i], z[i + D] - z[i]) } } }
+        for (let i = k ? e : a, D = k ? -1 : 1, d = 0; i >= a && i <= e && (d < 1.3 || L < 3); i += D) { l[i] = Math.min(l[i], -.35); r[i] = Math.max(r[i], .35); if (i + D >= a && i + D <= e) d += Math.hypot(x[i + D] - x[i], z[i + D] - z[i]) } } }
     for (let w = 0; w < n; w++) {
       const a = first[w], e = first[w + 1] - 1; let ax = 0, az = 1, sl = 0, sr = 0, s = 0
       for (let i = a; i <= e; i++) {
@@ -88,20 +88,24 @@ export function unbarred(W: Ways, r: number, e: number, spot: boolean, roads: Ne
   }
   return true
 }
-/** The lanes and bicycle paths of a tile (not the back lanes) in squares of 12 m, each in every square it passes through: first entry of a square; of an entry its point, the next entry, half the width + 0.3 m. */
-const grids = new WeakMap<object, { head: Int32Array; of: number[]; next: number[]; half: number[] }>()
+/** The lanes and bicycle paths of a tile (not the back lanes) in squares of 12 m, each in every square it passes through: first entry of a square; of an entry its point, the next entry, half the width + 0.3 m, whether it turns at a junction. */
+const grids = new WeakMap<object, { head: Int32Array; of: number[]; next: number[]; half: number[]; turns: number[] }>()
 const cell = (v: number) => Math.min(Math.max(Math.floor(v / 240) + 64, 0), 127)
-/** Does this place lie on a lane or a bicycle path? */
-export function onLane(W: Ways, x: number, y: number, z: number, roads: Net) {
-  const T = roads.byName.get(W.tile.name); if (!T) return false; const q = T.t.xz.data, h = T.t.y.data; let G = grids.get(T)
+/** Does this place lie on a lane or a bicycle path? sweep: metres more beside those that turn at a junction, where the back of a long vehicle cuts the corner. */
+export function onLane(x: number, y: number, z: number, roads: Net, sweep = 0) {
+  for (const T of roads.tiles) if (T && Math.abs(x - T.x) < 755 && Math.abs(z - T.z) < 755 && laneOf(T, x, y, z, sweep)) return true // at a border the lane may be the next tile's
+  return false
+}
+function laneOf(T: Tile, x: number, y: number, z: number, sweep: number) {
+  const q = T.t.xz.data, h = T.t.y.data; let G = grids.get(T)
   if (!G) {
-    const F = T.t.first.data, K = T.t.kind.data, B = T.t.width.data; grids.set(T, G = { head: new Int32Array(16384).fill(-1), of: [], next: [], half: [] })
-    for (let w = 0; w < F.length - 1; w++) if (K[w] !== 3 && K[w] <= 5) for (let i = F[w]; i < F[w + 1] - 1; i++) { const dx = q[2 * i + 2] - q[2 * i], dz = q[2 * i + 3] - q[2 * i + 1], n = Math.ceil(Math.hypot(dx, dz) / 100); let last = -1; for (let k = 0; k <= n; k++) { const c = cell(q[2 * i] + dx * k / (n || 1)) * 128 + cell(q[2 * i + 1] + dz * k / (n || 1)); if (c === last) continue; last = c; G.of.push(i); G.next.push(G.head[c]); G.half.push(B[w] * .05 + .3); G.head[c] = G.of.length - 1 } }
+    const F = T.t.first.data, K = T.t.kind.data, B = T.t.width.data, C = T.t.turn.data; grids.set(T, G = { head: new Int32Array(16384).fill(-1), of: [], next: [], half: [], turns: [] })
+    for (let w = 0; w < F.length - 1; w++) if (K[w] !== 3 && K[w] <= 5) for (let i = F[w]; i < F[w + 1] - 1; i++) { const dx = q[2 * i + 2] - q[2 * i], dz = q[2 * i + 3] - q[2 * i + 1], n = Math.ceil(Math.hypot(dx, dz) / 100); let last = -1; for (let k = 0; k <= n; k++) { const c = cell(q[2 * i] + dx * k / (n || 1)) * 128 + cell(q[2 * i + 1] + dz * k / (n || 1)); if (c === last) continue; last = c; G.of.push(i); G.next.push(G.head[c]); G.half.push(B[w] * .05 + .3); G.turns.push(K[w] === 1 && C[w] ? 1 : 0); G.head[c] = G.of.length - 1 } }
   }
   const X = (x - T.x) * 20, Z = (z - T.z) * 20
-  for (let a = cell(X - 50); a <= cell(X + 50); a++) for (let b = cell(Z - 50); b <= cell(Z + 50); b++) for (let e = G.head[a * 128 + b]; e >= 0; e = G.next[e]) {
+  for (let a = cell(X - 60); a <= cell(X + 60); a++) for (let b = cell(Z - 60); b <= cell(Z + 60); b++) for (let e = G.head[a * 128 + b]; e >= 0; e = G.next[e]) {
     const i = G.of[e], u = (X - q[2 * i]) * .05, v = (Z - q[2 * i + 1]) * .05, c = (q[2 * i + 2] - q[2 * i]) * .05, d = (q[2 * i + 3] - q[2 * i + 1]) * .05, t = Math.min(Math.max((u * c + v * d) / (c * c + d * d || 1), 0), 1)
-    if ((u - c * t) ** 2 + (v - d * t) ** 2 < G.half[e] ** 2 && Math.abs(h[i] * .025 - 50 - y) < 2) return true
+    if ((u - c * t) ** 2 + (v - d * t) ** 2 < (G.half[e] + G.turns[e] * sweep) ** 2 && Math.abs(h[i] * .025 - 50 - y) < 2) return true
   }
   return false
 }

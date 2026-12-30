@@ -143,12 +143,13 @@ def surface(D, c):
 def high(H, q, guide, near=.8):
     """The highest of the decks at these points that lies near the height guide; nan where there is none."""
     Z = H(q); Z[~(np.abs(Z-np.asarray(guide)[:, None]) < near)] = -np.inf; z = Z.max(1, initial=-np.inf); return np.where(np.isfinite(z), z, np.nan)
+from pipeline.bridges.edges import beside, road as kerbs
 def asphalt(D, c):
     """-> f(points, heights): is that on the roadway of a deck, not on its walk or parapet?"""
-    D = roads(D); L = [shapely.linestrings(o['p']+c) for o in D]; half = [o['width']/2-.55-(1.8 if o['width'] > 9 else 0) for o in D]
+    D = roads(D); L = [shapely.linestrings(o['p']+c) for o in D]; half = [kerbs(o) for o in D]
     def on(q, z):
         out = np.zeros(len(q), bool); P = shapely.points(q)
-        for o, g, h in zip(D, L, half): x = shapely.line_locate_point(g, P); out |= (shapely.distance(g, P) < h) & (np.abs(np.interp(x, np.linspace(0, g.length, len(o['z'])), middle(o))-z) < SAME)
+        for o, g, h in zip(D, L, half): x = shapely.line_locate_point(g, P); y, k, by = beside(o, q-c); out |= by & (y < h[0][k]-.25) & (y > .25-h[1][k]) & (np.abs(np.interp(x, np.linspace(0, g.length, len(o['z'])), middle(o))-z) < SAME)
         return out
     return on
 def denser(a): a = np.asarray(a, float); out = np.repeat(a, 2, 0)[:-1]; out[1::2] = (a[1:]+a[:-1])/2; return out          # a point between any two: every metre

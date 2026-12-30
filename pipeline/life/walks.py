@@ -5,7 +5,7 @@ How: walks_net.py gives raw lines; here each is threaded through what stands abo
 The centre of a person may be anywhere within `band`: things are 0.25 m further away, the kerb 0.35 m. `right` is right when walking from the first point to the last.
 A tile's edge: ways are cut there, at gates that both tiles work out the same way (gates()). Gate k of side s (0 west, 1 east, 2 south, 3 north, counted from the south or west) is row 4k+s and starts there.
 A crossing (kind 3) lies on the carriageway, whole from kerb to kerb; two only where a real median lies between, with a stretch of its own on it. Where a way runs over a back lane, a service road or the way into a car park that carries traffic (life/ways.py), that piece is a crossing of its own too (guard 2, `mouth` 1).
-Arrays beyond docs/LIFE.md: `road` u1: 1 = along a lane or a street without pavement, where people keep to the edge; `mouth` u1: 1 = sidewalk over the mouth of a lane; `door_kind` u1: 0 shop, 1 main door of a building, 2 home (every third is there);
+Arrays beyond docs/LIFE.md: `road` u1: 1 = along a roadway: none any more, where there is no pavement people walk on the grass beside the kerb; `mouth` u1: 1 = sidewalk over the mouth of a lane; `door_kind` u1: 0 shop, 1 main door of a building, 2 home (every third is there);
 `over_of` u4: checksums of the roads tiles (this one, then those in `near`) from which `over` was made: if they differ from what is there, --over has to run again (walks_check says so).
 REAL: sidewalks, paths, crossings, signals, doors, stops, benches, café sets, pitches. INVENTED: how busy a way is (crowd, rhythm: from shops, offices, stations, parks near by) and who stands where (walks_spots.py)."""
 import json, os, sys, time, zlib, numpy as np, pandas as pd, shapely
@@ -19,7 +19,7 @@ from pipeline.common.scan import city
 from pipeline.life import table
 from pipeline.life.walks_ground import FINE, HERE, OFF, REACH, cast, cover, furniture, pieces, things
 from pipeline.life.walks_decks import climb
-from pipeline.life.walks_net import BRIDGE, CROSSING, EDGE, LAWN, PATH, PIER, PLATFORM, SEAWALL, SIDEWALK, SQUARE, STAIRS, TRAIL, ends, once, raw, sea, site, sub, unit
+from pipeline.life.walks_net import BRIDGE, CROSSING, EDGE, LAWN, PATH, PIER, PLATFORM, RAIL, SEAWALL, SIDEWALK, SQUARE, STAIRS, TRAIL, along, ends, once, raw, sea, site, sub, unit
 from pipeline.streets.pack import Lift
 from pipeline.streets.ways import U, area, flag, polygons
 XZ, Y, LOW = .05, .025, -50                                          # units of positions and heights
@@ -78,25 +78,25 @@ def gates_(src):
 # ---- what is free
 class Free:
     def __init__(s, src):
-        s.site = S = site(src); g, z, k, up = things(src); g = g[~up]; s.kind = k[~up]; s.thing = g; s.thick = pieces(shapely.buffer(g, BODY+.02, quad_segs=3)); s.kerb = shapely.buffer(S.road, KERBSIDE, quad_segs=3); s.lane = pieces([S.W.lanes, S.W.service, S.W.closed, S.W.apron, S.W.shoulder])
-        s.T = {k: shapely.STRtree(getattr(s, k)) for k in ('thick', 'kerb', 'lane')} | {'hard': S.hard_, 'road': S.road_, 'water': S.water_}; s.hard, s.road, s.water = S.hard, S.road, S.water
+        s.site = S = site(src); g, z, k, up = things(src); g = g[~up]; s.kind = k[~up]; s.thing = g; s.thick = pieces(shapely.buffer(g, BODY+.02, quad_segs=3)); s.kerb, s.sill = (shapely.buffer(S.road, r, quad_segs=3) for r in (KERBSIDE, BODY)); s.lane = pieces([S.W.lanes, S.W.service, S.W.closed, S.W.apron, S.W.shoulder]); s.rail = shapely.buffer(S.rail, RAIL, quad_segs=3)
+        s.T = {k: shapely.STRtree(getattr(s, k)) for k in ('thick', 'kerb', 'sill', 'lane', 'rail')} | {'hard': S.hard_, 'road': S.road_, 'water': S.water_}; s.hard, s.road, s.water = S.hard, S.road, S.water
     def on(s, what, p):
         out = np.zeros(len(p), bool); out[s.T[what].query(shapely.points(p), predicate='intersects')[0]] = True; return out
-    def cost(s, p, road):
-        """How bad it is to stand at p. road: True where one may stand on the carriageway."""
-        return 50*s.on('thick', p)+np.where(road, 20*~(s.on('lane', p) | s.on('hard', p)), 20*s.on('kerb', p)+6*~s.on('hard', p))+30*s.on('water', p)*~s.on('hard', p)
-    def move(s, p, road, r=1.6, along=None):
+    def cost(s, p, soft):
+        """How bad it is to stand at p. soft: True where grass is as good as pavement."""
+        return 50*s.on('thick', p)+20*s.on('kerb', p)+6*~(s.on('hard', p) | soft)+30*s.on('water', p)*~s.on('hard', p)
+    def move(s, p, soft, r=1.6, along=None):
         """Each point to the nearest good place; along: only in x (0) or y (1)."""
         if not len(p): return p
-        a = np.arange(-r, r+.01, .2); q = np.array([(x, y) for x in a for y in a if np.hypot(x, y) <= r and (along is None or abs((x, y)[1-along]) < .01)]); P = (p[:, None]+q[None]).reshape(-1, 2); c = s.cost(P, np.repeat(np.asarray(road, bool), len(q))).reshape(len(p), -1); lonely = c+4*np.hypot(*q.T)**2; tight = c > 15
+        a = np.arange(-r, r+.01, .2); q = np.array([(x, y) for x in a for y in a if np.hypot(x, y) <= r and (along is None or abs((x, y)[1-along]) < .01)]); P = (p[:, None]+q[None]).reshape(-1, 2); c = s.cost(P, np.repeat(np.asarray(soft, bool), len(q))).reshape(len(p), -1); lonely = c+4*np.hypot(*q.T)**2; tight = c > 15
         # a little room round it is worth a small move
-        for d in ((.3, 0), (-.3, 0), (0, .3), (0, -.3)): lonely = lonely+1.5*(s.on('thick', P+d) | s.on('kerb', P+d) & ~np.repeat(np.asarray(road, bool), len(q))).reshape(len(p), -1)
+        for d in ((.3, 0), (-.3, 0), (0, .3), (0, -.3)): lonely = lonely+1.5*(s.on('thick', P+d) | s.on('kerb', P+d)).reshape(len(p), -1)
         return P.reshape(len(p), -1, 2)[np.arange(len(p)), lonely.argmin(1)]
-    def rows(s, p, n, road, loose):
-        """-> blocked, firm: for the steps OFF across each point. road: along the edge of a street; loose: near a crossing, where the kerb is no limit."""
+    def rows(s, p, n, road, soft, loose):
+        """-> blocked, firm: for the steps OFF across each point. road: on a crossing; soft: on the grass beside a street; loose: near a crossing, where the kerb is no limit."""
         bad = cover(p, n, s.thick, s.T['thick']); kerb = cover(p, n, s.kerb, s.T['kerb']); firm = cover(p, n, s.hard, s.T['hard']); r, l = road[:, None], loose[:, None]
         if road.any(): firm[road] |= cover(p[road], n[road], s.lane, s.T['lane'])
-        wet = cover(p, n, s.water, s.T['water']) & ~firm; return bad | wet | kerb & ~r & ~l, firm
+        wet = cover(p, n, s.water, s.T['water']) & ~firm; firm[soft] = True; return bad | wet | kerb & ~r & ~l, firm
 
 @lru_cache(2)
 def free(src): return Free(src)
@@ -212,8 +212,8 @@ class Walks:
             v = e[i, j]; side = C[i, j]; g = s.gate[side]; d = np.hypot(*(g-u[v]).T)+9*(np.isfinite(s.gate[side+4]) != (K[i] == BRIDGE)) if len(g) else np.zeros(0)
             if len(d) and d.min() < 2.6 and int(d.argmin()) not in used[side]: k = int(d.argmin()); used[side].add(k); new[v] = g[k]; fixed[v] = True; s.at_gate[v] = side, k
         s.lost = {k: [j for j in range(len(s.gate[k])) if j not in used[k]] for k in range(4)}
-        cross = K == CROSSING; at_kerb = np.zeros(len(u), bool); at_kerb[e[cross].ravel()] = True; on_road = np.ones(len(u), bool); on_road[e[K != EDGE].ravel()] = False
-        up = np.zeros(len(u), bool); up[e[K == BRIDGE].ravel()] = True; k = ~at_kerb & ~fixed & ~up; new[k] = F.move(u[k], on_road[k])
+        cross = K == CROSSING; at_kerb = np.zeros(len(u), bool); at_kerb[e[cross].ravel()] = True; soft = np.ones(len(u), bool); soft[e[K != EDGE].ravel()] = False
+        up = np.zeros(len(u), bool); up[e[K == BRIDGE].ravel()] = True; k = ~at_kerb & ~fixed & ~up; new[k] = F.move(u[k], soft[k])
         # a crossing's end slides along the kerb, away from a pole
         k = at_kerb & ~fixed & ~up
         if k.any():
@@ -250,7 +250,7 @@ class Walks:
         for x in a:
             c = q[T.query_ball_point(P[x], 2.4 if x in alone else far)]; c = c[(i[c] != i[x])]
             if not len(c) or s.K[i[x]] in (CROSSING, BRIDGE): continue
-            c = c[np.argsort(np.hypot(*(P[c]-P[x]).T))][:14]; L = shapely.linestrings(np.stack([np.repeat(P[x][None], len(c), 0), P[c]], 1)); bad = np.isin(np.arange(len(c)), s.F.T['thick'].query(L, predicate='intersects')[0]) | (s.S.on('road', L) > .3) | (s.S.on('water', L) > .3); c = c[~bad]
+            c = c[np.argsort(np.hypot(*(P[c]-P[x]).T))][:14]; L = shapely.linestrings(np.stack([np.repeat(P[x][None], len(c), 0), P[c]], 1)); bad = np.isin(np.arange(len(c)), s.F.T['thick'].query(L, predicate='intersects')[0]) | np.isin(np.arange(len(c)), s.S.rail_.query(L, predicate='intersects')[0]) | (s.S.on('road', L) > .3) | (s.S.on('water', L) > .3); c = c[~bad]
             if not len(c) or (int(i[x]), int(i[c[0]])) in used: continue
             c = c[0]; used |= {(int(i[x]), int(i[c])), (int(i[c]), int(i[x]))}; new.append((x, c)); [cut.setdefault(int(i[v]), set()).add(int(v)) for v in (x, c)]
         if not new: return
@@ -271,10 +271,21 @@ class Walks:
         pieces_ = [np.split(v, first[1:-1]) for v in s.now[:2]+s.now[3:]]; more = [np.split(v, new_[2][1:-1]) for v in new_[:2]+new_[3:]]; all_ = [[a[k] for k in k0]+b for a, b in zip(pieces_, more)]; n = np.array([len(v) for v in all_[0]]); all_[3] = [np.full(m, x) for x, m in enumerate(n)]; s.now = [np.concatenate(v) for v in all_]; s.now.insert(2, np.r_[0, np.cumsum(n)]); s.now = tuple(s.now); s.mended = len(new)
     def about(s, G, k):
         """Stations of the lines G (numbers k), and what is free across them. near: at a crossing's end, where the kerb is no limit."""
-        P, N, first, d, i = stations(G); L = shapely.length(G)[i]; e, K = s.e[k], s.K[k]; near_ = (s.at_kerb[e[i, 0]] & (d < .7)) | (s.at_kerb[e[i, 1]] & (L-d < .7)); bad, firm = s.F.rows(P, N, np.isin(K[i], (EDGE, CROSSING)), near_)
+        P, N, first, d, i = stations(G); L = shapely.length(G)[i]; e, K = s.e[k], s.K[k]; near_ = (s.at_kerb[e[i, 0]] & (d < .7)) | (s.at_kerb[e[i, 1]] & (L-d < .7)); bad, firm = s.F.rows(P, N, K[i] == CROSSING, K[i] == EDGE, near_)
         k = np.flatnonzero(near_ & (K[i] != CROSSING)); t = np.c_[N[k, 1], -N[k, 0]]; Q = P[k]+t*(.15*((d[k] < .15) & (L[k] > .3))-.15*(((L-d)[k] < .15) & (L[k] > .3)))[:, None]; bad[k] |= cover(Q, N[k], s.F.road, s.F.T['road']) & (np.abs(OFF) > .21)          # who waits there waits on the sidewalk, however the kerb bends
+        k = np.flatnonzero(near_ & (K[i] != CROSSING) & (d > .5) & (L-d > .5)); bad[k] |= cover(P[k], N[k], s.F.sill, s.F.T['sill']) & (np.abs(OFF) > .11)          # with both feet
         k = np.flatnonzero((K[i] == CROSSING) & ((d < 2.2) & s.at_kerb[e[i, 0]] | (L-d < 2.2) & s.at_kerb[e[i, 1]])); t = np.c_[N[k, 1], -N[k, 0]]; Q = P[k]+t*(.15*(d[k] < .15)-.15*((L-d)[k] < .15))[:, None]; bad[k] |= cover(Q, N[k], s.F.hard, s.F.T['hard']) & (np.abs(OFF) > .21)          # and the crossing's own area is all on the road
+        k = np.flatnonzero(~np.isin(K[i], (CROSSING, BRIDGE))); k = k[s.tracks(G, P[k], np.c_[N[k, 1], -N[k, 0]], d[k], i[k])]; bad[k] |= cover(P[k], N[k], s.F.rail, s.F.T['rail'])
         return P, N, first, d, i, bad, firm, near_
+    def tracks(s, G, p, t, d, i):
+        """Which stations of the lines G belong to a way along a railway close by. A level crossing does not, however slanting (from 12 degrees)."""
+        S = s.S; k = np.flatnonzero(along(S.rail, S.rail_, p, t, REACH+RAIL)) if len(S.rail) else np.zeros(0, int); out = np.zeros(len(p), bool); out[k] = True
+        for l in np.unique(i[k]):
+            for r in S.rail[S.rail_.query(G[l], predicate='crosses')]:
+                for x in shapely.get_coordinates(shapely.intersection(G[l], r)):
+                    x = shapely.Point(x); u = [unit(np.subtract(*shapely.get_coordinates(shapely.line_interpolate_point(q, np.clip([v+1, v-1], 0, q.length))))) for q in (G[l], r) for v in [q.project(x)]]; sin = abs(u[0][0]*u[1][1]-u[0][1]*u[1][0])
+                    if sin > .2: out[(i == l) & (np.abs(d-G[l].project(x)) < min(RAIL/sin+1, 12))] = False
+        return out
     def lay(s, G, k, reach, pull=True):
         """The lines G (numbers k) led past what stands about."""
         P, N, first, d, i, bad, firm, near_ = s.about(G, k); K = s.K[k]; o = thread(bad, firm, first, reach); o[np.isin(K[i], (CROSSING, BRIDGE))] = 0
@@ -285,7 +296,7 @@ class Walks:
     def state(s, G, k):
         """-> stations of the lines G (numbers k), whether one can stand there, and the room to the right and left"""
         P, N, first, d, i, bad, firm, near_ = s.about(G, k); K = s.K[k][i]; cross = K == CROSSING; mid = np.full(len(P), len(OFF)//2); right, left = gaps(bad, mid); firm[cross] = True; on = firm[np.arange(len(P)), mid]; R, Lf = gaps(bad | ~firm, mid); free = right >= 0
-        off = np.where(near_, np.where(cross, 1.9, 1.2), .8); right, left = (np.where(on & ~near_, v-.1, np.minimum(w, off)) for v, w in ((R, right), (Lf, left))); wide = np.where(cross, 1.9, 4.); right, left = (np.where(free, np.clip(np.minimum(v, wide), 0, 12), 0) for v in (right, left)); up = np.flatnonzero(K == BRIDGE)
+        off = np.where(near_, np.where(cross, 1.9, 1.2), .8); right, left = (np.where(on & ~near_, v-.1, np.minimum(w, off)) for v, w in ((R, right), (Lf, left))); wide = np.where(cross, 1.9, np.where(K == EDGE, .8, 4.)); right, left = (np.where(free, np.clip(np.minimum(v, wide), 0, 12), 0) for v in (right, left)); up = np.flatnonzero(K == BRIDGE)
         if len(up): j, _ = s.deck(P[up], i[up]); free[up] = True; right[up], left[up] = s.D['right'][j], s.D['left'][j]
         return P, N, first, d, i, free, right, left
     def deck(s, p, line):
@@ -330,7 +341,7 @@ class Walks:
                     drop = np.ceil(np.where(w > .11, w, 0)*10)/10; W[:-1, 3:] -= drop; W[1:, 3:] -= drop; W[:, 3:] = W[:, 3:].clip(0)
                 W = tidy(W)
                 if hollow(W[:, :2]): continue
-                two = [e[0] if x == 0 else nodes, e[1] if y == len(v) else nodes+1]; nodes += 2; ways.append(SimpleNamespace(V=W, kind=STAIRS if stair else CROSSING if ramp else int(s.K[i]), ends=two, road=s.K[i] == EDGE, up=s.K[i] == BRIDGE))
+                two = [e[0] if x == 0 else nodes, e[1] if y == len(v) else nodes+1]; nodes += 2; ways.append(SimpleNamespace(V=W, kind=STAIRS if stair else CROSSING if ramp else int(s.K[i]), ends=two, verge=s.K[i] == EDGE, up=s.K[i] == BRIDGE))
         ways = [w for w in ways if w.kind in (CROSSING, BRIDGE, STAIRS, EDGE) or w.V[:, 3:].sum(1).max() > .9 or np.median(w.V[:, 3:].sum(1)) >= .25 or np.hypot(*np.diff(w.V[:, :2], axis=0).T).sum() < 15]          # nobody walks along a strip as wide as a foot
         # one height a joint; what ends there on another level does not meet the rest
         high = {v: [(s.gate[a+8][k], v)] for v, (a, k) in enumerate(s.at_gate) if a >= 0}
@@ -354,13 +365,34 @@ class Walks:
                         if q < (best[0] if best else far) and abs(at[2]-w.V[-j, 2]) < .5: best = q, int(i), o, x, d, at
                 if best is None: continue
                 q, i, o, x, d, at = best; l = shapely.LineString([p, at[:2]]) if q > .02 else None
-                if l is not None and (len(s.F.T['thick'].query(l, predicate='intersects')) or not w.road and s.S.on('road', np.array([l], object))[0] > .1): continue
-                if x < .4 or d[-1]-x < .4: k = int(x >= .4); to, at = o.ends[k], o.V[-k].copy()
-                else:                                                 # the other way gets a joint here
-                    k = int(np.searchsorted(d, x)); to = s.nodes; s.nodes += 1; two = SimpleNamespace(**{**vars(o), 'V': np.vstack([at, o.V[k:]]), 'ends': [to, o.ends[1]]}); o.V = np.vstack([o.V[:k], at]); o.ends = [o.ends[0], to]; s.ways.append(two); part.setdefault(i, [o]).append(two)
-                    for q_ in (o, two): q_.V = q_.V[np.r_[True, np.hypot(*np.diff(q_.V[:, :2], axis=0).T) > 1e-6]] if len(q_.V) > 2 else q_.V
+                if l is not None and (len(s.F.T['thick'].query(l, predicate='intersects')) or len(s.S.rail_.query(l, predicate='intersects')) or s.S.on('road', np.array([l], object))[0] > .1): continue
+                to, at = s.joint(o, x, d, at, part.setdefault(i, [o]))
                 if to in w.ends: continue
                 at[3:] = np.minimum(at[3:], .4); w.V = np.vstack([at, w.V]) if j == 0 else np.vstack([w.V, at]); w.ends[j] = to; s.led += 1
+    def joint(s, o, x, d, at, part):
+        """The joint of way o at x metres (d: of its points): a new one unless one of its ends is there. -> its number, the point; the other half goes to s.ways and part"""
+        if x < .4 or d[-1]-x < .4: k = int(x >= .4); return o.ends[k], o.V[-k].copy()
+        k = int(np.searchsorted(d, x)); to = s.nodes; s.nodes += 1; two = SimpleNamespace(**{**vars(o), 'V': np.vstack([at, o.V[k:]]), 'ends': [to, o.ends[1]]}); o.V = np.vstack([o.V[:k], at]); o.ends = [o.ends[0], to]; s.ways.append(two); part.append(two)
+        for q in (o, two): q.V = q.V[np.r_[True, np.hypot(*np.diff(q.V[:, :2], axis=0).T) > 1e-6]] if len(q.V) > 2 else q.V
+        return to, at
+    def land(s, far=9.):
+        """A crossing whose way on was cut (a pole at the corner, the bend of the kerb) gets another: straight to the nearest way that can be reached."""
+        m = np.bincount(np.ravel([w.ends for w in s.ways if w.kind != CROSSING]).astype(int), minlength=s.nodes); blind_ = [(w, j) for w in s.ways if w.kind == CROSSING for j, v in enumerate(w.ends) if v >= len(m) or m[v] == 0 and not s.at_gate_of(v)]; use = [w for w in s.ways if w.kind not in (CROSSING, STAIRS) and not w.up and len(w.V) > 1]
+        if not blind_ or not use: return
+        line = lambda w: shapely.LineString(w.V[:, :2]); L = np.array([line(w) for w in use], object); T = shapely.STRtree(L); part, done = {}, {}
+        for w, j in blind_:
+            v = w.ends[j]; p = w.V[-j]
+            if v in done: continue
+            c = np.concatenate([np.zeros((0, 2)), *[shapely.get_coordinates(shapely.line_interpolate_point(L[i], np.arange(0, L[i].length+.5, .5))) for i in T.query(shapely.Point(p[:2]), predicate='dwithin', distance=far)]]); l = np.hypot(*(c-p[:2]).T); c = c[(l > .3) & (l < far)]; c = c[np.argsort(np.hypot(*(c-p[:2]).T))]
+            if not len(c): continue
+            q = shapely.linestrings(np.stack([np.broadcast_to(p[:2], c.shape), c], 1)); bad = np.isin(np.arange(len(c)), s.F.T['thick'].query(q, predicate='intersects')[0]) | np.isin(np.arange(len(c)), s.S.rail_.query(q, predicate='intersects')[0]) | (s.S.on('road', q) > .12) | (s.S.on('water', q) > .1)
+            if bad.all(): continue
+            c = shapely.Point(c[~bad][0]); i = int(T.query_nearest(c, all_matches=False)[0]); o = min(part.setdefault(i, [use[i]]), key=lambda o: line(o).distance(c)); x = line(o).project(c); d = np.r_[0, np.cumsum(np.hypot(*np.diff(o.V[:, :2], axis=0).T))]; at = np.array([np.interp(x, d, o.V[:, k]) for k in range(5)])
+            n = int(np.ceil(np.hypot(*(at[:2]-p[:2]))))+1; t = np.linspace(0, 1, n)[:, None]; V = p*(1-t)+at*t; z = s.ground(V[:, :2]); V[1:-1, 2] = z[1:-1]; V[:, 3:] = .3
+            if np.abs(np.diff(V[:, 2])).max() > .4: continue
+            to, at = s.joint(o, x, d, at, part[i]); V[-1, :3] = at[:3]
+            if to == v: continue
+            s.ways.append(SimpleNamespace(V=V, kind=SIDEWALK, ends=[v, to], verge=False, up=False)); done[v] = True; s.landed = getattr(s, 'landed', 0)+1
     def scraps(s, least=80.):
         """Without what hangs on nothing and is shorter than `least` in all."""
         from scipy.sparse import coo_matrix
@@ -382,7 +414,7 @@ class Walks:
         for v, two in at.items():
             if len(two) != 2 or s.at_gate_of(v): continue
             a, b = two
-            if a is b or a.kind != b.kind or a.up != b.up or a.road != b.road or a.kind == CROSSING: continue
+            if a is b or a.kind != b.kind or a.up != b.up or a.verge != b.verge or a.kind == CROSSING: continue
             t = lambda w: unit(np.subtract(*w.V[[1, 0], :2])) if w.ends[0] == v else unit(np.subtract(*w.V[[-2, -1], :2]))
             if t(a)@t(b) > .1 or a.ends[0] == a.ends[1] or b.ends[0] == b.ends[1]: continue      # a hairpin stays two
             if a.ends[1] != v: s.turn(a)
@@ -394,7 +426,7 @@ class Walks:
         """Drops blind bits and pieces that hang on to nothing."""
         for _ in range(3):
             m = np.bincount(np.ravel([w.ends for w in s.ways]), minlength=s.nodes) if s.ways else []; gate = {v for v, (a, _) in enumerate(s.at_gate) if a >= 0}; L = [np.hypot(*np.diff(w.V[:, :2], axis=0).T).sum() for w in s.ways]
-            s.ways = [w for w, l in zip(s.ways, L) if not (l < 7 and any(m[v] == 1 and v not in gate for v in w.ends)) or w.kind == CROSSING and all(m[v] > 1 or v in gate for v in w.ends)]
+            s.ways = [w for w, l in zip(s.ways, L) if not (l < 7 and any(m[v] == 1 and v not in gate for v in w.ends)) or w.kind == CROSSING]; s.land()
             m = np.bincount(np.ravel([w.ends for w in s.ways if w.kind != CROSSING]).astype(int), minlength=s.nodes); s.ways = [w for w in s.ways if not (w.kind == CROSSING and any(m[v] == 0 and v not in gate for v in w.ends))]
     def mouths(s):
         """Where a way runs over a back lane, a service road, the way into a car park or a bicycle track, that piece is a crossing of its own: who drives gives way there."""
@@ -425,7 +457,7 @@ class Walks:
             if not run: continue
             d = np.r_[0, np.cumsum(np.hypot(*np.diff(w.V[:, :2], axis=0).T))]; c = np.unique(np.round([0, *np.ravel(run), d[-1]], 3)); V, e0 = w.V, w.ends; f = lambda x: np.array([np.interp(x, d, V[:, q]) for q in range(5)]); new = []; v = e0[0]
             for a, b in zip(c[:-1], c[1:]):
-                u = e0[1] if b == c[-1] else s.nodes; s.nodes += b != c[-1]; mouth = any(x-.01 <= (a+b)/2 <= y+.01 for x, y in run); new.append(SimpleNamespace(V=np.vstack([f(a), V[(d > a+.02) & (d < b-.02)], f(b)]), kind=CROSSING if mouth else w.kind, was=w.kind, ends=[v, u], road=w.road, up=False, mouth=mouth)); v = u
+                u = e0[1] if b == c[-1] else s.nodes; s.nodes += b != c[-1]; mouth = any(x-.01 <= (a+b)/2 <= y+.01 for x, y in run); new.append(SimpleNamespace(V=np.vstack([f(a), V[(d > a+.02) & (d < b-.02)], f(b)]), kind=CROSSING if mouth else w.kind, was=w.kind, ends=[v, u], verge=w.verge, up=False, mouth=mouth)); v = u
             s.ways[next(q for q, x in enumerate(s.ways) if x is w)] = new[0]; s.ways += new[1:]
     def stubs(s):
         """Every gate gets a way of its own that starts there."""
@@ -443,7 +475,7 @@ class Walks:
                     if w.ends[0] != v: s.turn(w)
                 else:                                                  # the neighbour has a way here that this tile lacks
                     if v is None: v = s.nodes; s.nodes += 1
-                    h = s.gate[side+4][k]; deck = np.isfinite(h); h = s.gate[side+8][k]; d = np.hypot(*(C-g).T)+99*(np.abs(Z-h) > .7) if len(C) else np.zeros(0); j = int(d.argmin()) if len(d) and d.min() < 14 else -1; near_ = j >= 0 and d[j] > .3 and not len(s.F.T['thick'].query(shapely.LineString([g, C[j]]), predicate='intersects')) and s.S.on('road', np.array([shapely.LineString([g, C[j]])], object))[0] < .1; q = C[j] if near_ else g+np.array(SIDES[side])*-.2; z = [h, Z[j] if near_ else h]; w = SimpleNamespace(V=np.c_[[g, q], z, np.zeros((2, 2))], kind=SIDEWALK, up=deck, ends=[v, E[j] if near_ else s.nodes], road=False); s.nodes += 1; s.ways.append(w)
+                    h = s.gate[side+4][k]; deck = np.isfinite(h); h = s.gate[side+8][k]; d = np.hypot(*(C-g).T)+99*(np.abs(Z-h) > .7) if len(C) else np.zeros(0); j = int(d.argmin()) if len(d) and d.min() < 14 else -1; near_ = j >= 0 and d[j] > .3 and not len(s.F.T['thick'].query(shapely.LineString([g, C[j]]), predicate='intersects')) and s.S.on('road', np.array([shapely.LineString([g, C[j]])], object))[0] < .1; q = C[j] if near_ else g+np.array(SIDES[side])*-.2; z = [h, Z[j] if near_ else h]; w = SimpleNamespace(V=np.c_[[g, q], z, np.zeros((2, 2))], kind=SIDEWALK, up=deck, ends=[v, E[j] if near_ else s.nodes], verge=False); s.nodes += 1; s.ways.append(w)
                 s.first_of[4*k+side] = w
     def at_gate_of(s, v): return v < len(s.at_gate) and s.at_gate[v][0] >= 0
     def turn(s, w): w.V = w.V[::-1, [0, 1, 2, 4, 3]]; w.ends = w.ends[::-1]
@@ -451,7 +483,7 @@ class Walks:
         """Splits a way in the middle; the second half, turned round so that it starts at the old end, is returned."""
         if len(w.V) == 2: w.V = np.insert(w.V, 1, w.V.mean(0), 0)
         d = np.r_[0, np.cumsum(np.hypot(*np.diff(w.V[:, :2], axis=0).T))]; k = int(np.clip(np.abs(d-d[-1]/2).argmin(), 1, len(d)-2)); v = s.nodes; s.nodes += 1
-        b = SimpleNamespace(V=w.V[k:].copy(), kind=w.kind, was=getattr(w, 'was', w.kind), mouth=getattr(w, 'mouth', False), up=w.up, ends=[v, w.ends[1]], road=w.road); w.V = w.V[:k+1].copy(); w.ends = [w.ends[0], v]; s.turn(b); s.ways.append(b); return b
+        b = SimpleNamespace(V=w.V[k:].copy(), kind=w.kind, was=getattr(w, 'was', w.kind), mouth=getattr(w, 'mouth', False), up=w.up, ends=[v, w.ends[1]], verge=w.verge); w.V = w.V[:k+1].copy(); w.ends = [w.ends[0], v]; s.turn(b); s.ways.append(b); return b
     def order(s):
         n = max(s.first_of, default=-1)+1; mine = {id(w) for w in s.first_of.values()}; rest = [w for w in s.ways if id(w) not in mine]
         while n > len(s.first_of)+len(rest):                          # rows in between are needed
@@ -507,16 +539,20 @@ class Walks:
         from scipy.spatial import cKDTree
         out, rhythm = np.zeros(len(s.ways)), np.zeros(len(s.ways), 'u1'); f = [WORK/'names'/f'{q}_names.parquet' for q in around_(s.src)]; D = pd.concat([pd.read_parquet(x, columns=['x', 'y', 'kind', 'role']) for x in f if x.exists()]); shop = D[(D.role == 'shop') & ~D.kind.isin(['vacant', 'industry', 'apartment', 'auto'])]; food = shop[shop.kind.isin(['restaurant', 'bar', 'cafe'])]; work = D[D.kind.isin(['office', 'health', 'school', 'public', 'hotel', 'services', 'bank'])]
         T = {k: cKDTree(v[['x', 'y']].to_numpy(float)) if len(v) else None for k, v in (('shop', shop), ('food', food), ('work', work))}; count = lambda k, p, r: T[k].query_ball_point(p, r, return_length=True) if T[k] is not None else np.zeros(len(p))
-        mid = np.array([w.g.interpolate(.5, normalized=True).coords[0] for w in s.ways]); many = count('shop', mid, 400); here = count('shop', mid, 32); eat = count('food', mid, 60); all_ = count('shop', mid, 60); office = count('work', mid, 150)
+        m = np.array([int(np.ceil(w.L/25)) or 1 for w in s.ways]); of_ = np.repeat(np.arange(len(m)), m); mid = shapely.get_coordinates(shapely.line_interpolate_point(np.array([w.g for w in s.ways], object)[of_], (np.arange(len(of_))-np.repeat(np.cumsum(m)-m, m)+.5)/m[of_], normalized=True))          # a way round a whole block passes the shops on one side of it only
+        mean = lambda v: np.bincount(of_, v[:len(of_)], len(m))/m; back = np.array([q for g in s.S.r.geometry.values[s.S.r.kind.eq('lane').to_numpy()] for q in shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(10, g.length, 20)))]).reshape(-1, 2); back = back[((back >= [s.e0, s.n0]) & (back < [s.e0+SRC, s.n0+SRC])).all(1)]; mid = np.r_[mid, back]; many = count('shop', mid, 400); here = count('shop', mid, 32); eat = count('food', mid, 60); all_ = count('shop', mid, 60); office = count('work', mid, 150)
         st = s.S.load('osm_names'); st = st[st.kind.isin(['railway=station', 'public_transport=station', 'station=subway'])].geometry.centroid if len(st) else []; Q = np.r_[[(q.x, q.y) for q in stations_()]].reshape(-1, 2); near_station = np.min(np.hypot(*(mid[:, None]-Q[None]).transpose(2, 0, 1)), 1) if len(Q) else np.full(len(mid), 1e4)
         r = s.S.r; street = r[r.kind.eq('street')]; T2 = shapely.STRtree(street.geometry.values); cls = np.full(len(mid), 'none', object)
         i, j = T2.query_nearest(shapely.points(mid), max_distance=22, all_matches=False); cls[i] = street['class'].to_numpy()[j]; base = pd.Series(cls).map(dict(trunk=1.4, primary=1.6, secondary=1.4, tertiary=.8, residential=.25, unclassified=.4, living_street=.8)).fillna(.5).to_numpy()
         park = area(s.S.load('osm_land_use').query("`class` in ('park', 'recreation_ground', 'dog_park')").geometry.values); shapely.prepare(park); green = shapely.contains_xy(park, *mid.T); city_ = np.clip(many/220, .15, 2.6)
+        more = .55*here*(.45+city_) + np.minimum(office, 90)*.03*city_ + np.where(many > 250, 14, 6)*np.exp(-near_station/110); own = len(of_); base, extra, green, city_, eat, all_ = (mean(np.asarray(v, float)) for v in (base, np.minimum(more, 50), green, city_, eat, all_)); green = green > .5
         for w in s.ways:
             k = w.row; b = {TRAIL: .25, SEAWALL: 7., SQUARE: 2., STAIRS: .6, PATH: .9 if green[k] else .4}.get(getattr(w, 'was', w.kind), base[k])
-            if w.road: b = .12
+            if w.verge: b = min(b, .3)
             if w.up: b = 1.5 if city_[k] > .4 else .6
-            b += .55*here[k]*(.45+city_[k]) + min(office[k], 90)*.03*city_[k] + (14 if many[k] > 250 else 6)*np.exp(-near_station[k]/110); out[k] = min(b, 50); kind = getattr(w, 'was', w.kind); rhythm[k] = 1 if kind in (TRAIL, SEAWALL, LAWN) or kind == PATH and green[k] else 2 if eat[k] >= 4 and eat[k] > .5*all_[k] else 0
+            out[k] = min(1.25*b+extra[k], 50); kind = getattr(w, 'was', w.kind); rhythm[k] = 1 if kind in (TRAIL, SEAWALL, LAWN) or kind == PATH and green[k] else 2 if eat[k] >= 4 and eat[k] > .5*all_[k] else 0
+        # nobody walks in the back lanes; those whom shops, offices and stations would bring there are on the sidewalks round the block
+        use = [w for w in s.ways if w.kind == SIDEWALK and not w.up]; T3 = shapely.STRtree([w.g for w in use]); i, j = T3.query(shapely.points(back), predicate='dwithin', distance=75) if len(use) else np.zeros((2, 0), int); L = np.array([w.L for w in use]); row = np.array([w.row for w in use], int); p = (out[row]*np.minimum(L, 60))[j]; np.add.at(out, row[j], 20*more[own:][i]*p/np.maximum(np.bincount(i, p, len(back))[i], 1e-9)/L[j]); out = np.minimum(out, 50)
         s.busy, s.shopT = out, T['shop']; return np.clip(np.round(out*5), 1, 255).astype('u1'), rhythm
 
     # ---- doors and places
@@ -525,7 +561,7 @@ class Walks:
         row, at = np.full(len(p), -1), np.zeros(len(p)); use = [w for w in s.ways if w.kind != CROSSING and not w.up]
         if not use or not len(p): return row, at
         if not hasattr(s, 'wall'): s.wall = pieces(s.F.thing[np.isin(s.F.kind, walls)]); s.wallT = shapely.STRtree(s.wall)
-        G = np.array([w.g for w in use], object); T = shapely.STRtree(G); P = shapely.points(p); todo = np.arange(len(p)); i, j = T.query(P, predicate='dwithin', distance=far); q = shapely.shortest_line(P[i], G[j]); L = shapely.length(q); road = s.S.on('road', q)*np.array([not use[x].road for x in j]); cost = L+road*6; o = np.lexsort([cost, i]); i, j, q, L = i[o], j[o], q[o], L[o]; rank = np.arange(len(i))-np.searchsorted(i, i); k = rank < 5; i, j, q = i[k], j[k], q[k]
+        G = np.array([w.g for w in use], object); T = shapely.STRtree(G); P = shapely.points(p); todo = np.arange(len(p)); i, j = T.query(P, predicate='dwithin', distance=far); q = shapely.shortest_line(P[i], G[j]); L = shapely.length(q); cost = L+6*s.S.on('road', q); o = np.lexsort([cost, i]); i, j, q, L = i[o], j[o], q[o], L[o]; rank = np.arange(len(i))-np.searchsorted(i, i); k = rank < 5; i, j, q = i[k], j[k], q[k]
         c = shapely.get_coordinates(q).reshape(-1, 2, 2); v = c[:, 1]-c[:, 0]; l = np.maximum(np.hypot(*v.T), 1e-6); a = c[:, 0]+v*np.minimum(.35/l, .5)[:, None]; hit = np.zeros(len(q), bool); hit[s.wallT.query(shapely.linestrings(np.stack([a, c[:, 1]], 1)), predicate='intersects')[0]] = True
         for a, b, x in zip(i[~hit], j[~hit], q[~hit]):
             if row[a] < 0: row[a] = use[b].row; at[a] = use[b].g.project(shapely.Point(x.coords[-1]))
@@ -539,9 +575,9 @@ class Walks:
         P = Places(s).rows; xy = np.array([p[0] for p in P]).reshape(-1, 2); on = (xy[:, 0] >= s.e0) & (xy[:, 0] < s.e0+SRC) & (xy[:, 1] >= s.n0) & (xy[:, 1] < s.n0+SRC); f = {n: np.array([p[i] for p in P]) if len(P) else np.zeros(0) for i, n in enumerate(('face', 'act', 'seat', 'rhythm', 'group', 'use', 'want', 'rank'), 1)}
         row, at = s.reach(xy, 30.); far = row < 0; row[far], at[far] = s.reach(xy[far], 90., ('house', 'fence', 'landmark')); z = s.ground(xy) if len(xy) else np.zeros(0); k = on & (row >= 0) & ~(s.miss if len(xy) else False); s.spot = SimpleNamespace(xy=xy[k], row=row[k], at=at[k], z=z[k], **{n: v[k] for n, v in f.items()})
     def room(s, p, clear=.4):
-        """True where a person fits: `clear` from everything, off the road."""
+        """True where a person fits: `clear` from everything, off the road and the railway."""
         if not hasattr(s, 'thingT'): s.thingT = shapely.STRtree(s.F.thing)
-        q = shapely.points(np.asarray(p, float).reshape(-1, 2)); bad = np.zeros(len(q), bool); bad[s.thingT.query(q, predicate='dwithin', distance=clear)[0]] = True; bad[s.S.road_.query(q, predicate='dwithin', distance=clear)[0]] = True; return ~bad
+        q = shapely.points(np.asarray(p, float).reshape(-1, 2)); bad = np.zeros(len(q), bool); bad[s.thingT.query(q, predicate='dwithin', distance=clear)[0]] = True; bad[s.S.road_.query(q, predicate='dwithin', distance=clear)[0]] = True; bad[s.S.rail_.query(q, predicate='dwithin', distance=RAIL)[0]] = True; return ~bad
     def own(s, kinds):
         from pipeline.furniture.read import records
         kind, x, y, z, head, high, seed = records(s.src); k = np.isin(kind, kinds) & (x >= s.e0) & (x < s.e0+SRC) & (y >= s.n0) & (y < s.n0+SRC); return kind[k], np.c_[x, y][k], z[k], head[k], seed[k]
@@ -553,7 +589,7 @@ class Walks:
         for w in W:                                                   # as wide as painted (3 m), wider where crowds cross; what is not painted is narrower
             if w.kind == CROSSING and not getattr(w, 'mouth', False): w.V[:, 3:] = np.minimum(w.V[:, 3:], 1.2 if guard[w.row] in (0, 3) else 1.9 if s.busy[w.row] > 14 else 1.4)
         V = np.concatenate([w.V for w in W]); s.doors(); s.spots(); D, P = s.door, s.spot; o = np.lexsort([D.at, D.row]); D = SimpleNamespace(**{k: v[o] for k, v in vars(D).items()})
-        A = dict(first=np.r_[0, np.cumsum([len(w.V) for w in W])].astype('u4'), xz=xz(V), y=up(V[:, 2]), band=np.c_[-V[:, 3], V[:, 4]].__mul__(10).round().astype('i1'), kind=np.array([SIDEWALK if w.kind in (EDGE, BRIDGE) else w.kind for w in W], 'u1'), road=np.array([w.road for w in W], 'u1'), mouth=np.array([getattr(w, 'mouth', False) for w in W], 'u1'),
+        A = dict(first=np.r_[0, np.cumsum([len(w.V) for w in W])].astype('u4'), xz=xz(V), y=up(V[:, 2]), band=np.c_[-V[:, 3], V[:, 4]].__mul__(10).round().astype('i1'), kind=np.array([SIDEWALK if w.kind in (EDGE, BRIDGE) else w.kind for w in W], 'u1'), road=np.zeros(len(W), 'u1'), mouth=np.array([getattr(w, 'mouth', False) for w in W], 'u1'),
                  link0=np.r_[0, np.cumsum([len(l) for l in link])].astype('u4'), link=np.array([x for l in link for x in l], 'u4'), crowd=crowd, rhythm=rhythm, guard=guard, sig=sig, over0=np.zeros(len(W)+1, 'u4'), over=np.zeros(0, 'u4'), over_at=np.zeros((0, 2), 'u2'),
                  door=np.c_[D.row, np.round(D.at*10)].astype('u4').reshape(-1, 2), door_xz=xz(D.xy), door_y=up(D.z), door_kind=D.kind,
                  spot=np.c_[P.row, np.round(P.at*10)].astype('u4').reshape(-1, 2), spot_xz=xz(P.xy), spot_y=up(P.z), spot_yaw=np.round(-P.face*256/360).astype(int).astype('u1'), spot_act=P.act.astype('u1'), spot_seat=P.seat.astype('u1'), spot_rhythm=P.rhythm.astype('u1'), spot_group=P.group.astype('u2'), spot_use=P.use.astype('u1'))
@@ -569,11 +605,11 @@ def by_lanes(xy, z, G, H, K):
     for x, l, a in zip(i, j, a): v = shapely.get_coordinates(G[l]); bad[x] |= abs(np.interp(a, np.r_[0, np.cumsum(np.hypot(*np.diff(v, axis=0).T))], H[l])-z[x]) < 1.5
     return bad
 def beside(T, G, H, K):
-    """The bands without the edge that a lane alongside sweeps (a crossing over a side street lies beside the through lanes): PASS from its middle line, half a bus and half a person. Lanes that cross the way do not count, nor do ways that lie on the road itself (back lanes, road edges): there the cars look out."""
+    """The bands without the edge that a lane alongside sweeps (a crossing over a side street lies beside the through lanes): PASS from its middle line, half a bus and half a person. Lanes that cross the way do not count, nor do ways that lie on the road itself (back lanes, road edges): there the cars look out. On a path with a bicycle lane each way one walks in the middle between the two."""
     f = T['first'].astype(int); P = T['xz']*[XZ, -XZ]; z = T['y']*Y+LOW; own = np.repeat(np.arange(len(f)-1), np.diff(f)); a = np.flatnonzero(own[1:] == own[:-1]); v = P[a+1]-P[a]; L = np.hypot(*v.T); n = np.maximum(np.ceil(L).astype(int), 1); r = np.repeat(np.arange(len(a)), n); t = (np.arange(len(r))-np.repeat(np.cumsum(n)-n, n)+.5)/n[r]; p = P[a[r]]+v[r]*t[:, None]; u = unit(v)[r]; h = z[a[r]]*(1-t)+z[a[r]+1]*t
-    q = shapely.points(p); i, j = shapely.STRtree(G).query(q, predicate='dwithin', distance=PASS+2.); at = shapely.line_locate_point(G[j], q[i]); xy = lambda s: shapely.get_coordinates(shapely.line_interpolate_point(G[j], np.maximum(s, 0))); w = unit(xy(at+.5)-xy(at-.5)); o = ((xy(at)-p[i])*np.c_[u[i, 1], -u[i, 0]]).sum(1); room = np.abs(o)-np.where(np.isin(K[j], (3, 5)), PASS-.5, PASS); b = T['band'].astype(float)/10; side = (o > 0).astype(int); edge = np.maximum(np.abs(b[a[r[i]], side]), np.abs(b[a[r[i]]+1, side])); k = (np.abs((w*u[i]).sum(1)) > .82) & (np.abs(o) > .3) & (room < edge) & (T['road'][own[a[r[i]]]] == 0); i, j, at, room, side = i[k], j[k], at[k], room[k], side[k]
+    q = shapely.points(p); i, j = shapely.STRtree(G).query(q, predicate='dwithin', distance=PASS+2.); at = shapely.line_locate_point(G[j], q[i]); xy = lambda s: shapely.get_coordinates(shapely.line_interpolate_point(G[j], np.maximum(s, 0))); w = unit(xy(at+.5)-xy(at-.5)); o = ((xy(at)-p[i])*np.c_[u[i, 1], -u[i, 0]]).sum(1); room = np.abs(o)-np.where(np.isin(K[j], (3, 5)), PASS-.5, PASS); b = T['band'].astype(float)/10; side = (o > 0).astype(int); c = np.abs((w*u[i]).sum(1)); n = (c > .82) & (K[j] == 5) & (np.abs(o) < 2) & (T['road'][own[a[r[i]]]] == 0); n[n] = np.abs(np.array([np.interp(s, np.r_[0, np.cumsum(np.hypot(*np.diff(shapely.get_coordinates(G[l]), axis=0).T))], H[l]) for l, s in zip(j[n], at[n])])-h[i[n]]) < 1.5; lo, hi = np.full(len(P), 99.), np.full(len(P), -99.); [(np.minimum.at(lo, a[r[i[n]]]+e, o[n]), np.maximum.at(hi, a[r[i[n]]]+e, o[n])) for e in (0, 1)]; edge = np.maximum(np.abs(b[a[r[i]], side]), np.abs(b[a[r[i]]+1, side])); k = (c > .82) & (np.abs(o) > .3) & (room < edge) & (T['road'][own[a[r[i]]]] == 0); i, j, at, room, side = i[k], j[k], at[k], room[k], side[k]
     if len(i): hl = np.array([np.interp(s, np.r_[0, np.cumsum(np.hypot(*np.diff(shapely.get_coordinates(G[l]), axis=0).T))], H[l]) for l, s in zip(j, at)]); k = np.abs(hl-h[i]) < 1.5; i, room, side = i[k], np.maximum(room[k], .1), side[k]
-    cap = np.full((len(P), 2), 99.); np.minimum.at(cap, (a[r[i]], side), room); np.minimum.at(cap, (a[r[i]]+1, side), room); return np.c_[np.maximum(b[:, 0], -cap[:, 0]), np.minimum(b[:, 1], cap[:, 1])].__mul__(10).round().astype('i1')
+    cap = np.full((len(P), 2), 99.); np.minimum.at(cap, (a[r[i]], side), room); np.minimum.at(cap, (a[r[i]]+1, side), room); m = np.clip((lo+hi)/2, *b.T); return np.where(((hi-lo > 1.2) & (hi-lo < 2.4))[:, None], np.c_[m-.1, m+.1], np.c_[np.maximum(b[:, 0], -cap[:, 0]), np.minimum(b[:, 1], cap[:, 1])]).__mul__(10).round().astype('i1')
 def over(src):
     """Second step, from the finished `roads` tiles, written into the same file: the lanes that each crossing goes over, and the places to stand that are clear of all lanes."""
     T = dict(table.read('walks', src))

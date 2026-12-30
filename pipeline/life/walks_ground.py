@@ -32,7 +32,7 @@ def squares(p, size):
     shapely.prepare(p); b = b[shapely.intersects(p, b)]; whole = shapely.contains_properly(p, b); return [*b[whole], *polygons(shapely.intersection(p, b[~whole]))]
 
 POLE = {'lamp': .3, 'post': .3, 'signal': .4, 'beacon': .3}          # what stands on the ground of a pole; furniture/extras.py keeps more room round it
-FLAT = ('grate', 'cctv', 'blade', 'phase')
+FLAT = ('grate', 'cctv', 'blade', 'phase', 'soffit')
 def close(b, *xy):
     """Which of the spots x, y (or x, y, x, y ...) lie in the box b or within 15 m of it, so that nobody draws the outlines of eight whole tiles around."""
     x, y = np.stack(xy[::2]), np.stack(xy[1::2]); return (x.max(0) > b[0]-15) & (x.min(0) < b[2]+15) & (y.max(0) > b[1]-15) & (y.min(0) < b[3]+15)

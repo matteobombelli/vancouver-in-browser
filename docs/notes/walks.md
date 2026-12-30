@@ -104,3 +104,11 @@ People without traffic, 17 h (older tiles): 10 min at 492300,5456700 (485) and 4
 - The date of a file decides whether a raw net is made again. A copy of the code made without keeping dates (`cp -r`) makes `ways.table()` and `painted.kept()` write their files in data/work again: use `cp -rp` for trials.
 
 REAL: sidewalks, paths, crossings, signals, shop and main doors, stops, benches, cafe sets, pitches, playgrounds, parks. INVENTED: how many people, who stands where and does what, a door for every third home.
+
+## Nobody on the road (26 December 2026)
+Matteo saw people walking on roads. Counted against the DRAWN street (`python -m pipeline.life.walks_seen`, on what `viewer/tools/life.mjs --dump` wrote), never against the walkways' own books. The causes, and what holds now:
+- Crossings are only where one may cross: on painted stripes, and square over a small street without lane lines, right beside a junction. Lines that cut slanting over a street, crossed in the middle of a block or ran over the mouth of a lane are gone.
+- Nobody walks in back lanes or along a roadway. A street without a sidewalk on either side gets a way on the grass, `VERGE` (1.15 m) behind the kerb, round the corners with it; none along a motorway, across a bank or between a street and a railway close by.
+- A lane that sweeps over the walkway's edge narrows it (half a bus and half a person from its middle line).
+- Places to wait lie behind the kerb and out of the reach of a bus that swings round the corner (`walkers.ts`).
+- Decks: people walk where `bridges/edges.py` says there is a sidewalk.

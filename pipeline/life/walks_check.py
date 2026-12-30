@@ -10,7 +10,7 @@ from pipeline.common.scan import city
 from pipeline.life.walks import LOW, XZ, Y, curls, load, near, stamps
 from pipeline.furniture.read import records
 from pipeline.life.walks_ground import Cast, things
-from pipeline.life.walks_net import CROSSING, STAIRS, Site
+from pipeline.life.walks_net import CROSSING, RAIL, STAIRS, Site, along
 SPARE = .1                                                           # a person's half width is 0.25; heights and lines are thinned to a few cm
 def sample(ways, step=.5):
     """Points, heights, band and way of every half metre."""
@@ -41,6 +41,7 @@ def check(src, many=False):
     walk = (kind != CROSSING) & ~road; o = walk & (D > .8) & ~high; on = np.zeros(size, bool); on[o] = L.road(P[o], .2); fail('on the carriageway', on.mean()*1e2, .3, P[on])
     wet = L.S.water_.query(shapely.points(P), predicate='intersects')[0]; w = np.zeros(size, bool); w[wet] = True; w[L.S.hard_.query(shapely.points(P), predicate='intersects')[0]] = False; z = L.cast.at(P, Z, .4, .8); w &= np.isnan(z) & ~high; fail('in the water', w.mean()*1e2, .1, P[w])
     e = np.abs(z-Z); limit = np.where(kind == STAIRS, .2, .06); off = (e > limit) | np.isnan(z); fail('height off', off.mean()*1e2, 1., P[off], np.round(e[off], 2)); lone = [np.isnan(z).mean()*1e2, np.nanpercentile(e, 50)*1e2, np.nanpercentile(e, 95)*1e2]
+    o = np.flatnonzero(walk & ~high); o = o[along(L.S.rail, L.S.rail_, P[o], np.c_[N[o, 1], -N[o, 0]], RAIL-.3)]; o = o[np.concatenate([np.full(len(r), len(r) > 44) for r in np.split(o, np.flatnonzero((np.diff(o) > 1) | (np.diff(R[o]) != 0))+1)] or [[]]).astype(bool)]; fail('m along a railway', len(o)//2, 0, P[o])          # 22 m or more: a track may cut a sidewalk that slantingly
     # joints
     end = {(w.row, j): (w.xy[-j], w.z[-j]) for w in W for j in (0, 1)}; other = {}; wrong = []; loose = []; half = []; e0, n0 = parse(src)
     for w in W:

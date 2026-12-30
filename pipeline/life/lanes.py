@@ -14,6 +14,7 @@ REGION = set(region())
 def tile_of(x, y): return f'{int(x//SRC)*SRC}_{int(y//SRC)*SRC}'
 @lru_cache(1)
 def roads(): return gpd.read_parquet(WORK/'vec/osm_roads.parquet', columns=['id', 'name', 'class', 'subclass', 'width', 'geometry'])
+from pipeline.bridges.edges import road as kerbs
 def middle(deck):
     """The drawn height along the middle of a deck; where two decks meet it is not the planned one. Older files know only that."""
     return np.array([np.interp(0, deck['xs'], c) for c in np.asarray(deck['zs']).T]) if 'xs' in deck else deck['z']
@@ -118,7 +119,7 @@ def strips(i, alone=False):
             if T_ is not None and w.bridge:
                 best = min(((D[j]['g'].distance(shapely.Point(c)), j) for j in T_.query(shapely.Point(c), predicate='dwithin', distance=1.6)), default=None); deck = best and D[best[1]]
             if deck:
-                x = shapely.line_locate_point(deck['g'], shapely.points(q[m])); y = np.c_[np.interp(x, deck['d'], deck['m'][:, 0]), np.interp(x, deck['d'], deck['m'][:, 1])]; S.guide[m] = np.interp(x, deck['d'], middle(deck)); off = ((y-P)*M).sum(1); hw = deck['width']/2; walk = 1.8 if hw > 4.5 else 0; e = max(hw-.55-walk, 1.7); lo[m], hi[m], kr[m], kl[m] = off-e, off+e, off-hw+walk+.3, off+hw-walk-.3
+                x = shapely.line_locate_point(deck['g'], shapely.points(q[m])); y = np.c_[np.interp(x, deck['d'], deck['m'][:, 0]), np.interp(x, deck['d'], deck['m'][:, 1])]; S.guide[m] = np.interp(x, deck['d'], middle(deck)); off = ((y-P)*M).sum(1); L, K = (np.interp(x, deck['d'], v) for v in kerbs(deck)); j = np.searchsorted(deck['d'], x).clip(0, len(deck['d'])-1); L, K = (L, K) if (deck['n'][j]*M).sum() > 0 else (K, L); S.kerbed = 'side' in deck; mid = (L-K)/2; e = np.maximum((L+K)/2-.25, 1.7); lo[m], hi[m], kr[m], kl[m] = off+mid-e, off+mid+e, off-K, off+L
             S.drawn = False if not deck and w.cls != 'service' else S.drawn; p[m], nr[m] = P, M; sets.append((m, None))
         S.p, S.n, S.lo, S.hi, S.kl, S.kr = p, nr, lo, hi, kl, kr; S.f, S.b = arrange(S, sets, i)
         if w.cls != 'service' and not (w.bridge or w.tunnel):
@@ -136,7 +137,7 @@ def arrange(S, sets, i):
         if w.one: rival(S)
         W = float(np.median(S.hi-S.lo)); bike = bikeway(S)
         ride = [o for i in tree().query(shapely.linestrings(S.p) if len(S.p) > 1 else shapely.Point(S.p[0]), predicate='dwithin', distance=14) if paths()['way'].bridge[i] and (o := beside(S, paths()['geo'][i])) is not None]
-        for o in ride:                                               # a path on the same deck: the lanes stay off it
+        for o in ride if not getattr(S, 'kerbed', False) else ():                                               # a path on the same deck: the lanes stay off it
             if np.median(o-(S.lo+S.hi)/2) > 0: S.hi = np.minimum(S.hi, o-1.9)
             else: S.lo = np.maximum(S.lo, o+1.9)
         if ride or W-2.1*len(bike) < 2.7*(1 if w.one else 2): bike = []          # no room for a lane of their own: bicycles share the cars' lane

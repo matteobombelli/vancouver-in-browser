@@ -4,11 +4,12 @@ climb(...)  -> heights along lines that pass over or under others: the level tha
 import pickle, numpy as np, pandas as pd, shapely
 from types import SimpleNamespace
 from scipy.spatial import cKDTree
+from pipeline.bridges.edges import runs, walks
 from pipeline.common.footprints import footprints
 from pipeline.common.grid import SRC, WORK, parse
 from pipeline.common.ground import Ground
 from pipeline.life.walks_ground import OFF, REACH, cast as drawn, maps, things
-from pipeline.streets.ways import U, flag, parts
+from pipeline.streets.ways import U, flag, of, parts
 FOOT = ('footway', 'path', 'pedestrian', 'steps', 'cycleway')
 STEP = .75                                                            # two ends of one sidewalk at a joint may differ this much in height: the drawn decks dip there
 HEAD = 1.9                                                           # what one needs over one's head
@@ -46,7 +47,9 @@ def sides(P): t = unit(np.gradient(P, axis=0)); return np.c_[-t[:, 1], t[:, 0]]
 def level(o, x):
     """How high a deck is x metres left of its middle: where decks join they are not level from side to side."""
     if o.get('xs') is None: return o['z']
-    xs, zs = np.asarray(o['xs']), np.asarray(o['zs']); i = int(np.clip(np.searchsorted(xs, x)-1, 0, len(xs)-2)); w = np.clip((x-xs[i])/max(xs[i+1]-xs[i], 1e-6), 0, 1); return zs[i]*(1-w)+zs[i+1]*w
+    xs, zs = np.asarray(o['xs']), np.asarray(o['zs'])
+    if np.ndim(x): return np.array([np.interp(v, xs, z) for v, z in zip(x, zs.T)])          # another x at every station
+    i = int(np.clip(np.searchsorted(xs, x)-1, 0, len(xs)-2)); w = np.clip((x-xs[i])/max(xs[i+1]-xs[i], 1e-6), 0, 1); return zs[i]*(1-w)+zs[i+1]*w
 def built(src):
     """built_, with the heights outside the tile from the tile that draws them: each fits a deck to its own cut of the scan, and its fit runs wild behind the edge."""
     out, over = built_(src); e0, n0 = parse(src); box = shapely.box(e0, n0, e0+SRC, n0+SRC); new = []; more = {}; what = lambda kind: 'strip' if type(kind) is int else bool(kind)
@@ -60,13 +63,20 @@ def built(src):
         new.append((p, z, half, kind))
     return new, over
 def built_(src):
-    """Decks that pipeline.bridges drew: the middle of footbridges, the raised strip on each side of a road's. -> [(xy, z, half the room, stairs; for a strip -1 or 1, the side it is on)], what they cover"""
-    f = WORK/'G9'/f'{src}.pkl'; out, over = [], []; c = np.array(parse(src))
+    """Decks that pipeline.bridges drew: the middle of footbridges, the raised strip on each side of a road's, where bridges/edges.py found one. -> [(xy, z, half the room, stairs; for a strip -1 or 1, the side it is on)], what they cover"""
+    f = WORK/'G9'/f'{src}.pkl'; out, over = [], []; c = np.array(parse(src)); road = of(src).closed; shapely.prepare(road)
+    flat = lambda q: shapely.contains_xy(road, *q.T) & (z-o['gz'] < 1.2)          # a bridge of the map that is not there, or its line led on along the street: nobody walks on that
     for o in pickle.load(open(f, 'rb')) if f.exists() else []:
         hw = o['width']/2; p, n, z = o['p']+c, o['n'], o['z']
         if o['cls'] == 'rail' or o['enclosed']: continue
         over.append(shapely.LineString(p).buffer(hw+3))
-        if o['cls'] in FOOT: out.append((p, level(o, 0.), hw-.5, o['cls'] == 'steps')); continue
+        if o['cls'] in FOOT:
+            h = level(o, 0.); low = flat(p); out += [(p[a:b+1], h[a:b+1], hw-.5, o['cls'] == 'steps') for a, b in runs(~low) if not low.any() or b-a > 1 and (z-o['gz'])[a:b+1].max() > 1.2]; continue
+        if 'side' in o:
+            for k, x, half, on in walks(o):
+                for a, b in runs(on & ~flat(p+n*x[:, None])):
+                    if b-a > 1: r = slice(a, b+1); out.append(((p+n*x[:, None])[r], (level(o, x)+.15)[r], np.minimum(half, 1.6)[r], k))
+            continue
         if hw <= 4.5 or not o['marked']: continue
         if (z-o['gz']).max() > 1: out += [(p+n*k*(hw-1.2), level(o, k*(hw-1.2))+.15, .6, k) for k in (1, -1)]
     return out, over
@@ -74,13 +84,13 @@ def carried(src, cast, G, over):
     """The map's foot bridges that others drew (landmarks): each led along the raised strip or the free middle that the meshes show there. -> [(xy, z, right, left, stairs)]"""
     load, _ = maps(src); r = load('osm_roads'); r = r[flag(r, 'is_bridge') & r['class'].isin(FOOT) & ~flag(r, 'is_indoor') & ~flag(r, 'is_covered')]; r = r[~r.subclass.astype(str).eq('cycle_crossing')]; out = []
     if not len(r): return out
-    known = U(over); g = r.geometry.values; k = shapely.length(shapely.intersection(g, known)) < .6*shapely.length(g); r, g = r[k], g[k]; HT = shapely.STRtree(footprints(src).geometry.values)
+    known = U(over); road = of(src).closed; shapely.prepare(road); g = r.geometry.values; k = shapely.length(shapely.intersection(g, known)) < .6*shapely.length(g); r, g = r[k], g[k]; HT = shapely.STRtree(footprints(src).geometry.values)
     for stairs in (False, True):
         for q in lines_of(shapely.line_merge(U(g[(r['class'] == 'steps').to_numpy() == stairs]))) if len(g) else []:
             if q.length < 2: continue
             P = dense(q, .25 if stairs else 1.); z = climb(cast, P, [0, len(P)], G(P), [True])
             if np.isnan(z).mean() > .5: continue
-            z = pd.Series(z).interpolate(limit_direction='both').to_numpy(); N = sides(P); o, right, left = strip(cast, P, N, z, stairs); ok = right+left > .3; right, left = np.minimum(right, 2.2), np.minimum(left, 2.2); inn = np.zeros(len(P), bool); inn[HT.query(shapely.points(P), predicate='intersects')[0]] = True; ok &= ~(inn & (z-G(P) < .9))
+            z = pd.Series(z).interpolate(limit_direction='both').to_numpy(); N = sides(P); o, right, left = strip(cast, P, N, z, stairs); ok = right+left > .3; right, left = np.minimum(right, 2.2), np.minimum(left, 2.2); inn = np.zeros(len(P), bool); inn[HT.query(shapely.points(P), predicate='intersects')[0]] = True; ok &= ~(inn & (z-G(P) < .9)); ok &= ~(shapely.contains_xy(road, *P.T) & (z-G(P) < 1.8))          # the bridge itself is not drawn: that is the street under it
             for run in np.split(np.arange(len(P)), np.flatnonzero(np.diff(ok.astype(int)))+1):
                 if ok[run[0]] and len(run) > 3: Q = (P+N*o[:, None])[run]; h = cast.at(Q, z[run], .3, .3); out.append((Q, np.where(np.isnan(h), z[run], h), right[run], left[run], stairs))
     return out
@@ -118,10 +128,10 @@ def middle(v, n=7):
 def decks(src, cast=None):
     G = Ground(src); cast = cast or drawn(src); e0, n0 = parse(src); a, over = built(src); L = []
     for p, z, half, stairs in a:
-        side = 0 if isinstance(stairs, (bool, np.bool_)) else stairs; stairs = not side and bool(stairs); q = shapely.LineString(p); P = dense(q, .25 if stairs else 1.); d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]; h = np.interp(np.linspace(0, q.length, len(P)), d, z); c = cast.at(P, h, .3, .4); run = [np.arange(len(P))]
+        side = 0 if isinstance(stairs, (bool, np.bool_)) else stairs; stairs = not side and bool(stairs); q = shapely.LineString(p); P = dense(q, .25 if stairs else 1.); d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]; at = np.linspace(0, q.length, len(P)); h = np.interp(at, d, z); half = np.interp(at, d, np.broadcast_to(half, len(d))); c = cast.at(P, h, .3, .4); run = [np.arange(len(P))]
         if side:                                                      # only where the strip is really drawn above the roadway beside it, not where another deck joins or lies outside it
-            low = cast.at(P-sides(P)*side*1.3, h, .2, .6); ok = (c-low > .07) & ~((h-G(P) > 1.5) & ~np.isnan(cast.at(P+sides(P)*side*3., h, .5, .5))); ok = ~np.isnan(c) & (pd.Series(ok).rolling(5, center=True, min_periods=1).median().to_numpy() > .5); run = [r for r in np.split(run[0], np.flatnonzero(np.diff(ok.astype(int)))+1) if ok[r[0]] and len(r) > 5]
-        L += [(P[r], np.where(np.isnan(c), h, c)[r], np.full(len(r), half), np.full(len(r), half), stairs, bool(side)) for r in run]
+            low = cast.at(P-sides(P)*side*(half+.7)[:, None], h, .2, .6); ok = (c-low > .07) & ~((h-G(P) > 1.5) & ~np.isnan(cast.at(P+sides(P)*side*(half+2.4)[:, None], h, .5, .5))); ok = ~np.isnan(c) & (pd.Series(ok).rolling(5, center=True, min_periods=1).median().to_numpy() > .5); run = [r for r in np.split(run[0], np.flatnonzero(np.diff(ok.astype(int)))+1) if ok[r[0]] and len(r) > 5]
+        L += [(P[r], np.where(np.isnan(c), h, c)[r], half[r], half[r], stairs, bool(side)) for r in run]
     L += carried(src, cast, G, over); own = [o for o in L if not o[4] and not (len(o) > 5 and o[5])]; L = [q for o in L for q in (alone(o, own) if len(o) > 5 and o[5] else [o])]; g, z, kind, up = things(src); g, z = g[up], z[up]; T = shapely.STRtree(g); out = []; box = shapely.box(e0-40, n0-40, e0+SRC+40, n0+SRC+40)
     L = [q for o in L for q in ([(*o[:5], False)] if o[4] or len(o) > 5 and o[5] else over_lanes(o[:5], src))]          # a road's own strip runs beside its lanes
     for P, h, right, left, stairs, cross in L:                        # lamps and signs that stand up there

@@ -104,7 +104,7 @@ class Places:
         """Small groups that stop to talk before shops, on squares and at schools."""
         for w in s.w.ways:
             c = s.w.busy[w.row]
-            if w.kind not in (SIDEWALK, SQUARE, PATH, SEAWALL) or w.road or w.up or c < 2.5: continue
+            if w.kind not in (SIDEWALK, SQUARE, PATH, SEAWALL) or w.verge or w.up or c < 2.5: continue
             for p, v, t in s.beside(w, max(1100/c, 28), 2.2):
                 n = int(s.rng.choice([2, 2, 2, 3, 3, 4])); s.ring(p+v*(.1+.12*n), n, .34+.09*n, ['talk', 'listen', 'talk', 'listen'], EVENING if w.kind == SQUARE else WALK, clear=.35)
             for p, v, t in s.beside(w, max(1500/c, 40), 1.6):         # one who looks at a phone, out of the way
@@ -115,7 +115,7 @@ class Places:
         if not len(sea): return
         T = shapely.STRtree(sea); rail = s.w.F.thing[np.isin(s.w.F.kind, ('fence', 'handrail'))]; RT = shapely.STRtree(rail)
         for w in s.w.ways:
-            if w.kind == CROSSING or w.road or w.up or w.L < 12: continue
+            if w.kind == CROSSING or w.verge or w.up or w.L < 12: continue
             m = w.g.interpolate(.5, normalized=True); i = T.query_nearest(m, max_distance=14, all_matches=False)
             if not len(i) or w.kind not in (SEAWALL, PATH, SQUARE): continue
             for p, v, t in s.beside(w, 75, 1.4):
