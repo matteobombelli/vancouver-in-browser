@@ -21,8 +21,13 @@ patch('tonemapping_pars_fragment', /vec3 CustomToneMapping\( vec3 color \) \{ re
   return saturate( grey + ( color - grey ) * ( VIVID / ( 1. - MIX ) ) );
 }`)
 /** What hangs in the air besides the usual haze; layers/sky.ts fills it, every material with fog has it. Plain objects: three.js would give each material a copy of a vector, but hands these on as they are.
- *  low: x = haze and rain, y = sea fog (both: share of light lost a metre), z = the fog's top (m), under which it is thickest, w = 0 the haze of fair weather alone .. 1 weather alone.   up: x = base of the clouds (m), y = light lost a metre inside them, z = their top, w = how ragged (m) */
-export const air = { low: { x: 0, y: 0, z: 60, w: 0 }, up: { x: 2000, y: 0, z: 2300, w: 0 } }
+ *  low: x = haze and rain, y = sea fog (both: share of light lost a metre), z = the fog's top (m), under which it is thickest, w = 0 the haze of fair weather alone .. 1 weather alone.   up: x = base of the clouds (m), y = light lost a metre inside them, z = their top, w = how ragged (m)
+ *  And the haze of fair weather, which lies low and shines like the sky behind it. fair: x = share of light lost a metre at the sea, y = 1 / metres up in which it thins to a third, z = how much brighter it is towards the sun.
+ *  sun: x, z = the level way to the true sun, length 1, y = sine and w = cosine of its height.   glow: what the horizon gets under the sun, top: how the zenith differs from the horizon (both display colours, on top of the fog's own) */
+export const air = {
+  low: { x: 0, y: 0, z: 60, w: 0 }, up: { x: 2000, y: 0, z: 2300, w: 0 },
+  fair: { x: 0, y: .005, z: 0, w: 0 }, sun: { x: 1, y: 0, z: 0, w: 1 }, glow: { x: 0, y: 0, z: 0 }, top: { x: 0, y: 0, z: 0 },
+}
 /** Unevenness of fog and clouds: red = the fog's top, repeats every 5280 m, green = the clouds' base, every 7200 m; airLumps() fills it before the first bad weather. A picture, because
  *  worked out in the shader (seven times four random numbers a pixel) it took 45 % of the time an ordinary material needs to build. Not a "texture" to three.js, or each material would get a copy. */
 const LUMPS = 512, lumps = Object.assign(new DataTexture(new Uint8Array(2 * LUMPS * LUMPS).fill(128), LUMPS, LUMPS, RGFormat), { wrapS: RepeatWrapping, wrapT: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter, isTexture: false }); lumps.needsUpdate = true
@@ -39,7 +44,7 @@ export function airLumps() {
   const d = lumps.image.data as Uint8Array; for (let i = 0; i < d.length; i++) d[i] = sum[i] * 255 + .5; lumps.needsUpdate = true
 }
 /** What a shader with AIR in it needs. */
-export const airUniforms = { uAir: { value: air.low }, uAirUp: { value: air.up }, uAirPic: { value: lumps as Texture } }
+export const airUniforms = { uAir: { value: air.low }, uAirUp: { value: air.up }, uAirPic: { value: lumps as Texture }, uAirFair: { value: air.fair }, uAirSun: { value: air.sun }, uAirGlow: { value: air.glow }, uAirTop: { value: air.top } }
 for (const uniforms of [UniformsLib.fog, ...Object.values(ShaderLib).map(l => l.uniforms)] as Record<string, unknown>[]) if (uniforms.fogColor) Object.assign(uniforms, airUniforms)
 /** GLSL: how much stands between the eye and a point `far` metres away (its offset in the world), as the exponent of what is lost. */
 export const AIR = /* glsl */`
@@ -53,17 +58,26 @@ float airLoss(vec3 far) {
   airTint = over.x + min(up, 0.) < 40. ? 1. + .16 * lump * clamp(over.x / 60., 0., 1.) * sign(uAir.y) : 1.; // the lumps seen from above
   return (uAir.x + fog + uAirUp.y * (rise.z - rise.w)) * len;
 }`
-// Whoever reads vFogDepth gets the distance at which fair weather's haze would take as much. In fair weather that is the distance itself.
+/** GLSL: the horizon's glow under the sun, for a level direction that has the cosine c with the level way to the sun. The sky (layers-lib/sky/dome.ts) and the haze before it have the same. */
+export const GLOW = /* glsl */`
+float airGlow(float c) { float t = .5 + .5 * c; t *= t; return .25 * t + .75 * t * t * t; }`
+// Whoever reads vFogDepth gets the distance at which the haze of the far distance alone (it grows with the square of the way, whatever the height) would take as much.
 patch('fog_pars_vertex', /varying float vFogDepth;/, 'varying float vFogDepth; varying vec3 vFogRay;'); patch('fog_vertex', /vFogDepth = - mvPosition\.z;/, 'vFogDepth = - mvPosition.z; vFogRay = mvPosition.xyz;')
-patch('fog_pars_fragment', /uniform float fogDensity;/, `uniform float fogDensity; varying vec3 vFogRay;
-${AIR}
-		float airLost() { float fair = fogDensity * vFogDepth; fair *= fair; if ( uAir.w > 0. ) fair = fair * ( 1. - uAir.w ) + airLoss( ( vec4( vFogRay, 0. ) * viewMatrix ).xyz ); return fair; }
+patch('fog_pars_fragment', /uniform float fogDensity;/, `uniform float fogDensity; varying vec3 vFogRay; uniform vec4 uAirFair, uAirSun; uniform vec3 uAirGlow, uAirTop;
+${AIR}${GLOW}
+		float airLost() {
+			vec3 ray = ( vec4( vFogRay, 0. ) * viewMatrix ).xyz; float fair = fogDensity * vFogDepth, up = ray.y * uAirFair.y;
+			fair = fair * fair + uAirFair.x * length( ray ) * exp( - cameraPosition.y * uAirFair.y ) * ( abs( up ) < .02 ? 1. - .5 * up : ( 1. - exp( - up ) ) / up );
+			if ( uAir.w > 0. ) fair = fair * ( 1. - uAir.w ) + airLoss( ray ); return fair; }
+		vec3 airColour() { // as the sky is there where one looks
+			vec3 d = normalize( ( vec4( vFogRay, 0. ) * viewMatrix ).xyz ); float c = dot( d.xz, uAirSun.xz ), s = max( c * uAirSun.w + d.y * uAirSun.y, 0. ), up = clamp( d.y, 0., .4 ); s *= s;
+			return fogColor + uAirGlow * airGlow( c * inversesqrt( dot( d.xz, d.xz ) + 1e-6 ) ) * exp( - 7. * up ) + uAirTop * up * ( 1.2 + 3. * up ) + uAirFair.z * s * s * s * vec3( 1., .88, .66 ); }
 		float airDepth() { return sqrt( airLost() ) / fogDensity; }
 		#define vFogDepth airDepth()`)
 // Haze takes blue first and red last, so far hills turn blue before they turn into the horizon; fog and rain take all alike.
 patch('fog_fragment', /float fogFactor = 1\.0 - exp\( - fogDensity \* fogDensity \* vFogDepth \* vFogDepth \);/, '')
 patch('fog_fragment', /gl_FragColor\.rgb = mix\( gl_FragColor\.rgb, fogColor, fogFactor \);/, `#ifdef FOG_EXP2
-		vec3 airLeft = exp( - airLost() * mix( vec3( .6, 1., 1.75 ), vec3( 1. ), uAir.w ) ); gl_FragColor.rgb = mix( fogColor * airTint, gl_FragColor.rgb, airLeft );
+		vec3 airLeft = exp( - airLost() * mix( vec3( .6, 1., 1.75 ), vec3( 1. ), uAir.w ) ); gl_FragColor.rgb = mix( airColour() * airTint, gl_FragColor.rgb, airLeft );
 	#else
 		gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
 	#endif`)

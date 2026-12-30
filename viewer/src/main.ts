@@ -8,7 +8,7 @@ import { build, buildAll, warmer } from './core/warm'
 import { gate } from './core/gate'
 import { ahead } from './core/mark'
 import { cover } from './core/cover'
-import { pacer } from './core/quality'
+import { pacer, quality } from './core/quality'
 import { bare, seen } from './core/tileset'
 import { painter } from './layers-lib/sky/paint'
 import { shader } from './core/shade'
@@ -43,17 +43,17 @@ chosen.forEach(([path, load], i) => {
 })
 const size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix() }; addEventListener('resize', size); size()
 let last = performance.now(); const frames: number[] = []
-const frame = (now = performance.now()) => { const dt = Math.min((now - last) / 1000, .1); frames.push(now - last); if (warming === 'done' && !navigator.webdriver) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); weather.update(dt); for (const l of layers) l.update?.(dt, camera); built.up ||= front.lifted; if (scene.environment) skyUp()
+const frame = (now = performance.now()) => { const dt = Math.max(0, Math.min((now - last) / 1000, .1)); frames.push(now - last); if (warming === 'done' && !navigator.webdriver) keepPace(now - last); if (frames.length > 600) frames.shift(); last = now; camera.updateMatrixWorld(); day.tick(dt); weather.update(dt); for (const l of layers) l.update?.(dt, camera); built.up ||= front.lifted; if (scene.environment) skyUp()
   if (warming === 'on' && !warm(late ? +loaded() : 30) && loaded()) { warming = 'done'; late = true } if (built.shadows) { built.shadows = 0; day.shadows++ }
   if (!front.lifted) { // behind the cover nothing is drawn until all is ready; then a few pictures, so that shadows and mirrors are there and the first draw of each thing is over
     if (warming !== 'done' && front.since() < 120) { renderer.info.render.frame++; return } // core/tileset.ts goes by that number
     if (++shown > 8) front.lift()
   }
-  shade(); paint() }
+  shade(); paint(now) }
 // what a layer brings later (shops load when you come near) stays hidden until its shaders are built, or the flight would stutter
 scene.addEventListener('childadded', ({ child }) => { if (!late) return; child.visible = false; build(ctx, child).then(() => { child.visible = true; warming = 'on' }) })
 const front = cover(built, { layers: () => 1 - starting / (chosen.length || 1), rest: () => warming === 'done' })
 const line = ahead(renderer.getContext() as WebGL2RenderingContext), /** a frame, unless the graphics card is still busy with the last ones: then false */ turn = (now?: number) => { if (front.lifted && line.full()) return false; frame(now); line.sent(); return true }
 renderer.setAnimationLoop(turn)
 /** For testers: window.van */
-Object.assign(window, { van: { ctx, built, day, weather, layers, frames, frame, turn, /** The whole view is there, if only coarsely. */ usable, front, idle: () => front.lifted && warming === 'done' && loaded(), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })
+Object.assign(window, { van: { ctx, built, day, weather, quality, layers, frames, frame, turn, /** The whole view is there, if only coarsely. */ usable, front, idle: () => front.lifted && warming === 'done' && loaded(), info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries }) } })

@@ -34,6 +34,9 @@ const CSS = `
 .hud .help{position:absolute;left:50%;top:calc(max(16px,env(safe-area-inset-top)) + 56px);transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;padding:12px 20px;text-align:center;transition:opacity .6s,visibility .6s}
 .hud .help span{display:inline-block;margin:2px 10px}
 .hud .help.off{opacity:0;visibility:hidden}
+.hud .help button{margin:6px 0 0;padding:6px 12px;border-radius:8px;background:rgba(48,62,76,.85)}
+.hud .help button:hover{background:rgba(72,90,108,.95)}
+.hud .help button b{font-weight:600}
 .hud .credits{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(480px,calc(100% - 32px));max-height:calc(100% - 144px);overflow:auto;box-sizing:border-box;padding:20px 24px;pointer-events:auto;background:rgba(12,18,24,.93);z-index:1}
 .hud .credits h2{margin:0 0 12px;font-size:14px}
 .hud .credits p{margin:0 0 12px}
@@ -63,7 +66,7 @@ export function build(ui: HTMLElement, touch: boolean) {
   root.className = 'hud'
   const hints = touch
     ? ['Drag to look', 'Two fingers to move', 'Pinch to zoom']
-    : ['Drag to look', 'WASD to move', 'F walk or fly', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'R weather', 'M sound', 'H hide', '? help']
+    : ['Drag to look', 'WASD to move', 'F walk or fly', 'E / Q up and down', 'Shift faster', 'Scroll to zoom', 'G go to', 'T play time', ', . step time', 'R weather', 'M sound', 'B motion blur', 'H hide', '? help']
   root.innerHTML = `
 <button type="button" class="pill go" aria-expanded="false" aria-controls="hud-list">Go to</button>
 <button type="button" class="pill foot" aria-pressed="false">Walk</button>
@@ -73,12 +76,12 @@ export function build(ui: HTMLElement, touch: boolean) {
 <input type="range" min="0" max="1435" step="5" aria-label="Time of day">
 </div>
 <nav class="pill list" id="hud-list" aria-label="Go to" hidden></nav>
-<div class="pill help">${hints.map(h => `<span>${h}</span>`).join('')}</div>
+<div class="pill help">${hints.map(h => `<span>${h}</span>`).join('')}<br><button type="button" class="blur" role="switch" aria-checked="true">Motion blur: <b>on</b></button></div>
 <div class="pill where"><div class="street">Vancouver</div><div class="area" hidden></div><div class="height"></div></div>
 <div class="pill credits" role="dialog" aria-label="Credits" hidden><h2>Credits</h2>${CREDITS}<button type="button" class="pill close">Close</button></div>
 <button type="button" class="credits-link" aria-expanded="false">Credits</button>`
   ui.append(root)
   const q = <T extends Element = HTMLElement>(s: string) => root.querySelector(s) as unknown as T
-  return { root, go: q<HTMLButtonElement>('.go'), foot: q<HTMLButtonElement>('.foot'), list: q('.list'), help: q('.help'), where: q('.where'), street: q('.street'), area: q('.area'),
+  return { root, go: q<HTMLButtonElement>('.go'), foot: q<HTMLButtonElement>('.foot'), list: q('.list'), help: q('.help'), blur: q<HTMLButtonElement>('.blur'), where: q('.where'), street: q('.street'), area: q('.area'),
     height: q('.height'), credits: q('.credits'), close: q<HTMLButtonElement>('.close'), link: q<HTMLButtonElement>('.credits-link') }
 }

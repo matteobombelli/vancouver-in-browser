@@ -1,5 +1,6 @@
 import type { LayerFactory } from '../core/types'
 import { toWorld } from '../core/types'
+import { blur, fancy } from '../core/quality'
 import { walker } from '../core/solid'
 import { GROUPS } from '../layers-lib/hud/destinations'
 import { build } from '../layers-lib/hud/dom'
@@ -31,6 +32,12 @@ const make: LayerFactory = ctx => {
     if (on) { showList(false); sky.close(); help(0); el.close.focus() }
   }
   const help = (seconds: number) => { helpLeft = seconds; el.help.classList.toggle('off', !seconds) }
+
+  // motion blur: a switch in the help panel, which stays while one is at it, and the key B
+  const blurred = () => { el.blur.setAttribute('aria-checked', String(blur.on)); el.blur.querySelector('b')!.textContent = blur.on ? 'on' : 'off' }
+  el.blur.hidden = !fancy; blurred(); el.blur.addEventListener('click', e => { blur.choose(!blur.on); blurred(); help(8); if (e.detail) canvas.focus() })
+  const hold = () => { if (helpLeft) helpLeft = 1e9 }, letGo = () => { if (helpLeft) helpLeft = 4 }
+  for (const [e, f] of [['pointerenter', hold], ['focus', hold], ['pointerleave', letGo], ['blur', letGo]] as const) el.blur.addEventListener(e, f)
 
   for (const [title, items] of GROUPS) {
     const h = document.createElement('h2'), ul = document.createElement('ul')
@@ -67,6 +74,7 @@ const make: LayerFactory = ctx => {
     if (e.code === 'KeyG') { el.root.classList.remove('bare'); showList(!!el.list.hidden); if (el.list.hidden) canvas.focus() }
     else if (e.code === 'KeyH') { el.root.classList.toggle('bare'); showList(false); sky.close() }
     else if (e.key === '?') { el.root.classList.remove('bare'); help(helpLeft ? 0 : 8) }
+    else if (e.code === 'KeyB' && fancy) { blur.choose(!blur.on); blurred(); el.root.classList.remove('bare'); help(3) } // the panel says what it is now
     else if (e.key === 'Escape') {
       if (!el.list.hidden) { showList(false); el.go.focus() }
       if (!el.credits.hidden) { showCredits(false); el.link.focus() }

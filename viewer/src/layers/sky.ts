@@ -8,6 +8,7 @@ import { CITY, cloudMap, skyDome } from '../layers-lib/sky/dome'
 import { cityMirror } from '../layers-lib/sky/city'
 import { openSky } from '../layers-lib/sky/open'
 import { aim, bright, cloudOver, linear, look, lookAt, moonAt, sunAt } from '../layers-lib/sky/light'
+import { fancy } from '../core/quality'
 // the sun's two shadow maps: texels, metres across near the ground, how often that is drawn again (share of its width), softness in metres
 const SHADOWS = [{ map: 2560, wide: 145, most: 2600, near: .06, soft: .05 }, { map: 3072, wide: 1500, most: 7000, near: .08, soft: .7 }]
 const SKYLIGHT = .5 // share of the sky's picture that lights things; light.ts's hemisphere adds what is thrown back by the ground
@@ -16,6 +17,8 @@ const GROUND = new Vector3(0x75 / 255, 0x73 / 255, 0x6f / 255), MOON = 0x9cacd0
 const smooth = MathUtils.smoothstep, mix = MathUtils.lerp
 /** Bad weather. Where the clouds begin (m; fair: above every mountain here); how thick they are; how high sea fog reaches; light of the town on low cloud and in fog. `veil` below: what the fog over us takes of the sun, 1.7 times what it takes along the ground, and as if we stood 15 m lower, for one mostly looks down into it; with less, shadows on the road were too sharp. */
 const BASE: Record<Kind, number> = { clear: 2600, fair: 2600, overcast: 1150, drizzle: 500, rain: 700, downpour: 600, fog: 2600, snow: 400 }, DEEP = 380, FOG = 62, TOWN = new Vector3(.142, .122, .108)
+/** Haze of fair weather: share of light it takes a metre at the sea, at noon and with the sun at the horizon; metres up in which it thins to a third, the same two; how much brighter it is towards the sun. */
+const HAZE = { day: 1.05e-4, low: 2.2e-4, up: 290, down: 135, shine: .13 }
 
 const make: LayerFactory = ctx => {
   const { scene, renderer, sun } = ctx
@@ -85,7 +88,7 @@ const make: LayerFactory = ctx => {
     u.glowAmount.value = look.glowAmount; u.dark.value = dark; u.city.value = night
     u.halo.value.set(1, .9, .7).lerp(look.glow, smooth(-el, -20, -4)).multiplyScalar(look.halo)
     const c = look.sun.getRGB({ r: 0, g: 0, b: 0 }, SRGBColorSpace)
-    u.disc.value.set(c.r, c.g, c.b).lerp(u.cloud.value.set(1, 1, .96), smooth(el, 0, 25) * .8 + .1)
+    u.disc.value.set(c.r, c.g, c.b).lerp(u.cloud.value.set(1, 1, .96), smooth(el, 0, fancy ? 12 : 25) * .8 + .1)
     // clouds: the horizon's colour, lit by the sun or, at night, barely by the city
     u.cloud.value.copy(look.horizon).lerp(look.glow, look.glowAmount * .7).lerp(u.disc.value, .45 * smooth(el, -4, 10))
     // the ground as mirrors see it, and what hides the sky throws back: both live off the sun
@@ -98,17 +101,28 @@ const make: LayerFactory = ctx => {
     if (el < -1) sun.set(.001, -1, 0).normalize()
     now.set([...look.zenith.toArray(), ...look.horizon.toArray(), ...u.glow.value.toArray().map((x: number) => x * look.glowAmount), night * .1, Math.atan2(u.sun.value.x, u.sun.value.z) * look.glowAmount * .1, sky.over * .3, sky.veil * .3 + sky.heaps * .1])
   }
-  /** The horizon where the camera looks: fog must end in the colour of the sky behind it. */
-  const ahead = new Vector3(), tilt = new Vector3()
-  function haze(camera: Camera) {
-    camera.getWorldDirection(ahead); tilt.set(0, 1, 0).applyQuaternion(camera.quaternion)
-    ahead.addScaledVector(tilt, -ahead.y).setY(0).normalize()
-    const s = u.sun.value as Vector3, t = .5 + .5 * (ahead.x * s.x + ahead.z * s.z) / (Math.hypot(s.x, s.z) || 1)
-    const w = look.glowAmount * (.25 * t * t + .75 * t ** 6), h = look.horizon, g = look.glow, city = day.u.uDayNight.value
+  /** The haze has the colour of the sky behind it, or hills would stand out from it: `fog.color` that of the horizon away from the sun, `air` what is added towards the sun and further up (core/day.ts).
+   *  The haze of fair weather lies low. In the morning and the evening it is thicker and lower: it fills the valley and the harbour. */
+  const ahead = new Vector3(), tilt = new Vector3(), away = new Vector3(), under = new Vector3()
+  function horizon(w: number, out: Vector3) { // w = share of the sun's glow
+    const h = look.horizon, g = look.glow, city = day.u.uDayNight.value
     let x = h.x + (g.x - h.x) * w + CITY.x * city, y = h.y + (g.y - h.y) * w + CITY.y * city, z = h.z + (g.z - h.z) * w + CITY.z * city
     if (sky.over) { x += (TOWN.x - CITY.x) * city * sky.over; y += (TOWN.y - CITY.y) * city * sky.over; z += (TOWN.z - CITY.z) * city * sky.over }
     if (sky.mist) { const m = .3 * x + .6 * y + .1 * z, k = sky.mist * .8, l = m * (1.07 - .13 * sky.inside), t = sky.mist * city * (.5 + .5 * sky.inside); x += (l * 1.0 - x) * k + .1 * t; y += (l * 1.005 - y) * k + .085 * t; z += (l * 1.02 - z) * k + .07 * t } // white from above, greyer inside; at night full of the town's light
-    fog.color.setRGB(x, y, z, SRGBColorSpace); u.haze.value.set(x, y, z)
+    return out.set(x, y, z)
+  }
+  function haze(camera: Camera) {
+    const s = u.sun.value as Vector3, flat = Math.hypot(s.x, s.z) || 1
+    if (fancy) {
+      horizon(0, away); horizon(look.glowAmount, under); const { fair, sun: to, glow, top } = air, z = look.zenith, h = look.horizon, el = Math.asin(s.y) * MathUtils.RAD2DEG, low = 1 - smooth(Math.abs(el - 1), 4, 22), dark = smooth(-el, 2, 9), am = day.hour < 13 ? 1 : .7
+      glow.x = under.x - away.x; glow.y = under.y - away.y; glow.z = under.z - away.z; const t = 1 - sky.mist; top.x = (z.x - h.x) * t; top.y = (z.y - h.y) * t; top.z = (z.z - h.z) * t
+      to.x = s.x / flat; to.z = s.z / flat; to.y = s.y; to.w = flat
+      fair.x = mix(HAZE.day, HAZE.low, low * am) * (1 - .45 * dark) * Math.min(45e3 / Math.max(weather.now.sight, 1), 1); fair.y = 1 / mix(HAZE.up, HAZE.down, low * am); fair.z = HAZE.shine * smooth(el, -3, 5) * (1 - look.lost)
+    } else { // as it was: one colour for all of the picture, that of the middle
+      camera.getWorldDirection(ahead); tilt.set(0, 1, 0).applyQuaternion(camera.quaternion); ahead.addScaledVector(tilt, -ahead.y).setY(0).normalize()
+      const t = .5 + .5 * (ahead.x * s.x + ahead.z * s.z) / flat; horizon(look.glowAmount * (.25 * t * t + .75 * t ** 6), away)
+    }
+    fog.color.setRGB(away.x, away.y, away.z, SRGBColorSpace); u.haze.value.copy(away)
     background.copy(fog.color)
   }
   follow(0, ctx.camera.position.y); relight(); haze(ctx.camera); rebake(); baked.set(now)

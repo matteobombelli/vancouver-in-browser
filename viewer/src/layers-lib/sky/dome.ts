@@ -1,6 +1,7 @@
 // The sky itself. Its colours are display values (not tone mapped), because three mixes fog after tone mapping
 // and the two must meet at the horizon. With env = 1 it gives linear light for reflections instead.
-import { AIR, airUniforms } from '../../core/day'
+import { AIR, GLOW, airUniforms } from '../../core/day'
+import { fancy } from '../../core/quality'
 import { BoxGeometry, DoubleSide, LinearMipmapLinearFilter, Mesh, OrthographicCamera, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three'
 /** Warm light of the city on the night sky, at the horizon. */
 export const CITY = new Vector3(.13, .085, .05)
@@ -32,7 +33,7 @@ void main() { // six noises of six octaves each, the later ones bent by the firs
 export function skyDome(clouds: Texture, mirrored = false) {
   const v = () => ({ value: new Vector3() }), f = (value = 0) => ({ value })
   const material = new ShaderMaterial({
-    side: DoubleSide, depthWrite: false, defines: mirrored ? { MIRRORED: 1 } : {},
+    side: DoubleSide, depthWrite: false, defines: mirrored ? { MIRRORED: 1, GLARE: '1.' } : { GLARE: fancy ? '.6' : '1.' }, // the last pass adds the glare of the sun that one sees (finish.ts)
     uniforms: {
       sun: v(), moon: v(), zenith: v(), horizon: v(), glow: v(), halo: v(), disc: v(), cloud: v(), ground: v(),
       shadow: v(), glowAmount: f(), dark: f(), city: f(), env: f(), bright: f(1), px: f(.001), heaps: f(.55), drift: { value: new Vector2() }, clouds: { value: clouds },
@@ -46,7 +47,7 @@ export function skyDome(clouds: Texture, mirrored = false) {
       gl_Position.z = gl_Position.w;
 #endif
     }`,
-    fragmentShader: `${AIR} uniform vec3 haze; uniform float over, thick; uniform vec2 roll;
+    fragmentShader: `${AIR}${GLOW} uniform vec3 haze, uAirGlow; uniform float over, thick; uniform vec2 roll;
       uniform vec3 sun, moon, zenith, horizon, glow, halo, disc, cloud, shadow, ground; uniform float glowAmount, dark, city, env, bright, px, heaps; uniform vec2 drift; uniform sampler2D clouds; varying vec3 d;
 #ifndef MIRRORED
       float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
@@ -67,10 +68,10 @@ export function skyDome(clouds: Texture, mirrored = false) {
 #endif
       void main() {
         vec3 v = normalize(d); float up = max(v.y, 0.), s = max(dot(v, sun), 0.);
-        float t = .5 + .5 * dot(normalize(v.xz + 1e-5), normalize(sun.xz));
+        float t = airGlow(dot(normalize(v.xz + 1e-5), normalize(sun.xz)));
         vec3 c = mix(horizon, zenith, pow(smoothstep(0., .75, up), .65));
-        c = mix(c, glow, glowAmount * (.25 * t * t + .75 * pow(t, 6.)) * exp(-up * 7.));
-        c += halo * (.10 * pow(s, 6.) + .25 * pow(s, 80.)) * smoothstep(0., .2, up);
+        c = mix(c, glow, glowAmount * t * exp(-up * 7.));
+        c += halo * (.10 * pow(s, 6.) + .25 * pow(s, 80.)) * smoothstep(0., .2, up) * GLARE;
         c += vec3(${CITY.x}, ${CITY.y}, ${CITY.z}) * city * exp(-up * 11.);
         float r = length(v - moon), moonUp = dark * step(0., v.y), cover = 0.;
         if (v.y > .004) {
@@ -95,7 +96,7 @@ export function skyDome(clouds: Texture, mirrored = false) {
           c = mix(c, lid, over); cover = max(cover, over);
         }
         if (uAir.w > 0.) { // haze and fog up to the clouds, or through them
-          float to = max(uAirUp.y > 0. ? max(uAirUp.x - 2.5 * uAirUp.w, cameraPosition.y + 60.) : 1500., 400.) / max(up, .004); float lose = exp(-airLoss(v * min(to, 60000.)) * uAir.w); c = mix(haze * airTint, c, lose); cover = max(cover, 1. - lose); moonUp *= lose;
+          float to = max(uAirUp.y > 0. ? max(uAirUp.x - 2.5 * uAirUp.w, cameraPosition.y + 60.) : 1500., 400.) / max(up, .004); float lose = exp(-airLoss(v * min(to, 60000.)) * uAir.w); c = mix((haze + uAirGlow * t) * airTint, c, lose); cover = max(cover, 1. - lose); moonUp *= lose;
         }
 #ifdef MIRRORED
         if (env > .5) {
