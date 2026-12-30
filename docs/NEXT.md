@@ -1,6 +1,6 @@
 # What is left
 
-Written 25 December 2026. `PLAN.md` says what the city is, `docs/LIFE.md` how everything that moves fits together, `docs/notes/` holds each part's own detailed notes, `docs/notes/from_zero.md` how the whole region was built from nothing on the Windows PC.
+Written 25 December 2026. [PLAN.md](PLAN.md) says what the city is, [LIFE.md](LIFE.md) how everything that moves fits together, `docs/notes/` holds each part's own detailed notes, `docs/notes/from_zero.md` how the whole region was built from nothing on the Windows PC.
 
 **All 266 tiles are built with one version of the code, and everything that moves runs in all of them.** The steps of the list of 24 December are done. What follows are known faults and wishes, none of which keeps the city from being used.
 
@@ -22,7 +22,7 @@ Written 25 December 2026. `PLAN.md` says what the city is, `docs/LIFE.md` how ev
 | Weather, day and night | In; looked at in 28 places from Horseshoe Bay to New Westminster |
 | Sounds | In, all made in code. **Nobody has listened to them yet**, they were only measured |
 
-## Only Matteo can do
+## Open decisions
 - **Listen to the sounds** (M).
 - **Decide on Surrey and White Rock:** 192 more tiles, about 37 GB of laser scan to download. Not started. What to settle before is under "Next" in `PLAN.md`.
 - **The Mac:** speed and pictures there with the new tiles (`viewer/tools/views.mjs`, `bench.mjs`), and one look at the people (their bone shader is new).

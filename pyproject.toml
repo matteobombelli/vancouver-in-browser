@@ -1,6 +1,7 @@
 [project]
 name = "vancouver-pipeline"
 version = "0.1.0"
+description = "Builds a true-scale 3D Vancouver from LiDAR scans and open data"
 requires-python = ">=3.13"
 dependencies = [
     "duckdb>=2.0.1",

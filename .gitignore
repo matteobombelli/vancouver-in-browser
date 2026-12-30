@@ -7,3 +7,4 @@ __pycache__/
 .DS_Store
 viewer/public/tiles/
 tools/bin/
+roofer.log.json
