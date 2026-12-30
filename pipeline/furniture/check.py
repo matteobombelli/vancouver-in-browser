@@ -4,7 +4,7 @@ houses have their lamps and hydrants: 85 % of their length lies within 50 m of a
 Prints counts per kind, recorded against filled in."""
 import sys, numpy as np, shapely
 from scipy.spatial import cKDTree
-from pipeline.furniture import extras
+from pipeline.furniture import decks, extras
 from pipeline.furniture.pack import Tile, footprints, signalled
 from pipeline.furniture.read import records, KINDS
 
@@ -19,10 +19,11 @@ def check(src):
     F = np.array([foot(i) for i in solid], object)
     surface = t.on(xy)
     # well above the drawn surface = on a bridge or plaza deck, whose height the drawn ground does not know
-    deck = (y-surface > 2)[solid]; off = np.abs(y-surface)[solid]
+    # lamps on road bridges stand at the kerb or on the parapet by rule: bridges/dressed.py measures those
+    high = decks.aboard(t, xy, y)[solid]; light = high & np.isin(kind[solid], ['lamp', 'post']); deck = (y-surface > 2)[solid] | high; off = np.abs(y-surface)[solid]
     on = lambda area, m: int(sum(area.intersection(g).area > .002 for g in F[m & shapely.intersects(area, F)])) if not area.is_empty else 0
     for a in (t.closed, t.lanes, t.bays, t.deck): shapely.prepare(a)
-    own = kind[solid] == 'bus_stop'; road, lane, bridge = on(t.closed, ~deck), on(t.lanes, ~deck & ~own)+on(t.bays, ~deck & own), on(t.deck, deck)
+    own = kind[solid] == 'bus_stop'; road, lane, bridge = on(t.closed, ~deck), on(t.lanes, ~deck & ~own)+on(t.bays, ~deck & own), on(t.deck, deck & ~light)
     fp = shapely.STRtree(footprints(t)); inside = len(set(fp.query(F[~deck], predicate='intersects')[0]))
     floating = int((off[~deck] > .05).sum())
     tree = shapely.STRtree(F); a, b = tree.query(F, predicate='intersects'); a, b = a[a < b], b[a < b]

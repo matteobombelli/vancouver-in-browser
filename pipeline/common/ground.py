@@ -1,5 +1,5 @@
 """The ground of a source tile.
-bare(src)      f(x, y): what the laser scan says, smoothed over 1 m; streets at the wrong level put right (cuts.py). For steps that come before level.py.
+bare(src)      f(x, y): what the laser scan says, smoothed over 1 m; drawn on under bridges (beneath.py), streets at the wrong level put right (cuts.py). For steps that come before level.py.
 height(src)    f(x, y): the ground as drawn, up to 64 m outside the tile (there without walls)
 Ground(src)    the same for points (n, 2), and under the sidewalk slab the level it is lifted from: things on the sidewalk stand at Ground + 0.15
 drape(G, geom) polygons laid on it, cut along its triangles
@@ -22,13 +22,29 @@ def raw(src):
     if hole.all(): g[:] = 0.
     else: g = g[tuple(distance_transform_edt(hole, return_distances=False, return_indices=True))]
     g = np.where(hole, gaussian_filter(g, 4), g).astype('f4'); f.parent.mkdir(exist_ok=True); t = f.with_suffix(f'.{os.getpid()}.npy'); np.save(t, g); os.replace(t, f); return g
+def heads(src, was, g, top, L, w):
+    """Where the map ends a bridge on earth as high as its deck: the deck's height there, for the cells of its width from 2.5 m before that end to 16 m behind it, elsewhere NaN. bridges/decks.py sets the deck down on the ground there."""
+    e0, n0 = parse(src); out = np.full(g.shape, np.nan); C = [shapely.get_coordinates(l)-[e0-PAD, n0-PAD] for l in L]; p = np.array([c[k] for c in C for k in (0, -1)]).reshape(-1, 2)
+    for m, (x, y) in enumerate(p):
+        i, j = int(round(y)), int(round(x))
+        if not (20 <= min(i, j) and max(i, j) < len(g)-20) or (was-g)[i-1:i+2, j-1:j+2].max() < 1.5 or (np.hypot(*(p-[x, y]).T) < .5).sum() > 1: continue          # it goes on there as another bridge
+        t = top[i-4:i+5, j-4:j+5]; c = C[m//2][::1-m % 2*2]; u = np.array(shapely.LineString(c).interpolate(5.).coords[0])-[x, y]; u /= max(np.hypot(*u), 1e-9); Y, X = np.mgrid[i-19:i+20, j-19:j+20]; a, b = (X-x)*u[0]+(Y-y)*u[1], np.abs((Y-y)*u[0]-(X-x)*u[1])
+        if np.isfinite(t).any() and was[i, j] > np.nanmedian(t)-1.5: out[i-19:i+20, j-19:j+20][(a < 2.5) & (a > -16) & (b < w[m//2]+1)] = np.nanmedian(t)
+    return out
 @lru_cache(4)
-def fixed(src): return cut(src, raw(src), PAD)
+def fixed(src):
+    """Under a bridge the scan has no ground. A road that climbs to one (cuts.climbs) stands on earth as far as the bridge's mapped end, but not on a street that runs through below. Where the earth that carried it is gone and no bridge of the map lies above, the scan's deck is one of lids()."""
+    from .beneath import LOW, floor, lines, overhead, passage
+    g, low = raw(src), floor(src); (on, top), was = overhead(src), g; g, deck = cut(src, np.where(np.isfinite(low), low, g), PAD); k = passage(src); bare = on & (was > top-1.5) & (g < top-LOW)
+    if not (k.any() or bare.any()): return g, deck
+    e0, n0 = parse(src); k = k & (g > low+LOW); i, j = np.nonzero(k); hand = shapely.contains_xy(shapely.union_all([a for a, *_ in places(src, PAD)]), j-PAD+e0, i-PAD+n0); k[i[hand], j[hand]] = False
+    L, w = lines((e0-PAD, n0-PAD, e0+SRC+PAD, n0+SRC+PAD))[:2]; h = heads(src, was, g, top, L, w); earth = (was > np.where(on, top, h)-1.5) & np.isfinite(h) & (was-g > 1) & ~passage(src) & ~deck; g = np.where(earth, was, g); bare &= ~earth; up = shapely.union_all(shapely.buffer(L, w)); shapely.prepare(up); i, j = np.nonzero(bare); bare[i, j] = ~shapely.contains_xy(up, j-PAD+e0, i-PAD+n0); return np.where(k, low, g), deck | k | bare
 def lids(src, pad=0):
     """-> (old ground, True where it was a deck over a street), without the margin (or with pad metres of it). Past the deck's edge its own height goes on: the street below would pull its corners down to points."""
     from scipy.ndimage import distance_transform_edt, maximum_filter
     L = level(src); c = np.s_[PAD-pad:SRC+1+PAD+pad, PAD-pad:SRC+1+PAD+pad]; g, over = raw(src)[c], (fixed(src)[1] if L is None else L['over'])[c]
     if not over.any(): return g, over
+    from .beneath import overhead; on, top = (a[c] for a in overhead(src)); g = np.where(over & on, top, g)          # the scan's own height of the deck
     up = over & (g > maximum_filter(np.where(over, g, -99), 9)-1.5) & (g > fixed(src)[0][c]+2.5)
     hand = bool(places(src))
     if hand: up &= maximum_filter(np.hypot(*np.gradient(g)), 3) < .4          # a deck drawn by hand reaches past what the scan saw of it: only its level part is carried on

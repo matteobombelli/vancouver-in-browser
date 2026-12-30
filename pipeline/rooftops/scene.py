@@ -38,7 +38,7 @@ class Scene:
         """Scan points 0.4-5 m above the drawn roof and inside its edge, plus all roof-building points for the parapets."""
         e0, n0 = parse(s.src); out = []
         for box in [(e0+a, n0+b, e0+a+LEAF, n0+b+LEAF) for a in range(0, SRC, LEAF) for b in range(0, SRC, LEAF)]:        # the same order as the whole tile at once, with far less memory
-            f = scan_read(box, only=ABOVE); i, j = s.cells(f.x, f.y); k = s.id[i, j] > 0; out.append([v[k] for v in (f.x, f.y, f.z, f.number_of_returns > 1, i, j)])
+            f = scan_read(box, only=ABOVE); i, j = s.cells(f.x, f.y); k = (s.id[i, j] > 0) & (f.label != 4); out.append([v[k] for v in (f.x, f.y, f.z, f.number_of_returns > 1, i, j)])
         x, y, z, multi, i, j = (np.concatenate(v) for v in zip(*out)); del out
         post = s.fp.post2022.reindex(s.id[i, j]).to_numpy()
         h = z-s.zmax[i, j]; high = s.inside[i, j] & (h > .4) & (h < 5) & ~np.asarray(post, bool)

@@ -62,6 +62,7 @@ def seen(G, s):
     if not len(G): return out
     A = raster(list(G), np.arange(1, len(G)+1), tr=s['tr']).ravel(); k = np.flatnonzero(A); h = s['hgt'].ravel()[k]; bare = (h < 1.5) & s['known'].ravel()[k]; o = np.lexsort((h, A[k])); h = np.r_[h[o], 0]; n = np.bincount(A[k], minlength=len(G)+1)[1:]; at = np.r_[0, np.cumsum(n)][:-1]
     part = lambda q: np.where(n > 0, h[at+(q*np.maximum(n-1, 0)).astype(int)], 0.); got = np.array([np.bincount(A[k], bare, len(G)+1)[1:]/np.maximum(n, 1), part(.9), part(.98), contrast(list(G), s).max(1)])
+    if 'over' in s and s['over'].any(): got[3] = np.where(np.bincount(A[k], s['over'].ravel()[k], len(G)+1)[1:] > .25*np.maximum(n, 1), 1., got[3])          # under a deck the scan says nothing: what the map has stays as it is
     hid = n < .5*area[by]/R**2
     if hid.any() and not hid.all(): got[:, hid] = seen(G[hid], s)          # those that others cover, by themselves
     out[:, by] = got; return out

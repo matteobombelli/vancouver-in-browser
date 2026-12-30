@@ -20,6 +20,8 @@ const lamp = [...flange(GALV, .19), post(GALV, .145, .085, .03, 8.35), turned(GA
   block(PAINTED, .2, .1, .3, 0, 8.73, -1.86, .03), block(PAINTED, .32, .07, .52, 0, 8.7, -2.13, .025), ...[-.1, 0, .1].map(x => block(PAINTED, .02, .05, .4, x, 8.75, -2.13, .004)), block(glow(0xf3ecd2, .9), .25, .025, .4, 0, 8.655, -2.15, .004), post(DARK, .035, .03, 8.77, 8.84, 0, -1.95)]
 /** A cast-iron post with a globe under a cap: Gastown and the older squares, 4.5 m. */
 const globe = [turned(GREEN, [[.24, 0], [.24, .08], [.19, .14], [.17, .5], [.2, .56], [.13, .64], [.09, .8], [.075, 1], [.06, 3.5], [.085, 3.55], [.06, 3.62], [.1, 3.78], [.15, 3.86], [.15, 3.9]]), turned(glow(0xf6e7b6, 1), [[.12, 3.9], [.2, 4.02], [.23, 4.16], [.19, 4.32], [.1, 4.4]]), turned(GREEN, [[.24, 4.36], [.26, 4.38], [.12, 4.47], [.05, 4.52], [.03, 4.6], [0, 4.62]])]
+/** On the underside of a deck, over the street below: a long flat lantern on two short stems. */
+const soffit = [block(GALV, .3, .1, 1.2, 0, -.2, 0, .03), ...[-.4, .4].map(z => post(GALV, .025, .025, -.16, .02, 0, z)), block(glow(0xf3ecd2, .9), .22, .02, 1.1, 0, -.258, 0, .004)]
 const signalPole = [...flange(GALV, .24), post(GALV, .19, .12, .03, 6.5), turned(GALV, [[.23, .03], [.23, .4], [.19, .46]]), capped(GALV, .12, 6.5), block(DARK, .14, .24, .012, 0, .8, .18, .004), ring(GALV, .15, .02, 0, 0, 0)].slice(0, -1)
 /** One metre of arm, stretched to its length. */
 const arm = [bar(GALV, [[0, 0, 0], [0, 0, -1]], [.08, .055])]
@@ -124,7 +126,7 @@ const cctv = [bar(PAINTED, [[0, 0, 0], [0, .02, -.3], [0, -.03, -.42]], .025), .
 const sees = (range: number, parts: Part[], more: Partial<Model> = {}): Model => ({ range, parts, ...more })
 /** Ranges: about where the thing is eight pixels high. */
 export const MODELS = {
-  lamp: sees(600, lamp), post: sees(320, globe), signalPole: sees(500, signalPole), arm: sees(500, arm), head: sees(450, signal(.1)), ped: sees(130, ped), beacon: sees(250, beacon),
+  lamp: sees(600, lamp), post: sees(320, globe), soffit: sees(250, soffit), signalPole: sees(500, signalPole), arm: sees(500, arm), head: sees(450, signal(.1)), ped: sees(130, ped), beacon: sees(250, beacon),
   hydrant: sees(110, hydrant), meter: sees(140, meter), twin: sees(140, twin), paystation: sees(180, paystation), rackU: sees(90, rackU), rackRing: sees(90, rackRing), bike: sees(110, bicycle, { close: 18 }), share: sees(110, share, { close: 18 }), dock: sees(130, dock), dock_post: sees(200, dockPost),
   bench: sees(130, bench), basket: sees(120, basket, { close: 20 }), bollard: sees(110, bollard), post_box: sees(140, mailbox), bus_stop: sees(220, busStop), signpost: sees(160, signpost), mapstand: sees(200, mapstand), drinking: sees(110, drinking), washroom: sees(400, washroom), panel: sees(150, panel), cart: sees(250, cart),
   art0: sees(400, art0), art1: sees(400, art1), art2: sees(400, art2), art3: sees(400, art3), shelter: sees(350, shelter(false)), shelterSeat: sees(350, shelter(true)), billboard: sees(500, billboard), vending: sees(160, vending), atm: sees(130, atm), planter: sees(130, planter, { close: 18 }),

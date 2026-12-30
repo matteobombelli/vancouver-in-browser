@@ -8,7 +8,7 @@ from pipeline.common.region import region
 FILE = WORK/'G9/seams.json'; LEAST, MOST, REACH = .03, 1.5, 40.
 def load(s):
     f = WORK/'G9'/f'{s}.pkl'
-    return [dict(cls=o['cls'], line=shapely.transform(o['line'], lambda c: c+parse(s)), d=o['d'], z=o.get('raw', o['z']), p=o['p']+parse(s), w=o['width']) for o in pickle.loads(f.read_bytes()) if o['cls'] != 'rail' and not o['enclosed'] and o['d'][-1] > 6] if f.exists() else []
+    return [dict(cls=o['cls'], line=shapely.transform(o['line'], lambda c: c+parse(s)), d=o['d'], z=o.get('raw', o['z']), p=o.get('p0', o['p'])+parse(s), w=o['width']) for o in pickle.loads(f.read_bytes()) if o['cls'] != 'rail' and not o['enclosed'] and o['d'][-1] > 6] if f.exists() else []
 def move(line, d, z, q, v):
     """All of v at the border, nothing 40 m away or where the deck ends; an end within 8 m of the border moves along."""
     s = line.project(q); u = d-s; room = lambda r: REACH if r < 8 else min(r, REACH); far = np.where(u < 0, room(s), room(d[-1]-s)); k = np.clip(1-np.abs(u)/far, 0, 1); return z+v*k*k*(3-2*k)

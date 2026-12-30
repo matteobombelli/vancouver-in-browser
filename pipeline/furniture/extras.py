@@ -15,8 +15,8 @@ FOOT = {'lamp': (.5, .5), 'post': (.6, .6), 'signal': (.5, .5), 'beacon': (.4, .
         'dock': (.6, 1.85), 'dock_post': (.45, .45), 'billboard': (4.2, .3), 'vending': (.9, .8), 'atm': (.6, .6), 'planter': (.9, .9),
         'fence': (1, .1), 'handrail': (1, .1), 'gate': (1.3, .12), 'line_bollard': (.2, .2), 'infoboard': (1.1, .15), 'basin': (3, 3),
         'newsbox': (.46, .42), 'stop_sign': (.12, .12), 'oneway_sign': (.12, .12), 'noparking_sign': (.12, .12), 'disabled_sign': (.12, .12),
-        'grate': (1.0, 1.0), 'cctv': (0, 0), 'blade': (0, 0), 'phase': (0, 0)}
-ATTACHED = ['cctv', 'blade', 'phase']                                # carried by a pole that stands anyway
+        'grate': (1.0, 1.0), 'cctv': (0, 0), 'blade': (0, 0), 'phase': (0, 0), 'soffit': (.3, 1.2)}
+ATTACHED = ['cctv', 'blade', 'phase', 'soffit']                                # carried by a pole that stands anyway
 FIRST = KINDS[:11]                                                   # read by pipeline.furniture.pack.items; the rest are made here
 assert set(FOOT) == set(KINDS)
 REAL = dict(lamp='city', hydrant='city', signal='city', beacon='city', post='city', paystation='parking meters', mapstand='wayfinding/OSM map', drinking='city', washroom='city', panel='city/OSM',
@@ -71,6 +71,7 @@ class Place:
     def free(s, g, deck, skip_taken=False, clear=.12, on=None):
         if not g.is_valid or g.area == 0: return False
         if s.kerb[deck if on is None else on].intersects(g): return False
+        if deck and s.t.high.near.intersects(g) and not s.t.high.room.contains(g): return False          # on a bridge: wholly on its sidewalk
         # wholly on the raised sidewalk or wholly off it, so nothing hangs over its edge
         if not deck and s.t.walk.intersects(g) != s.t.walk.contains(g): return False
         # not astride a step or ramp edge: the models reach 0.3 m below their anchor
@@ -104,7 +105,7 @@ def settle(d, place):
     keep = np.zeros(len(d), bool)
     for i in d.kind.map(ORDER).sort_values(kind='stable').index:
         r = d.loc[i]; p = np.array([r.e, r.n]); w, dp = FOOT[r.kind]; h = r.heading; deck = not np.isnan(r.deck)
-        at = p if place.free(rect(*p, h, w, dp), deck) else place.find(p, h, w, dp, deck, 7 if r.kind in ('signal', 'beacon') else 4)
+        at = p if r.fixed or place.free(rect(*p, h, w, dp), deck) else place.find(p, h, w, dp, deck, 7 if r.kind in ('signal', 'beacon') else 4)
         if at is None and r.kind == 'bus_stop' and not deck: at = place.stop(p, h, w, dp)
         if at is None: place.dropped[r.kind] = place.dropped.get(r.kind, 0)+1; continue
         keep[i] = True; place.take(rect(*at, h, w, dp)); move = at-p

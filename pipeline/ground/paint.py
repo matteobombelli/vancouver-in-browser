@@ -8,6 +8,7 @@ from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
 from shapely.affinity import translate
 from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label, zoom
+from pipeline.common.beneath import overhead, shade
 from pipeline.common.scan import read as scan_read
 from pipeline.common.grid import WORK, SRC, parse
 from pipeline.common.landmarks import over
@@ -38,6 +39,12 @@ def seen_as(src, kinds, share, pad=60):
 def wild(src):
     """Mostly trees, brush and bare ground. The world map's forest is one shape over whole towns: this keeps its forest floor out from under shops and car parks."""
     return seen_as(src, WILD_COVER, .6)
+def yards_by_decks(src, rest):
+    """Street land under and beside a viaduct where the land cover sees no green: a paved yard, no lawn."""
+    from pipeline.common.ground import PAD
+    c = overhead(src)[0][PAD:-PAD, PAD:-PAD]
+    if not c.any() or rest.is_empty: return shapely.Polygon()
+    e0, n0 = parse(src); near = np.flipud(distance_transform_edt(~c) < 40)[::4, ::4]; U_ = U([shapely.geometry.shape(g) for g, _ in shapes(near.astype('u1'), near, transform=from_origin(e0, n0+SRC, 4, 4))]); return shapely.buffer(shapely.buffer(meet(rest, meet(U_, seen_as(src, (1, 2, 3), .5))), -2), 2.)
 def layout(src):
     """What lies where, painted in order: [(geometry, class)], later wins."""
     load, r = vectors(src); W = copy(of(src)); polys = lambda g: g[g.geom_type.isin(['Polygon', 'MultiPolygon'])]; layers = []
@@ -73,7 +80,7 @@ def layout(src):
         add(y.geometry[y.kind.eq('drive') & mixed], 'lane'); add(y.geometry[y.kind.eq('drive') & ~mixed], 'apron')
 
     # ways, as streets/ways.py decides
-    add(minus(W.rest, W.busy), 'grass'); add(meet(W.rest, W.busy), 'sidewalk')
+    add(minus(W.rest, W.busy), 'grass'); add(meet(W.rest, W.busy), 'sidewalk'); add(yards_by_decks(src, W.rest), 'lot')
     # what streets/pack.py also lays as a mesh stops 15 cm short of its outer edge here, so that the mesh's straight edge is the one you see
     mesh = ('path', 'bike', 'side', 'boulevard', 'paved', 'track', 'drive'); core = U([getattr(W, k) for k in (*mesh, 'closed', 'lanes', 'service', 'apron', 'plaza', 'gravel', 'board')]).buffer(-.15, quad_segs=2)
     for k in mesh: setattr(W, k, meet(getattr(W, k), core))
@@ -84,7 +91,8 @@ def layout(src):
 
     # things on top
     rail = load('osm_rail'); rail = rail[(level(rail) == 0) & ~flag(rail, 'is_tunnel') & rail['class'].eq('standard_gauge')]
-    ballast = U([*shapely.buffer(rail.geometry.values, 2.6), *shapely.buffer(load('city_railways').geometry.values, 2.6)]); add(minus(ballast, U([W.closed, W.lanes, W.apron, W.paved, W.path, W.bike, W.side, W.service])), 'ballast')      # a road that crosses the tracks stays paved
+    gone = U([*shapely.buffer(load('osm_rail').loc[lambda t: flag(t, 'is_abandoned')].geometry.values, 6), *shapely.buffer(load('osm_roads').loc[lambda t: t['class'].isin(['cycleway', 'footway', 'path'])].geometry.values, 4)])          # the city's list still has tracks that are gone (the Arbutus Greenway)
+    ballast = U([*shapely.buffer(rail.geometry.values, 2.6), minus(shapely.buffer(U(load('city_railways').geometry.values), 2.6), gone)]); add(minus(ballast, U([W.closed, W.lanes, W.apron, W.paved, W.path, W.bike, W.side, W.service])), 'ballast')      # a road that crosses the tracks stays paved
     water = polys(load('osm_water')); sea = water['class'].isin(['ocean', 'bay', 'strait'])
     add(water.geometry[sea], 'sea'); add(water.geometry[~sea], 'pond')
     pier = inf[inf['class'].eq('pier')]; line = pier.geom_type.str.contains('Line')
@@ -132,12 +140,20 @@ def paved(src, lab):
     if road.any() and side.any(): gap = near(~near(road | side, 3.5), 3.5); A = np.kron(~gap & near(road, 5) & near(side, 5), np.ones((k, k), bool)); lab[A & (lab == C['lot'])] = C['sidewalk']
     with rasterio.open(WORK/'vec/landcover2020.tif') as f: a = f.read(1, window=from_bounds(e0, n0, e0+M, n0+M, f.transform), out_shape=(M, M), boundless=True, fill_value=0)
     return gaussian_filter(np.isin(a, (1, 2, 3)).astype('f4'), 2)
+PLANTS = [C[c] for c in 'yard grass wood boulevard lawn rough bed moss'.split()]
+def below(src, lab, rng):
+    """Under a wide, low deck nothing grows: a paved yard where most of what lies beside it is paved, else trodden earth with gravel; at its edge the grass is thin and long. Changes lab."""
+    under, dry, d = shade(src)
+    if not under.any(): return
+    M = SRC; k = len(lab)//M; L = lab[k//2::k, k//2::k]; s = lambda a: gaussian_filter((a & ~under).astype('f4'), 12); wide = lambda a: np.kron(zoom(gaussian_filter(a.astype('f4'), .7), 4, order=1) > .5, np.ones((k//4, k//4), bool)); noise = lambda r: (lambda a: a/a.std())(gaussian_filter(rng.standard_normal((M, M)).astype('f4'), r))
+    bare = dry & ((d > 6) | (noise(2) < 1.2)); thin = under & ~bare & (distance_transform_edt(~bare) < 3); town = s(np.isin(L, [C[c] for c in 'lot asphalt lane sidewalk plaza apron drive'.split()])) > 1.2*s(np.isin(L, PLANTS))+.002; G = among(lab, PLANTS); stony = noise(3) > .4
+    for m, c in ((thin, 'rough'), (bare & town, 'lot'), (bare & ~town & ~stony, 'dirt'), (bare & ~town & stony, 'gravel')): lab[wide(m) & (among(lab, [C[c] for c in ('yard', 'grass', 'lawn', 'bed', 'boulevard')]) if c == 'rough' else G)] = C[c]
 def cls_(lab, n): k = len(lab)//n; return lab[k//2::k, k//2::k]
 def paint(src):
     e0, n0 = parse(src); layers = layout(src)
     N = int(SRC/RES); lab = rasterize(layers, (N*SS, N*SS), fill=C['lot'], transform=from_origin(e0, n0+SRC, RES/SS, RES/SS), dtype='uint8')
 
-    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng); bars(src, lab); hard = paved(src, lab)
+    rng = np.random.default_rng(e0+n0); wet = shore(src, lab, rng); bars(src, lab); hard = paved(src, lab); below(src, lab, np.random.default_rng(e0+n0+1))
     # LiDAR ground intensity at 1 m, north up
     f = scan_read(src, only=(2,)); m = np.asarray(f.classification) == 2; M = SRC
     i = np.clip((n0+SRC-np.asarray(f.y)[m]).astype(int), 0, M-1); j = np.clip((np.asarray(f.x)[m]-e0).astype(int), 0, M-1); ix = i*M+j

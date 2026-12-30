@@ -128,8 +128,14 @@ def split(t):
             geoms.append(line if (a, b) == (0, 1) else substring(line, a, b, normalized=True))
     return pd.DataFrame(rows), geoms
 
+STREET = ('residential', 'living_street', 'unclassified', 'tertiary', 'secondary')
+def grounded(d, g):
+    """A layer above 0 on a whole street of more than 140 m that is no bridge only says that a pipe or a creek passes under it somewhere (Uplands Way, Panorama Drive): it lies on the ground. Where it does stand in the air the scan tells (bridges/decks.py, unmapped)."""
+    k = (d.level > 0) & ~d.is_bridge & ~d.is_tunnel & ~d.is_link & d['class'].isin(STREET) & (shapely.length(np.asarray(g, object)) > 140); d.loc[k, 'level'] = 0; return d
+
 def run(t):
     d, g = split(t) if t in ('roads', 'rail') else fetch(t)
+    if t == 'roads': d = grounded(d, g)
     if t == 'roads': d['oneway'] = d.oneway.astype('int8')
     out = NEW/f'osm_{t}.parquet'
     gpd.GeoDataFrame(d, geometry=np.asarray(g), crs=CRS).to_parquet(out, write_covering_bbox=True)

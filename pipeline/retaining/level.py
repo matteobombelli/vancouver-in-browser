@@ -4,10 +4,11 @@ From the scan's bare ground: lumps taken off the carriageway, the sidewalk's tru
 import sys, os, time, numpy as np, pandas as pd, shapely, geopandas as gpd
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, find_objects, gaussian_filter, label, map_coordinates, median_filter
+from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, find_objects, gaussian_filter, label, map_coordinates, maximum_filter, median_filter, minimum_filter
 from scipy.spatial import cKDTree
 from pipeline.water.ponds import ponds
 from pipeline.common.grid import WORK, SRC, parse
+from pipeline.common.beneath import overhead
 from pipeline.common.cuts import places
 from pipeline.common.ground import DIR, PAD, STEP, N, fixed
 from pipeline.common.scan import read
@@ -48,27 +49,27 @@ def even(g, road, leave):
         xx, yy, xy, xz, yz = cov(x, x, mx, mx)+.3, cov(y, y, my, my)+.3, cov(x, y, mx, my), cov(x, g, mx, mz), cov(y, g, my, mz); det = xx*yy-xy*xy; a, b = (xz*yy-yz*xy)/det, (yz*xx-xz*xy)/det; plane = mz+a*(x-mx)+b*(y-my)
         rough = np.sqrt(np.maximum(cov(g, g, mz, mz)-a*xz-b*yz, 0)); count = core/(1+((g-plane)/.2)**2)**2
     room = .1+.04*np.minimum(distance_transform_edt(~core), 4); return np.where(on & (rough < .3) & (np.abs(g-plane) < np.where(core, 3, 6)), np.clip(g, plane-room, plane+room), g)
-def shoulder(g, road, walk, leave, L, src):
+def shoulder(g, road, walk, leave, L, src, under):
     """Within 3.5 m of a street, on bare ground or behind a narrow sidewalk, the land is no more than some 35 cm above or below the street's edge; the bank begins behind that. The near mesh has a point every 2.5 m: one that
-    lies up the bank would take the edge of the road along. Not across a wall, and not into the water."""
+    lies up the bank would take the edge of the road along. Not across a wall, not into the water, and neither under a deck nor on a path (`under`) far below or above it: the street is a bridge's approach there, with a wall at its side, and what lies behind such a strip keeps its height too."""
     if not (road & ~leave).any(): return g
     e0, n0 = parse(src); d, k = distance_transform_edt(~(road & ~leave), return_indices=True); deep, m = distance_transform_edt(~(road & ~leave & (distance_transform_edt(road) >= 2)), return_indices=True)
     on = ~road & ~walk & ~leave & (d < 7) & (deep < d+2.5) & (g > .8); i, j = np.nonzero(on)
     if len(L) and len(i):
         q = shapely.linestrings(np.stack([np.c_[j, i], np.c_[k[1][i, j], k[0][i, j]]], 1)+[e0-PAD, n0-PAD]); w = np.unique(shapely.STRtree(q).query(L.geometry.values, predicate='intersects')[1]); on[i[w], j[w]] = False
-    edge = g[tuple(m)]; room = .12+.07*np.minimum(d, 3.5)+1.*np.clip(d-3.5, 0, None); return np.where(on, np.clip(g, edge-room, edge+room), g)
-def ground(g, road, walk, low, drive, L, dug, src):
+    edge = g[tuple(m)]; far = on & (np.abs(g-edge) > 1.5); own = far & under; on &= ~(far & (distance_transform_edt(~own) < 7)) if own.any() else True; room = .12+.07*np.minimum(d, 3.5)+1.*np.clip(d-3.5, 0, None); return np.where(on, np.clip(g, edge-room, edge+room), g)
+def ground(g, road, walk, low, drive, L, dug, src, under):
     """pavement(), with the paving level out to the walls behind it (find.py's rims): what the scan saw at their foot inside the drawn sidewalk is not the sidewalk."""
     R = L[L.edge & (L.rim | (L.height > 2))]; paved = walk | road
     if len(R):
         e0, n0 = parse(src); p, h, m = [], [], []
         for l, t in zip(R.geometry, R.top): c = shapely.get_coordinates(l); s = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]; u = np.arange(0, s[-1]+.5, .5).clip(0, s[-1]); p.append(np.c_[np.interp(u, s, c[:, 0]), np.interp(u, s, c[:, 1])]-[e0-PAD, n0-PAD]); h.append(np.interp(u, s, t)); v = c[-1]-c[0]; m.append(np.tile([-v[1], v[0]]/np.hypot(*v), (len(u), 1)))          # to the high side
         p, h, m = (np.concatenate(v) for v in (p, h, m)); i, j = np.nonzero(paved); d, k = cKDTree(p).query(np.c_[j, i], distance_upper_bound=4.); q = np.isfinite(d); q[q] = ((np.c_[j, i][q]-p[k[q]])*m[k[q]]).sum(1) > 0; i, j, t = i[q], j[q], h[k[q]]; q = g[i, j] < t-.2; g = g.copy(); g[i[q], j[q]] = t[q]
-    return pavement(g, road, walk, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & ~L.rim].values, 1.3)), src), dug, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & (L.height > 2)].values, 8)), src))
-def pavement(g, road, walk, low, drive, dock, dug, cliff):
-    """-> ground with an even carriageway and room for the sidewalk slab, and the level the slab is lifted from (its surface less KERB). dock: where a wall stands on the edge of the road; the sidewalk behind it keeps its own height. cliff: near a high one; an even sidewalk at its foot is no part of the street above (a ledge in a building pit is)."""
+    return pavement(g, road, walk, low, drive, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & ~L.rim].values, 1.3)), src), dug, mask(shapely.union_all(shapely.buffer(L.geometry[L.edge & (L.height > 2)].values, 8)), src) | under, under)
+def pavement(g, road, walk, low, drive, dock, dug, cliff, under):
+    """-> ground with an even carriageway and room for the sidewalk slab, and the level the slab is lifted from (its surface less KERB). dock: where a wall stands on the edge of the road; the sidewalk behind it keeps its own height. cliff: near a high one or under a deck; an even sidewalk at its foot is no part of the street above (a ledge in a building pit is). under: by a deck, where the carriageway is drawn on past the abutment and over the street below: its edge stays one."""
     if not drive.any(): return g, g
-    g = filled(g, road & ~dug); d = distance_transform_edt(drive); med = median_filter(g, 5); g = np.where((d >= 2) & (np.abs(g-med) > .06), med, g); s = soft(g, drive, .8); g = g+np.where(drive, (s-g)*np.clip(d-1, 0, 2)/2, 0)
+    g = filled(g, road & ~dug); d = distance_transform_edt(drive); still = under & (maximum_filter(g, 5)-minimum_filter(g, 5) > 2); med = median_filter(g, 5); g = np.where((d >= 2) & ~still & (np.abs(g-med) > .06), med, g); s = soft(g, drive, .8); g = g+np.where(drive & ~still, (s-g)*np.clip(d-1, 0, 2)/2, 0)
     if not road.any() or not walk.any(): return g, g
     d = distance_transform_edt(road)
     inner = road & (d >= 1); far, k = distance_transform_edt(~(inner if inner.any() else road), return_indices=True); street = g[tuple(k)]; dk = distance_transform_edt(~road); foot = walk & cliff & (g < street-2); foot = binary_opening(foot, iterations=1); foot_, n = label(foot); foot &= np.array([False]+[len(v := g[b][foot_[b] == i+1]) >= 30 and np.ptp(np.percentile(v, (10, 80))) < .8 for i, b in enumerate(find_objects(foot_))])[foot_]; walk_ = walk & ~foot
@@ -114,8 +115,8 @@ def build(src):
         here = shapely.union_all([a for a, *_ in P]); d, k = distance_transform_edt(~mask(here, src), return_indices=True); on = ~((d > 0) & (d < 8) & (g0 > g0[tuple(k)]+1.5)); road, pave, drive = road & on, pave & on, drive & on; L = L[~shapely.contains(here.buffer(1.5), L.geometry.interpolate(.5, normalized=True).values)].reset_index(drop=True)
     if lake := [p for p, _, pool in ponds(src) if not pool and p.area > 20000]: L = L[~L.intersects(shapely.union_all(lake).buffer(2))].reset_index(drop=True)          # stumps and driftwood on the bed of a drawn-down reservoir
     rail = gpd.read_parquet(WORK/'vec/osm_rail.parquet', bbox=(e0-PAD, n0-PAD, e0+SRC+PAD, n0+SRC+PAD)); rail = rail[~rail.is_tunnel.astype(str).eq('True') & ~rail.is_bridge.astype(str).eq('True')]; leave = dug | over | mask(rail.buffer(4).values, src)          # a level crossing keeps the height of the tracks
-    street = even(calm(g0), road, leave); L = L[~false(L, street, road | pave, leave, src)].reset_index(drop=True); g, slab = ground(street, road, pave, low, drive, L, dug, src)
-    g = shoulder(even(g, road, leave), road, pave, leave, L, src)
+    street = even(calm(g0), road, leave); L = L[~false(L, street, road | pave, leave, src)].reset_index(drop=True); under_ = binary_dilation(overhead(src)[0], iterations=2); g, slab = ground(street, road, pave, low, drive, L, dug, src, under_)
+    g = shoulder(even(g, road, leave), road, pave, leave, L, src, under_ | binary_dilation(mask(shapely.geometrycollections([W.path, W.bike, W.side, W.track]), src), iterations=2))
     if P: g, slab = np.where(on, g, g0), np.where(on, slab, slab[tuple(k)])
     # both tiles along an edge must get the same: there, only what the scan says
     a = np.arange(SRC+1+2*PAD)-PAD; e = np.clip(np.minimum(np.abs(a), np.abs(a-SRC))/7.5, 0, 1); e = np.minimum(e[:, None], e[None]); g = g0+(g-g0)*e; slab = g0-.1+(slab-g0+.1)*e

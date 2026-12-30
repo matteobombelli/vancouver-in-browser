@@ -3,7 +3,7 @@ Real ones are fitted to the LiDAR returns 0.3-4 m above streets, lanes, surface 
 a car seen at a kerb is snapped to it and aligned; one seen in a travel lane (or anywhere nobody may park) goes to a free kerb space
 nearby or is dropped. Kerb spaces, lane garage pads, driveways and the bays of car parks (bays.py) that the scan found empty are filled to a
 plausible share (flag INVENTED), seeded from position. Run it after pipeline.yards.pack, which draws the driveways, and pipeline.ground.paint, which knows what is paved. Cars on car-park roofs come from decks.py. Output: parts.publish('cars', ...), one small record per vehicle."""
-import sys, json, time, zlib, numpy as np, pandas as pd, geopandas as gpd, shapely
+import sys, json, time, zlib, pickle, numpy as np, pandas as pd, geopandas as gpd, shapely
 from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
@@ -91,7 +91,7 @@ class Tile:
         water = load('osm_water'); water = water[water.geom_type.str.contains('Polygon')]
         s.water = union(water.geometry.values)
         bridge = load('osm_roads'); bridge = bridge[bridge.is_bridge.astype(str).eq('True') & bridge['class'].isin([*HALF, 'motorway', 'service'])]
-        s.bridge = union(shapely.buffer(bridge.geometry.values, 7))
+        room, piers = below(src); s.bridge = U([union(shapely.buffer(bridge.geometry.values, 7)).difference(room), piers])
         # --- where nobody parks at the kerb
         st = load('city_public_streets'); s.st = st.geometry.values; s.stt = shapely.STRtree(s.st)
         s.use = st.streetuse.to_numpy(); s.block = st.hblock.astype(str).to_numpy(); town = st.reindex(columns=['town']).town; s.full = dict(zip(s.block, town.map(FULL).fillna(FULL[''])))
@@ -540,6 +540,14 @@ def motorcycles(t, kerb, placed):
             nose = unit(inward+along*.7); c = c+inward*.1; box = footprint(c, nose, L, W)
             if not t.closed.contains(box) or t.travel.intersects(box.buffer(-.2)) or t.keep.intersects(box) or len(t.obst.query(box, predicate='dwithin', distance=.3)): continue
             placed.take(dict(kind='motorcycle', L=L, H=H, W=W, flags=INVENTED, pts=0, inten=-1), c, nose, 'kerb', .15)
+
+def below(src):
+    """-> where a deck is high enough to park under, and the ground its piers take up (as bridges.pack has them; without that file none)."""
+    from rasterio.features import shapes
+    from rasterio.transform import from_origin
+    from pipeline.common.beneath import THICK, overhead
+    e0, n0 = parse(src); cover, top = overhead(src); m = np.flipud(cover & (top-padded(src)-THICK > 2.6)); room = union([shapely.geometry.shape(g) for g, _ in shapes(m.astype('u1'), m, transform=from_origin(e0-GPAD-.5, n0+SRC+GPAD+.5, 1, 1))]) if m.any() else EMPTY
+    f = WORK/'G9'/f'{src}.pkl'; D = pickle.load(open(f, 'rb')) if f.exists() else []; return room, union([shapely.Point(*(np.asarray(p[0])+[e0, n0])).buffer(p[1]+.7) for d in D for p in d['piers']])
 
 def blocked(t, box):
     """Off the street: not on the carriageway, a crosswalk or the sidewalk, not on a lawn, in a building, the sea, a tree or under a bridge."""

@@ -9,7 +9,8 @@ from pipeline.common.grid import OUT, ORIGIN, SRC, parse
 KINDS = ['lamp', 'post', 'signal', 'beacon', 'hydrant', 'bench', 'bus_stop', 'waste_basket', 'bicycle_parking', 'bollard', 'post_box',
          'meter', 'paystation', 'mapstand', 'drinking', 'washroom', 'panel', 'cart', 'art', 'shelter', 'bench_stop', 'bin_stop', 'dock', 'dock_post',
          'billboard', 'vending', 'atm', 'planter', 'fence', 'handrail', 'gate', 'line_bollard', 'infoboard', 'basin', 'newsbox', 'stop_sign',
-         'oneway_sign', 'noparking_sign', 'disabled_sign', 'grate', 'cctv', 'blade', 'phase']
+         'oneway_sign', 'noparking_sign', 'disabled_sign', 'grate', 'cctv', 'blade', 'phase', 'soffit']
+# soffit: a lamp on the underside of a deck: y is up there, height is how far it hangs above the ground
 # one record: x, z from parts.corner(src) less PAD m (west, NORTH edge), y from -10 m (+ `up` in the tile's note)
 REC = np.dtype([('x', '<u2'), ('y', '<u2'), ('z', '<u2'), ('kind', 'u1'), ('heading', 'u1'), ('height', 'u1'), ('seed', 'u1')])
 SCALE, SY, H, PAD = 0.025, 0.01, 0.1, 32

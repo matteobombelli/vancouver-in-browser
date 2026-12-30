@@ -1,5 +1,5 @@
-"""Lions Gate Bridge: two steel towers, main cables and hangers, stiffening truss, railings, the north viaduct beyond the scan and the two stone lions.
-The deck up to the source tile's north edge is the generic bridges step's. usage: python landmarks/lions-gate-bridge/build.py. Positions from the 2022 LiDAR."""
+"""Lions Gate Bridge: two steel towers, main cables and hangers, stiffening truss, the steel piers of the north viaduct and the two stone lions.
+The deck with its walkways, railings and lamps is the generic bridges step's, from end to end ("clear": it stands no columns there; "rail": the colour of its railing). usage: python landmarks/lions-gate-bridge/build.py. Positions from the 2022 LiDAR."""
 import sys, pathlib, numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]/'burrard-bridge'))
 from kit import *
@@ -7,8 +7,7 @@ from kit import *
 F = Frame((489688, 5462128), (490491, 5463459))   # the mapped centreline, s = 0 in Stanley Park
 Z = profile([(0, 50.8), (40, 51.6), (80, 53.4), (120, 55.3), (160, 57.1), (200, 58.8), (240, 60.5), (280, 62.2), (320, 63.7), (360, 65.1), (400, 66.3), (460, 67.1),
              (520, 66.3), (560, 65.1), (600, 63.6), (640, 62.1), (680, 60.5), (720, 58.9), (760, 57.2), (800, 55.4), (840, 53.6), (880, 51.7), (920, 49.8), (960, 47.9),
-             (1000, 45.9), (1100, 39), (1200, 28), (1300, 17.4), (1400, 10), (1500, 4), (F.L, 2)])
-EDGE = (5463000-5462128)/F.d[1]   # where the generic deck of source tile 489000_5461500 stops: the scan ends there
+             (1019, 45.), (F.L, 19.2)])
 GREEN, DARK, PALE, STONE, ROAD, CONC = (112, 146, 124), (82, 108, 94), (150, 176, 156), (186, 180, 166), (108, 108, 108), (172, 169, 160)
 T1, T2 = 224.1, 696.0             # tower centres
 CT = 6.1                          # cable planes
@@ -55,33 +54,26 @@ for s, a, b in [(40, 33, 47), (886, 879, 893)]:
         t0, t1 = sorted((side*4.6, side*9.4)); F.box(a, b, t0, t1, g, Z(s)-1.2, STONE, top=CONC)
         t0, t1 = sorted((side*5.85, side*7.0)); F.box(s-2, s+2, t0, t1, Z(s)-1.2, CZ(s)+.4, DARK, STEEL)
 
-# ---- stiffening truss under the deck edges, green railing above
+# ---- stiffening truss under the deck edges
 S = list(np.linspace(40, 886, 117))
 for t in (-8.35, 8.35): F.truss(S, t, lambda s: Z(s)-.9, lambda s: Z(s)-5.4, .34, GREEN, chord=.55)
 for s in S[::4]: F.strut((s, -8.35, Z(s)-5.4), (s, 8.35, Z(s)-5.4), .35, DARK)
-R = np.linspace(2, F.L-2, 130)
-for t in (-8.55, 8.55):
-    for a, b in zip(R[:-1], R[1:]):
-        F.strut((a, t, Z(a)+1.35), (b, t, Z(b)+1.35), .25, GREEN)
-for t in (-8.55, 8.55):
-    for s in np.arange(4., F.L-2, 6.5): F.strut((s, t, Z(s)+.1), (s, t, Z(s)+1.35), .25, GREEN)
-
-# ---- the north viaduct past the scan (deck as the generic step draws its own), and its steel piers
-S = list(np.linspace(EDGE, F.L, 28))
-for p, q in zip(S[:-1], S[1:]):
-    A = lambda t, o=0: (p, t, Z(p)+o); B = lambda t, o=0: (q, t, Z(q)+o)
-    F.quad(A(-8.5), B(-8.5), B(8.5), A(8.5), ROAD)
-    for side in (-1, 1):
-        e, i = side*8.5, side*6.4
-        for a, b, col, o in [(i, e, CONC, .15), (side*6.15, side*6.29, (222, 222, 216), .02), (side*.06, side*.18, (214, 170, 44), .02)]:
-            a, b = sorted((a, b)); F.quad(A(a, o), B(a, o), B(b, o), A(b, o), col)
-        F.quad(*[A(e, -1.4), B(e, -1.4), B(e, .15), A(e, .15)][::-side], GREEN, STEEL)
-        F.quad(*[A(e*.7, -3.2), B(e*.7, -3.2), B(e*.7, -1.4), A(e*.7, -1.4)][::-side], DARK, STEEL)
-    F.quad(A(8.5, -1.4), B(8.5, -1.4), B(-8.5, -1.4), A(-8.5, -1.4), DARK)
-for s in np.arange(923., F.L-40, 38):
+# ---- the north viaduct: plate girders under the generic deck, on steel piers that keep out of the streets below
+E = [s for s in np.linspace(893, F.L-20, 34)]
+for p, q in zip(E[:-1], E[1:]):
+    for t in (-5.6, 5.6):
+        for side in (-1, 1): u = t+side*.2; F.quad(*[(p, u, Z(p)-3.2), (q, u, Z(q)-3.2), (q, u, Z(q)-1.3), (p, u, Z(p)-1.3)][::-side], GREEN, STEEL)
+        F.quad((q, t-.3, Z(q)-3.2), (p, t-.3, Z(p)-3.2), (p, t+.3, Z(p)-3.2), (q, t+.3, Z(q)-3.2), DARK, STEEL)
+import geopandas as gpd, shapely
+r = gpd.read_parquet(ROOT/'data/work/vec/osm_roads.parquet', columns=['class', 'level', 'is_bridge', 'geometry']).cx[489900:490600, 5462800:5463600]; r = r[~r.is_bridge.astype(str).eq('True') & r['class'].ne('trunk')]
+STREETS = shapely.union_all(shapely.buffer(r.geometry.values, r['class'].map({'footway': 1.5, 'path': 1.5, 'cycleway': 1.8, 'service': 3.2}).fillna(5.5).to_numpy()))
+free = lambda s: all(STREETS.distance(shapely.Point(F.map((s, t, 0))[:2])) > 1.8 for t in (-7.2, 7.2))
+for s in np.arange(923., F.L-20, 38):
+    s = next((s+k for k in sorted(range(-14, 15), key=abs) if free(s+k)), None)
+    if s is None: continue
     d = Z(s); g = min(ground(*F.map((s, t, 0))[:2]) for t in (-6, 6))-.6
-    if s < EDGE or d-g < 7: continue          # the generic step stands its own columns up to the tile edge
-    for side in (-1, 1): F.loft(ring(s, side*7.2, g, 3.0, 2.0), ring(s, side*5.6, d-3.2, 2.2, 1.6), GREEN, STEEL, caps=(False, False))
+    if d-g < 5: continue
+    for side in (-1, 1): F.loft(ring(s, side*7.2, g, 3.0, 2.0), ring(s, side*5.6, d-4.4, 2.2, 1.6), GREEN, STEEL, caps=(False, False))
     F.box(s-1.2, s+1.2, -7, 7, d-4.6, d-3.2, GREEN, STEEL, caps=(True, True))
     if d-g > 14: F.strut((s, -6.9, g+1), (s, 5.8, d-5), .5, GREEN); F.strut((s, 6.9, g+1), (s, -5.8, d-5), .5, GREEN)
 
@@ -108,4 +100,4 @@ for t in (-10.9, 10.9): lion(14, t)
 
 print('in lanes:', intrusions(F, Z, 5.7))
 write('lions-gate-bridge', 490090, 5462793, 1600)
-card = pathlib.Path(__file__).with_name('landmark.json'); card.write_text(json.dumps(json.loads(card.read_text()) | {'lights': LIGHTS})+'\n')
+card = pathlib.Path(__file__).with_name('landmark.json'); card.write_text(json.dumps(json.loads(card.read_text()) | {'lights': LIGHTS, 'clear': [[489709, 5462162, 490480, 5463441]], 'rail': GREEN})+'\n')

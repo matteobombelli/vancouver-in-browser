@@ -19,6 +19,14 @@ def raster(geoms, values=None, n=N, tr=None, dtype='int32', touched=False):
     pairs = [(g, v) for g, v in zip(geoms, values if values is not None else np.ones(len(geoms))) if not g.is_empty]
     return rf.rasterize(pairs, out_shape=(n, n), transform=tr, dtype=dtype, all_touched=touched) if pairs else np.zeros((n, n), dtype)
 
+def overhead(src):
+    """The decks of bridges and guideways over the tile (common/beneath.py) on load()'s cells -> under one, under one or within 1.5 m of it, its surface there, and the ground there as it goes on below."""
+    from pipeline.common.beneath import overhead
+    from pipeline.common.ground import PAD, fixed
+    cover, top = overhead(src); c = (np.arange(N)+.5)*R-M; w = np.ix_(np.round(SRC-c).astype(int)+PAD, np.round(c).astype(int)+PAD)
+    if not cover.any(): return cover[w], cover[w], top[w], None
+    d, k = ndi.distance_transform_edt(~cover, return_indices=True); return cover[w], (d <= 1.5)[w], top[tuple(k)][w], fixed(src)[0][w]
+
 def load(src):
     """Points of the tile plus a 60 m margin where the neighbouring LiDAR exists, and per-cell rasters (row 0 = north)."""
     e0, n0 = parse(src); s = dict(src=src, x0=e0-M, y1=n0+SRC+M, tr=from_origin(e0-M, n0+SRC+M, R, R))
@@ -27,14 +35,16 @@ def load(src):
     g = np.full(N*N, np.inf, 'f4'); P = []
     for q in near: f = scan_read(q, 0, (2,)); np.minimum.at(g, at(f), f.z.astype('f4'))          # leaf by leaf, and only what stands on the ground is kept: all of a dense tile at once takes gigabytes
     g = g.reshape(N, N); s['bare'] = np.isfinite(g); ix = ndi.distance_transform_edt(~s['bare'], return_distances=False, return_indices=True); g = g[tuple(ix)]; del ix
+    s['cover'], rim, s['deck'], low = overhead(src); g = np.where(rim & ~s['bare'], low, g).astype('f4') if rim.any() else g
     for q in near:
         f = scan_read(q, 0, (0, 1)); cell, z = at(f), f.z.astype('f4'); hag = z-g.ravel()[cell]; k = np.flatnonzero((hag > 1.8) & (hag < 260))
         P.append(((f.x[k]-s['x0']).astype('f4'), (s['y1']-f.y[k]).astype('f4'), z[k], np.asarray(f.return_number)[k], np.asarray(f.number_of_returns)[k], cell[k], hag[k]))
     P = {n: np.concatenate(v) for n, v in zip(('x', 'y', 'z', 'rn', 'nr', 'cell', 'hag'), zip(*P))}
+    if rim.any(): c = P['cell']; up = P['z']-s['deck'].ravel()[c]; k = ~np.where(s['cover'].ravel()[c], up > -2.5, rim.ravel()[c] & (np.abs(up) < 2)); P = {n: v[k] for n, v in P.items()}; del c, up, k          # a deck is no roof
     high = (P['hag'] > 2) & (P['hag'] < 250); cell = P['cell'][high]
     top = np.full(N*N, -np.inf, 'f4'); np.maximum.at(top, cell, P['z'][high]); top = top.reshape(N, N)
     cnt = np.bincount(cell, minlength=N*N).reshape(N, N).astype('f4'); multi = np.bincount(cell[P['nr'][high] > 1], minlength=N*N).reshape(N, N).astype('f4'); del high, cell
-    hgt = np.where(np.isfinite(top), top-g, 0).astype('f4')
+    hgt = np.where(np.isfinite(top), top-g, 0).astype('f4'); s['over'] = s['cover'] & (ndi.uniform_filter((s['bare'] | (hgt > 0)).astype('f4'), 5) < .2) if rim.any() else s['cover']          # hidden by it: under a high one the scan still sees some way in from the side
     hgt = np.where(hgt > 0, hgt, ndi.grey_closing(hgt, 3))                       # fill pinholes between pulses
     mf = ndi.uniform_filter(multi, 5)/np.maximum(ndi.uniform_filter(cnt, 5), 1e-6)  # share of multi-return points around a cell
     surf = np.where(hgt > 0, hgt+g, g).astype('f8'); u = np.arange(5)-2; one = np.ones(5)/5; surf -= 50; off = ndi.uniform_filter(surf*surf, 5); off -= ndi.uniform_filter(surf, 5)**2        # variance less what a tilted plane explains
@@ -83,9 +93,9 @@ def blockers(box):
     return [*r.geometry.buffer(8), *rail.geometry.buffer(3), *inf.geometry.buffer(3)]
 
 def evidence(geoms, s):
-    """Share of each polygon's cells where the scan has something solid over 2.5 m."""
-    lab = raster(geoms, np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); solid = ((s['hgt'] > 2.5) & ~s['veg']).ravel()
-    return (np.bincount(lab, solid, len(geoms)+1)/np.maximum(np.bincount(lab, minlength=len(geoms)+1), 1))[1:]
+    """Share of each polygon's cells where the scan has something solid over 2.5 m, of those it could see; 1 for one that lies under a deck."""
+    lab = raster(geoms, np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); solid = ((s['hgt'] > 2.5) & ~s['veg']).ravel(); n = np.bincount(lab, minlength=len(geoms)+1); m = np.bincount(lab, ~s['over'].ravel(), len(geoms)+1)
+    return np.where(m < .25*n, 1., np.bincount(lab, solid, len(geoms)+1)/np.maximum(m, 1))[1:]
 
 def detect(s, known, box):
     """Flat, single-return things over 2.5 m and 40 m2 outside every footprint."""
@@ -158,25 +168,33 @@ def local(box):
 
 SHIFTS = [(i, j) for i in range(-3, 4) for j in range(-3, 4)]          # steps of one cell, half a metre
 def contrast(geoms, s):
-    """How well outlines sit on what the scan has standing there, for every shift: share of high cells inside minus the share in a ring round it. -> (n, 49)"""
+    """How well outlines sit on what the scan has standing there, for every shift: share of high cells inside minus the share in a ring round it, of the cells it could see. -> (n, 49)"""
     if not len(geoms): return np.zeros((0, 49))
     n = len(geoms)+1; ids = np.arange(1, n); high = ((s['hgt'] > 2.2) & ~s['veg']).astype('f4').ravel(); A = raster(geoms, ids, tr=s['tr']).ravel(); B = raster(list(shapely.buffer(geoms, 1.7)), ids, tr=s['tr']).ravel(); C = raster(list(shapely.buffer(geoms, .45)), tr=s['tr'], dtype='uint8').ravel()
     B = np.where(C > 0, 0, B); out = np.zeros((n-1, 49)); m = 3*N+3; T = np.r_[0, np.cumsum(np.pad(high, m, mode='edge'), dtype='f8').astype('i4')]          # running sums: a row of cells under an outline is one difference, whatever its length
     def rows(L):
         a = np.flatnonzero(L); l = L[a]; new = np.flatnonzero(np.r_[True, (np.diff(a) != 1) | (np.diff(l) != 0)][:len(a)]); return a[new]+m, a[np.r_[new[1:], len(a)][:len(new)]-1]+m+1, l[new], np.maximum(np.bincount(l, minlength=n), 1)
-    (a0, a1, la, ca), (b0, b1, lb, cb) = rows(A), rows(B)
-    for k, (i, j) in enumerate(SHIFTS): d = i*N+j; out[:, k] = (np.bincount(la, T[a1+d]-T[a0+d], n)/ca-np.bincount(lb, T[b1+d]-T[b0+d], n)/cb)[1:]
+    (a0, a1, la, ca), (b0, b1, lb, cb) = rows(A), rows(B); hid = 'over' in s and s['over'].any(); V = np.r_[0, np.cumsum(np.pad(~s['over'].ravel(), m, mode='edge'), dtype='i4')] if hid else None
+    for k, (i, j) in enumerate(SHIFTS):
+        d = i*N+j
+        if hid: ca, cb = (np.maximum(np.bincount(l, V[q1+d]-V[q0+d], n), 1) for l, q0, q1 in ((la, a0, a1), (lb, b0, b1)))
+        out[:, k] = (np.bincount(la, T[a1+d]-T[a0+d], n)/ca-np.bincount(lb, T[b1+d]-T[b0+d], n)/cb)[1:]
     return out
+
+def hidden(geoms, s):
+    """Share of each shape that lies under a deck."""
+    if not len(geoms) or not s['over'].any(): return np.zeros(len(geoms))
+    lab = raster(list(geoms), np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); return (np.bincount(lab, s['over'].ravel(), len(geoms)+1)/np.maximum(np.bincount(lab, minlength=len(geoms)+1), 1))[1:]
 
 def standing(geoms, s):
     """Square metres where the scan has something standing in each shape, less those where it has not."""
-    lab = raster(list(geoms), np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); return np.bincount(lab, np.where((s['hgt'] > 2.2) & ~s['veg'], 1., -1.).ravel(), len(geoms)+1)[1:]*R*R
+    lab = raster(list(geoms), np.arange(1, len(geoms)+1), tr=s['tr']).ravel(); return np.bincount(lab, np.where((s['hgt'] > 2.2) & ~s['veg'], 1., np.where(s['over'], 0., -1.)).ravel(), len(geoms)+1)[1:]*R*R
 
 def refine(t, L, s):
     """Swaps in the town's own outline where that fits the scan better, moves outlines onto the scan, cleans them. Rows keep their order and identity."""
     G = t.geometry.values.copy(); src = t.source.values.astype(object); area = shapely.area(G); whole = ~t.id.astype(str).str.contains('#').values
     if len(L):
-        lg = L.geometry.values; i, j = shapely.STRtree(lg).query(G, 'intersects'); I = shapely.area(shapely.intersection(G[i], lg[j])); u = I/(area[i]+shapely.area(lg[j])-I); k = (u > .45) & whole[i] & (src[i] == 'osm') & (u < .9999); m = pd.DataFrame(dict(i=i[k], j=j[k], u=u[k])).sort_values('u').drop_duplicates('i', keep='last')
+        lg = L.geometry.values; i, j = shapely.STRtree(lg).query(G, 'intersects'); I = shapely.area(shapely.intersection(G[i], lg[j])); u = I/(area[i]+shapely.area(lg[j])-I); k = (u > .45) & whole[i] & (src[i] == 'osm') & (u < .9999) & (hidden(G, s)[i] < .02); m = pd.DataFrame(dict(i=i[k], j=j[k], u=u[k])).sort_values('u').drop_duplicates('i', keep='last')
         eats = np.bincount(j, (I > .3*area[i]) & (area[i] > 25), len(lg)); m = m[(eats[m.j.values] <= 1) | (m.u.values > .85)]      # a town outline round several mapped buildings is not theirs
         a, b = contrast(G[m.i.values], s)[:, 24], contrast(lg[m.j.values], s)[:, 24]; g, l = G[m.i.values], lg[m.j.values]
         lost = standing(shapely.difference(g, l), s)-standing(shapely.difference(l, g), s); k = (b > a-.02) & (lost < np.maximum(20, .02*shapely.area(g))); i, j = m.i.values[k], m.j.values[k]; G[i] = lg[j]; src[i] = L.source.values[j]

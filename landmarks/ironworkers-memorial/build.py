@@ -1,17 +1,17 @@
 """Ironworkers Memorial Second Narrows Crossing and, beside it, the rail lift bridge. usage: python landmarks/ironworkers-memorial/build.py
-The scan shows nothing above the road deck but lamp posts, so the great cantilever truss hangs under it. The road deck is drawn here too
-(landmark.json "decks" keeps pipeline/bridges off it). The rail deck is the generic step's."""
+The scan shows nothing above the road deck but lamp posts, so the great cantilever truss hangs under it. The road deck with its walkways, railings and lamps
+and the rail deck are the generic step's (landmark.json "clear": it stands no columns there)."""
 import sys, pathlib, numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]/'burrard-bridge'))
 from kit import *
 
-DECK = True
+
 # the deck's centre line, fitted to the scan (mapped line shifted 5.8 m west at the south end, 8.6 m east at the north end)
 A, B = np.array((498103, 5459874.)), np.array((498068, 5461197.)); n0 = np.array([-(B-A)[1], (B-A)[0]])/np.linalg.norm(B-A)
 F = Frame(A+n0*5.8, B-n0*8.6)
 Z = profile([(0, 49), (60, 50.9), (120, 53.9), (180, 56.9), (240, 59.8), (300, 61.9), (360, 62.2), (420, 60.9), (480, 58.1), (540, 55.1), (600, 52.1), (660, 49.1),
              (720, 46.1), (780, 43.1), (840, 40.1), (900, 37.1), (960, 34.1), (1020, 31.1), (1080, 28.1), (1140, 25), (1200, 22.1), (1260, 19.2), (1323, 16)])
-STEELC, DARK, CONC, STONE, ROAD = (118, 138, 128), (88, 106, 98), (178, 173, 160), (150, 146, 136), (108, 108, 108)
+STEELC, DARK, CONC, STONE = (118, 138, 128), (88, 106, 98), (178, 173, 160), (150, 146, 136)
 ANCHOR0, PIER0, PIER1, ANCHOR1 = 33., 175., 508., 650.
 def ring(s, t, z, ls, lt): return [(s-ls/2, t-lt/2, z), (s+ls/2, t-lt/2, z), (s+ls/2, t+lt/2, z), (s-ls/2, t+lt/2, z)]
 
@@ -44,27 +44,6 @@ for s in (PIER0, PIER1, ANCHOR1):   # pointed footings in the water
     hexa = lambda z, hs, ht: [(s-hs, -ht+6, z), (s, -ht, z), (s+hs, -ht+6, z), (s+hs, ht-6, z), (s, ht, z), (s-hs, ht-6, z)]
     F.loft(hexa(-5, 9, 19), hexa(7.5 if s != PIER0 else 11, 8, 18), STONE, top=CONC)
 
-# ---- road deck, fascia, parapets, median, lamps
-if DECK:
-    R = np.linspace(0, F.L, 67)
-    for p, q in zip(R[:-1], R[1:]):
-        P = lambda t, o=0: (p, t, Z(p)+o); Q = lambda t, o=0: (q, t, Z(q)+o)
-        F.quad(P(-13.3, -.1), Q(-13.3, -.1), Q(13.3, -.1), P(13.3, -.1), ROAD)
-        for t in (-10.6, -.9, .9, 10.6):
-            col = (214, 170, 44) if abs(t) < 2 else (222, 222, 216); F.quad(P(t-.08, -.06), Q(t-.08, -.06), Q(t+.08, -.06), P(t+.08, -.06), col)
-        for side in (-1, 1):
-            e = side*13.5
-            F.quad(*[P(e, -1.6), Q(e, -1.6), Q(e, .95), P(e, .95)][::-side], DARK)
-            F.quad(*[P(e-side*.4, -.1), Q(e-side*.4, -.1), Q(e-side*.4, .95), P(e-side*.4, .95)][::side], CONC)
-            F.quad(*[P(e-side*.4, .95), Q(e-side*.4, .95), Q(e, .95), P(e, .95)][::-side], CONC)
-        for side in (-1, 1):   # median barrier
-            F.quad(*[P(side*.25, -.1), Q(side*.25, -.1), Q(side*.25, .8), P(side*.25, .8)][::-side], CONC)
-        F.quad(P(-.25, .8), Q(-.25, .8), Q(.25, .8), P(.25, .8), CONC)
-        F.quad(P(13.5, -1.6), Q(13.5, -1.6), Q(-13.5, -1.6), P(-13.5, -1.6), DARK)
-    for s in np.arange(40., F.L-20, 45):
-        for t in (-13.1, 13.1):
-            F.strut((s, t, Z(s)), (s, t, Z(s)+8), .3, DARK); F.strut((s, t, Z(s)+8), (s, t*.86, Z(s)+8.4), .26, DARK)
-            F.box(s-.45, s+.45, t*.86-.3, t*.86+.3, Z(s)+8.15, Z(s)+8.45, (240, 220, 170), LAMP, caps=(True, True))
 print('in lanes:', intrusions(F, Z, 10.5))
 
 # ---- the rail lift bridge: two lift towers, the lift span down on them, through trusses either side (track deck is the generic one)
@@ -104,3 +83,4 @@ for s in (60, 128, 143, 288, 302, 367, 443, 519, 595):
 print('rail in lane:', intrusions(G, RZ, 2.6))
 
 write('ironworkers-memorial', 498150, 5460450, 1400)
+card = pathlib.Path(__file__).with_name('landmark.json'); c = json.loads(card.read_text()); c.pop('decks', None); card.write_text(json.dumps(c | {'clear': [[498103, 5459874, 498068, 5461197]], 'rail': STEELC})+'\n')

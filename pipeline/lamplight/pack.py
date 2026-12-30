@@ -17,7 +17,8 @@ from pipeline.common.landmarks import all as landmarks
 from pipeline.common.region import region
 from pipeline.common.scan import read
 from pipeline.common.tiles import BLOCK
-from pipeline.furniture.read import poles
+from pipeline.furniture.decks import deck_records
+from pipeline.furniture.read import poles, records as furniture
 from pipeline.furniture.pack import toward
 from pipeline.furniture.towns import records
 from pipeline.streets.pack import vectors
@@ -36,9 +37,17 @@ def lamps(src):
     """Drawn lamps and posts in and around the tile: base (e, n, y), light position (he, hn, hy), height, is-post."""
     e0, n0 = parse(src)
     p = np.concatenate([poles(f'{e0+i*SRC}_{n0+j*SRC}') for i in (-1, 0, 1) for j in (-1, 0, 1)])
-    p = p[np.isin(p['kind'], ['lamp', 'post']) & (p['x'] >= e0-MARGIN) & (p['x'] < e0+SRC+MARGIN) & (p['y'] >= n0-MARGIN) & (p['y'] < n0+SRC+MARGIN)]
-    e, n, y, h = p['x'], p['y'], p['z'].astype('f8'), p['height'].astype('f8'); post = p['kind'] == 'post'; a = np.radians(p['heading']); arm = np.where(post, 0, ARM)
-    return dict(e=e, n=n, y=y, he=e+arm*np.sin(a), hn=n+arm*np.cos(a), hy=y+h*np.where(post, 4.12/4.5, LENS/9), h=h, post=post)
+    kind, x, y_, z, head, high, _ = (np.concatenate(v) for v in zip(*[furniture(f'{e0+i*SRC}_{n0+j*SRC}') for i in (-1, 0, 1) for j in (-1, 0, 1)])); k = kind == 'soffit'; s = np.zeros(int(k.sum()), p.dtype)          # lamps on the underside of decks light the street below
+    for a, v in zip(('kind', 'x', 'y', 'z', 'heading', 'height'), (kind, x, y_, z-high, head, high)): s[a] = v[k]
+    p = np.concatenate([p, s]); p = p[np.isin(p['kind'], ['lamp', 'post', 'soffit']) & (p['x'] >= e0-MARGIN) & (p['x'] < e0+SRC+MARGIN) & (p['y'] >= n0-MARGIN) & (p['y'] < n0+SRC+MARGIN)]
+    e, n, y, h = p['x'], p['y'], p['z'].astype('f8'), p['height'].astype('f8'); post = p['kind'] == 'post'; hung = p['kind'] == 'soffit'; a = np.radians(p['heading']); arm = np.where(post | hung, 0, ARM)
+    return dict(e=e, n=n, y=y, he=e+arm*np.sin(a), hn=n+arm*np.cos(a), hy=np.where(hung, y+h-.26, y+h*np.where(post, 4.12/4.5, LENS/9)), h=np.where(hung, np.minimum(h, 9), h), post=post)
+
+def slabs(src):
+    """The road decks in and round the tile as they are drawn."""
+    from pipeline.bridges.edges import reach, runs
+    e0, n0 = parse(src); D = [(o, np.array([a, b], float)) for a in (e0-SRC, e0, e0+SRC) for b in (n0-SRC, n0, n0+SRC) for o in deck_records(f'{a}_{b}')]
+    P = [shapely.Polygon(np.r_[(p+o['n']*reach(o, 1)[:, None])[i:j+1], (p-o['n']*reach(o, -1)[:, None])[i:j+1][::-1]]).buffer(1.) for o, c in D for p in [o['p']+c] for i, j in runs(o['z']-o['gz'] > 2) if j > i]; return shapely.union_all(P)
 
 def warmth(L, load):
     """0 white LED, 1 orange sodium, posts in between. About 15 % orange, chosen per street and 250 m cell, so they come in runs."""
@@ -84,8 +93,7 @@ def lightmap(src, L, g, load, ground_at):
         return (slice(r0, r1), slice(c0, c1)) if r1 > r0 and c1 > c0 else None
     bridge = np.zeros((M, M), bool)
     if up.any():
-        r = load('osm_roads'); r = r[r.is_bridge.astype(str).eq('True')] if 'is_bridge' in r else r[:0]
-        if len(r): b = shapely.union_all(r.geometry.buffer(9).values); shapely.prepare(b); bridge = shapely.contains_xy(b, PE, PN)
+        b = slabs(src); shapely.prepare(b); bridge = shapely.contains_xy(b, PE, PN)
     for k in np.flatnonzero(up):
         if (s := window(k, 30)) is None: continue
         d = np.hypot(PE[s]-L['he'][k], PN[s]-L['hn'][k]); m = (d < np.where(bridge[s], 30, 8)) & (d < best[s])

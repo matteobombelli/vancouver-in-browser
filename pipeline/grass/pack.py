@@ -8,6 +8,7 @@ from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter, maximum_filter
+from pipeline.common.beneath import shade
 from pipeline.common.footprints import footprints as outlines
 from pipeline.common.grid import WORK, OUT, SRC, parse, lock
 from pipeline.ground.paint import C
@@ -48,6 +49,8 @@ def pack(src):
     # the viewer cuts the blades along the same picture's edges (GROWS in layers-lib/grass/material.ts), so here a cell counts if any quarter of it may have some.
     # Where the gardens are laid out (pipeline/yards) their beds have plants of their own
     else: free = quarter('yard', 'grass', 'boulevard', 'lawn', 'rough', 'wood', *(['bed'] if lawn is None else [])).any((1, 3)) & ~raster(fp, e0, n0) | wood & quarter('dirt', 'mulch').any((1, 3))
+
+    free &= ~np.kron(shade(src)[1], np.ones((2, 2), bool))          # nor under a viaduct, whatever wood it stands in
 
     # colour of the ground, grain smoothed away, 7 of them
     half = lambda a: a.reshape(N, 2, N, 2).mean((1, 3))

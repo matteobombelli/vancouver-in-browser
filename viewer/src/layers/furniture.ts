@@ -12,7 +12,7 @@ const CAPS = [0xb3211b, 0x1f5fc4, 0x2c8a3a, 0xe8c21c, 0xb3211b, 0xdfe6f2], BIKES
 const rgb = (l: number[]) => l.map(c => new Color(c).toArray()), caps = rgb(CAPS), bikes = rgb(BIKES), carts = rgb(CART), news = rgb(NEWS)
 /** Records that are simply one model. */
 const PLAIN: Record<string, Name> = { beacon: 'beacon', bench: 'bench', bench_stop: 'bench', bus_stop: 'bus_stop', waste_basket: 'basket', bin_stop: 'basket', bollard: 'bollard', line_bollard: 'bollard', post_box: 'post_box', paystation: 'paystation', mapstand: 'mapstand', drinking: 'drinking', washroom: 'washroom', panel: 'panel',
-  dock_post: 'dock_post', billboard: 'billboard', vending: 'vending', atm: 'atm', planter: 'planter', gate: 'gate', infoboard: 'infoboard' }
+  dock_post: 'dock_post', billboard: 'billboard', vending: 'vending', atm: 'atm', planter: 'planter', gate: 'gate', infoboard: 'infoboard', soffit: 'soffit' }
 
 // ---- signs: one atlas, one plate per instance with a face on each side
 // Street names are drawn into SLOTS places as their blades come near, the least lately needed making way; the rest of the atlas never changes.

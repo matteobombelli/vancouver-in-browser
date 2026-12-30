@@ -44,7 +44,7 @@ def split(src, las=None):
 
 def read(src, margin=0, only=None):
     """Points of a source tile (or of the box (e0, n0, e1, n1)) with `margin` metres around it, where the scan exists: .x .y .z .classification .label
-    .intensity .return_number .number_of_returns. label: 6 building, 5 other things over 2 m, 1 low, 2 ground, 9 water (0 until pipeline.common.labels has run).
+    .intensity .return_number .number_of_returns. label: 6 building, 5 other things over 2 m, 4 a deck and what is on it, 1 low, 2 ground, 9 water (0 until pipeline.common.labels has run).
     only: classes to keep (saves memory)."""
     e0, n0, e1, n1 = src if not isinstance(src, str) else (*parse(src), parse(src)[0]+SRC, parse(src)[1]+SRC)
     e0, n0, e1, n1 = e0-margin, n0-margin, e1+margin, n1+margin; out = []
