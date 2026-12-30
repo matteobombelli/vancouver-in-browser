@@ -182,3 +182,12 @@ Measure with `viewer/tools/perf.mjs before=URL after=URL`: the same tests in Fir
 **Never run ahead of the card.** `ahead()` in `core/mark.ts` leaves a turn out when three pictures are still waiting to be drawn; without it a weak card in Edge stops for 40 to 130 ms now and then. Call `van.turn()` in tests of motion, `van.frame()` to draw one picture whatever happens.
 
 **The cover** (`core/cover.ts`, `index.html`) stands until every shader is built and every file of the first view is there. Nothing is drawn behind it. A layer that builds shaders or loads files at its start needs to do nothing for that; `busy()` keeps the cover up.
+
+## After the first visitor (26 December 2026): bridges, people, look, sound
+What Matteo saw and what holds since. Details in `docs/notes/bridges.md`, `walks.md`, `look.md`, `sound.md`.
+- **Under a deck the scan knows nothing.** Whoever puts something on the ground asks `common/beneath.py`: `overhead()` (is there a deck, how high), `floor()` (the ground there), `shade()` (nothing grows there). Whoever puts something on a deck asks `bridges/edges.py` where its sidewalks and kerbs lie. Never take the first height the scan gives near a bridge.
+- **What a landmark owns** (`decks` in `landmark.json`) is its own deck, not what crosses it.
+- **Nobody walks where one may not:** no crossing in the middle of a block, no way along a roadway or a back lane. Judge by the drawn street (`life.walks_seen`), not by the walkways' own books.
+- **The last pass** (`layers-lib/sky/finish.ts`) is one program for everything that is done to the finished picture. Add to it, do not add another pass: each costs a copy of the whole picture. A material that sets its own fog keeps `vFogRay` in view space.
+- **Sound stays in the background:** measure every change with `viewer/tools/hear.mjs`; a street lies at about -36 LUFS, nothing jumps out by more than a few dB, and nothing sharp comes twice within its rest (`may()` in `scene.ts`).
+- **After a change of decks:** `bridges.build`, `bridges.seams`, and `bridges.build` again for the tiles it names; then `follow` until nothing is due, then `follow --after` (trains read the decks).
